@@ -78,6 +78,7 @@
   <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
     <label for="proj-select" style="font-size:12px;opacity:.85">项目</label>
     <select id="proj-select" style="font-size:13px;padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff"></select>
+    <button id="proj-new-btn" title="新建项目" style="font-size:13px;padding:3px 10px;border-radius:4px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff;cursor:pointer">＋ 新建</button>
   </span>
 </header>
 <nav>
@@ -97,7 +98,7 @@
   </section>
 
   <section class="panel" id="p-grid">
-    <div class="hint">画像轴 × 任务轴坐标网格。虚线空格子 = 场景管理智能体的派生任务清单。</div>
+    <div class="hint" id="grid-hint">画像轴 × 任务轴坐标网格。虚线空格子 = 场景管理智能体的派生任务清单。</div>
     <div class="grid" id="grid-cells"></div>
   </section>
 
@@ -181,6 +182,29 @@ $('#proj-select').onchange = () => {
   u.searchParams.set('project', PROJECT);
   history.replaceState(null, '', u);
   loadPanel(document.querySelector('nav button.on').dataset.p);
+};
+
+// ---- 新建项目（界面入口）
+$('#proj-new-btn').onclick = async () => {
+  const name = prompt('新建项目：项目名（字母/数字/下划线/连字符/中文）：');
+  if (!name) return;
+  try {
+    await api('/api/new-project', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({name})});
+    toast(`项目 ${name} 已创建，请继续补充画像与任务轴`);
+    await loadProjects();
+    $('#proj-select').value = name; PROJECT = name;
+    const u = new URL(location);
+    u.searchParams.set('project', PROJECT);
+    history.replaceState(null, '', u);
+    // 新项目引导提示
+    if (document.querySelector('nav button.on').dataset.p === 'grid') loadPanel('grid');
+    else document.querySelector('button[data-p="grid"]').click();
+    const hint = $('#grid-hint');
+    if (hint && name !== 'default') {
+      hint.innerHTML = `新项目还有两步准备（命令行执行，界面不提供编辑）：<br>① 补画像：<code>python3 scripts/forge.py --project ${esc(name)} add-persona --name 画像名 --anchor 锚点描述</code><br>② 设任务轴：<code>python3 scripts/forge.py --project ${esc(name)} set-grid --tasks "T1:核心:5,T2:周边:3"</code>`;
+    }
+  } catch(e) { toast('新建失败：'+e.message); }
 };
 
 // ---- 导航

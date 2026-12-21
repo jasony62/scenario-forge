@@ -41,3 +41,4 @@
 {"ts": "2026-12-21T22:52:52+08:00", "event": "project_deleted", "project": "smoke-tmp2", "note": "confirm=smoke-tmp2"}
 {"ts": "2026-12-21T22:52:52+08:00", "event": "project_created", "project": "demo", "note": ""}
 {"ts": "2026-12-21T22:52:57+08:00", "event": "project_deleted", "project": "demo", "note": "confirm=demo"}
+{"ts": "2026-12-21T22:55:51+08:00", "event": "project_created", "project": "uitest", "note": ""}
