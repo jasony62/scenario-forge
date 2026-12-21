@@ -1,0 +1,13 @@
+{
+  "id": "SC-011",
+  "persona_anchor": "P-004",
+  "task": "回应审查意见并修正到位",
+  "expected_outcome": "每条意见有回应、修正后无新引入问题",
+  "failure_modes": [
+    "意见遗漏",
+    "修正引入新问题"
+  ],
+  "acceptance_ref": "rubric-v1#D3",
+  "status": "active",
+  "task_axis": "T2"
+}

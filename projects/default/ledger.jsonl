@@ -1,0 +1,40 @@
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-001", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0001", "pr_id": "PR-0001"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-002", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0002", "pr_id": "PR-0002"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-003", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0003", "pr_id": "PR-0003"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-004", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0004", "pr_id": "PR-0004"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-005", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0005", "pr_id": "PR-0005"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-006", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0006", "pr_id": "PR-0006"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-007", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0007", "pr_id": "PR-0007"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-008", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0008", "pr_id": "PR-0008"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-009", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0009", "pr_id": "PR-0009"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-010", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0010", "pr_id": "PR-0010"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-011", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0011", "pr_id": "PR-0011"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-012", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0012", "pr_id": "PR-0012"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-013", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0013", "pr_id": "PR-0013"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-014", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0014", "pr_id": "PR-0014"}
+{"ts": "2026-12-21T22:23:44+08:00", "op": "created", "scenario_id": "SC-015", "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖", "evidence_ref": "PR-0015", "pr_id": "PR-0015"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-001", "reason": "persona_coverage:新加入者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-002", "reason": "persona_coverage:新加入者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-003", "reason": "persona_coverage:新加入者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-004", "reason": "persona_coverage:熟手开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-005", "reason": "persona_coverage:熟手开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-006", "reason": "persona_coverage:熟手开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-007", "reason": "persona_coverage:赶时间的开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-008", "reason": "persona_coverage:赶时间的开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-009", "reason": "persona_coverage:赶时间的开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-010", "reason": "persona_coverage:被审查者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-011", "reason": "persona_coverage:被审查者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:23:47+08:00", "op": "suite_built", "scenario_id": "SC-012", "reason": "persona_coverage:被审查者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:42+08:00", "op": "updated", "scenario_id": "", "reason": "void SUITE-20261221-01（组卷 bug：画像覆盖被 cap 截断，维护者画像 0 条），修复后重建", "evidence_ref": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-001", "reason": "persona_coverage:新加入者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-002", "reason": "persona_coverage:新加入者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-004", "reason": "persona_coverage:熟手开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-005", "reason": "persona_coverage:熟手开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-007", "reason": "persona_coverage:赶时间的开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-008", "reason": "persona_coverage:赶时间的开发者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-010", "reason": "persona_coverage:被审查者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-011", "reason": "persona_coverage:被审查者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-013", "reason": "persona_coverage:维护者/管理者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-014", "reason": "persona_coverage:维护者/管理者", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-003", "reason": "axis_quota:T3", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}
+{"ts": "2026-12-21T22:25:43+08:00", "op": "suite_built", "scenario_id": "SC-006", "reason": "axis_quota:T3", "evidence_ref": "SUITE-20261221-01", "suite_id": "SUITE-20261221-01"}

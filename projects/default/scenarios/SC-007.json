@@ -1,0 +1,13 @@
+{
+  "id": "SC-007",
+  "persona_anchor": "P-003",
+  "task": "在限定时间内交付一个明确的小改动",
+  "expected_outcome": "限定步数内完成改动且结果正确",
+  "failure_modes": [
+    "为赶工跳过自查",
+    "改动范围失控"
+  ],
+  "acceptance_ref": "rubric-v1#D2",
+  "status": "active",
+  "task_axis": "T1"
+}

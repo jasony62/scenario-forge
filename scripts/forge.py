@@ -404,9 +404,12 @@ def cmd_build_suite(proj, args):
     selected, reasons = [], {}
     name_map = anchor_to_name_map(proj)
 
-    def add(sc, reason):
+    def add(sc, reason, force=False):
+        """选入场景；force=True 时可突破 cap（画像覆盖保底优先于规模上限）。"""
         sid = sc["id"]
-        if sid in reasons or len(selected) >= cap:
+        if sid in reasons:
+            return
+        if not force and len(selected) >= cap:
             return
         selected.append(sc)
         reasons[sid] = reason
@@ -416,16 +419,25 @@ def cmd_build_suite(proj, args):
         if sc["id"] in fails:
             add(sc, "failure_priority")
 
-    # 2) 画像覆盖：每画像至少 persona_min 条
+    # 2) 画像覆盖：每画像至少 persona_min 条（保底优先，先于cap截断）
     for persona in personas:
         have = [sc for sc in selected
                 if name_map.get(sc["persona_anchor"], sc["persona_anchor"]) == persona]
-        if len(have) >= persona_min:
+        need = persona_min - len(have)
+        if need <= 0:
             continue
         weights = {t["id"]: ratio.get(t["id"], 1) for t in tasks}
         total_w = sum(weights.values()) or 1
-        quota = {tid: max(1, round((persona_min - len(have)) * w / total_w))
-                 for tid, w in weights.items()}
+        # 名额按任务轴权重分配（round，总名额固定为 need；不做每轴最少 1 的放大）
+        quota = {tid: round(need * w / total_w) for tid, w in weights.items()}
+        # round 误差回填：确保各轴名额之和等于 need
+        diff = need - sum(quota.values())
+        if diff != 0:
+            for tid in sorted(quota, key=lambda x: -weights[x]):
+                if diff == 0:
+                    break
+                quota[tid] += 1 if diff > 0 else -1
+                diff += -1 if diff > 0 else 1
         for t in tasks:
             tid = t["id"]
             if quota[tid] <= 0:
@@ -435,7 +447,14 @@ def cmd_build_suite(proj, args):
                      and sc["id"] not in reasons
                      and _task_axis_of(sc) == tid]
             for sc in cands[:quota[tid]]:
-                add(sc, f"persona_coverage:{persona}")
+                add(sc, f"persona_coverage:{persona}", force=True)
+    # 2b) 画像覆盖仍不满足（候选池不足或 cap 已满）时，宁可缩小规模也要保底
+    unmet = []
+    for persona in personas:
+        have = sum(1 for sc in selected
+                   if name_map.get(sc["persona_anchor"], sc["persona_anchor"]) == persona)
+        if have < persona_min:
+            unmet.append(persona)
 
     # 3) 空格提示
     empty_cells = [k for k, v in grid.get("cells", {}).items() if not v]
@@ -480,8 +499,10 @@ def cmd_build_suite(proj, args):
                              "scenario_id": sc["id"], "reason": reasons[sc["id"]],
                              "evidence_ref": suite_id, "suite_id": suite_id})
     print(json.dumps({"ok": True, "project": proj.name, "suite_id": suite_id,
-                      "members": len(members), "empty_cells": len(empty_cells)},
-                     ensure_ascii=False))
+                      "members": len(members), "cap": cap,
+                      "over_cap": len(selected) > cap,
+                      "persona_unmet": unmet,
+                      "empty_cells": len(empty_cells)}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- derive

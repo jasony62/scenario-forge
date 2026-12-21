@@ -1,0 +1,13 @@
+{
+  "id": "SC-008",
+  "persona_anchor": "P-003",
+  "task": "快速回答一个关于仓库现状的问题并给出依据",
+  "expected_outcome": "答案有依据、能指到具体位置，不靠猜",
+  "failure_modes": [
+    "信息分散难以拼凑",
+    "答案无出处"
+  ],
+  "acceptance_ref": "rubric-v1#D4",
+  "status": "active",
+  "task_axis": "T2"
+}

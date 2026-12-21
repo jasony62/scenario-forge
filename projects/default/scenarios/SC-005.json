@@ -1,0 +1,13 @@
+{
+  "id": "SC-005",
+  "persona_anchor": "P-002",
+  "task": "把一段重复出现的例行操作变成可重复执行的流程",
+  "expected_outcome": "例行操作可一键复现，耗时明显缩短",
+  "failure_modes": [
+    "流程步骤冗余",
+    "自动化后仍要手工补步骤"
+  ],
+  "acceptance_ref": "rubric-v1#D2",
+  "status": "active",
+  "task_axis": "T2"
+}
