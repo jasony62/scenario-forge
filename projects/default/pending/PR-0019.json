@@ -1,0 +1,11 @@
+{
+  "pr_id": "PR-0019",
+  "op": "delete_scenario",
+  "proposed_at": "2026-12-21T22:46:24+08:00",
+  "proposed_by": "human-walkthrough",
+  "scenario_id": "SC-018",
+  "status": "approved",
+  "reason": "走查占位场景，不入正式库",
+  "approved_at": "2026-12-21T22:46:24+08:00",
+  "approved_by": "human"
+}

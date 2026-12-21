@@ -83,3 +83,4 @@
 {"ts": "2026-12-21T22:45:18+08:00", "op": "suite_built", "scenario_id": "SC-003", "reason": "axis_quota:T3", "evidence_ref": "SUITE-20261221-03", "suite_id": "SUITE-20261221-03"}
 {"ts": "2026-12-21T22:46:06+08:00", "op": "updated", "scenario_id": "", "reason": "void SUITE-20261221-02（走查/开发过程测试产物，未消费，删除避免悬空引用）", "evidence_ref": "SUITE-20261221-02"}
 {"ts": "2026-12-21T22:46:06+08:00", "op": "updated", "scenario_id": "", "reason": "void SUITE-20261221-03（走查/开发过程测试产物，未消费，删除避免悬空引用）", "evidence_ref": "SUITE-20261221-03"}
+{"ts": "2026-12-21T22:46:24+08:00", "op": "deleted", "scenario_id": "SC-018", "reason": "走查占位场景，不入正式库", "evidence_ref": {"card_snapshot": {"id": "SC-018", "persona_anchor": "P-002", "task": "占位检查用", "expected_outcome": "x", "failure_modes": ["y"], "acceptance_ref": "rubric-v1#D1", "status": "active", "task_axis": "T2"}}, "pr_id": "PR-0019"}
