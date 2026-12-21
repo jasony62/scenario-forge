@@ -545,6 +545,42 @@ def cmd_derive(proj, args):
                       "demands": tasks}, ensure_ascii=False, indent=2))
 
 
+# ---------------------------------------------------------------- close-suite
+
+def cmd_close_suite(proj, args):
+    """关轮：suite 状态置 closed，回写各成员评估结论摘要到 suite 文件，记台账。"""
+    suite_path = proj.suites / f"{args.suite}.json"
+    if not suite_path.exists():
+        die(f"场景集 {args.suite} 不存在")
+    suite = load_json(suite_path)
+    if suite.get("status") != "consumed":
+        die(f"场景集 {args.suite} 状态为 {suite.get('status')}，仅 consumed 状态可关轮")
+    suite["status"] = "closed"
+    suite["closed_at"] = now_iso()
+    if args.note:
+        suite["close_note"] = args.note
+    # 回写各成员本轮评估结论（从台账 report 取最近一条）
+    reports = {e.get("scenario_id"): e for e in load_ledger(proj)
+               if e.get("op") == "report"}
+    for m in suite.get("members", []):
+        e = reports.get(m["scenario_id"])
+        if e:
+            ev = e.get("evidence_ref", {})
+            m["last_eval"] = {
+                "total": ev.get("total"),
+                "failure_levels": ev.get("failure_levels", []),
+            }
+    dump_json(suite_path, suite)
+    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                         "reason": f"close suite {args.suite}",
+                         "evidence_ref": args.suite})
+    passed = sum(1 for m in suite.get("members", [])
+                 if (m.get("last_eval", {}).get("total") or 0) >= 4.0)
+    print(json.dumps({"ok": True, "project": proj.name, "suite_id": args.suite,
+                      "status": "closed", "members": len(suite.get("members", [])),
+                      "passed": passed}, ensure_ascii=False))
+
+
 # ---------------------------------------------------------------- report
 
 def cmd_report(proj, args):
@@ -783,6 +819,11 @@ def main():
     p.add_argument("--scenario", required=True)
     p.add_argument("--evidence", required=True, help="JSON 字符串")
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("close-suite", help="关轮：suite 置 closed 并回写评估结论")
+    p.add_argument("--suite", required=True)
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_close_suite)
 
     p = sub.add_parser("approve", help="人批准提案提交入活库")
     p.add_argument("--pr", required=True)

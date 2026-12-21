@@ -6,65 +6,123 @@
     {
       "scenario_id": "SC-001",
       "rubric_ref": "rubric-v1#D1",
-      "selection_reason": "persona_coverage:新加入者"
+      "selection_reason": "persona_coverage:新加入者",
+      "last_eval": {
+        "total": 4.5,
+        "failure_levels": []
+      }
     },
     {
       "scenario_id": "SC-002",
       "rubric_ref": "rubric-v1#D3",
-      "selection_reason": "persona_coverage:新加入者"
+      "selection_reason": "persona_coverage:新加入者",
+      "last_eval": {
+        "total": 4.8,
+        "failure_levels": []
+      }
     },
     {
       "scenario_id": "SC-004",
       "rubric_ref": "rubric-v1#D1",
-      "selection_reason": "persona_coverage:熟手开发者"
+      "selection_reason": "persona_coverage:熟手开发者",
+      "last_eval": {
+        "total": 4.5,
+        "failure_levels": []
+      }
     },
     {
       "scenario_id": "SC-005",
       "rubric_ref": "rubric-v1#D2",
-      "selection_reason": "persona_coverage:熟手开发者"
+      "selection_reason": "persona_coverage:熟手开发者",
+      "last_eval": {
+        "total": 4.8,
+        "failure_levels": []
+      }
     },
     {
       "scenario_id": "SC-007",
       "rubric_ref": "rubric-v1#D2",
-      "selection_reason": "persona_coverage:赶时间的开发者"
+      "selection_reason": "persona_coverage:赶时间的开发者",
+      "last_eval": {
+        "total": 4.5,
+        "failure_levels": []
+      }
     },
     {
       "scenario_id": "SC-008",
       "rubric_ref": "rubric-v1#D4",
-      "selection_reason": "persona_coverage:赶时间的开发者"
+      "selection_reason": "persona_coverage:赶时间的开发者",
+      "last_eval": {
+        "total": 4.5,
+        "failure_levels": []
+      }
     },
     {
       "scenario_id": "SC-010",
       "rubric_ref": "rubric-v1#D4",
-      "selection_reason": "persona_coverage:被审查者"
+      "selection_reason": "persona_coverage:被审查者",
+      "last_eval": {
+        "total": 3.5,
+        "failure_levels": [
+          "F3"
+        ]
+      }
     },
     {
       "scenario_id": "SC-011",
       "rubric_ref": "rubric-v1#D3",
-      "selection_reason": "persona_coverage:被审查者"
+      "selection_reason": "persona_coverage:被审查者",
+      "last_eval": {
+        "total": 3.0,
+        "failure_levels": [
+          "F3"
+        ]
+      }
     },
     {
       "scenario_id": "SC-013",
       "rubric_ref": "rubric-v1#D1",
-      "selection_reason": "persona_coverage:维护者/管理者"
+      "selection_reason": "persona_coverage:维护者/管理者",
+      "last_eval": {
+        "total": 4.4,
+        "failure_levels": []
+      }
     },
     {
       "scenario_id": "SC-014",
       "rubric_ref": "rubric-v1#D2",
-      "selection_reason": "persona_coverage:维护者/管理者"
+      "selection_reason": "persona_coverage:维护者/管理者",
+      "last_eval": {
+        "total": 3.8,
+        "failure_levels": [
+          "F3"
+        ]
+      }
     },
     {
       "scenario_id": "SC-003",
       "rubric_ref": "rubric-v1#D4",
-      "selection_reason": "axis_quota:T3"
+      "selection_reason": "axis_quota:T3",
+      "last_eval": {
+        "total": 3.9,
+        "failure_levels": [
+          "F3"
+        ]
+      }
     },
     {
       "scenario_id": "SC-006",
       "rubric_ref": "rubric-v1#D4",
-      "selection_reason": "axis_quota:T3"
+      "selection_reason": "axis_quota:T3",
+      "last_eval": {
+        "total": 4.2,
+        "failure_levels": []
+      }
     }
   ],
-  "status": "consumed",
+  "status": "closed",
   "iteration_ref": "",
-  "empty_cells_hint": []
+  "empty_cells_hint": [],
+  "closed_at": "2026-12-21T22:32:12+08:00",
+  "close_note": "第一轮循环：开发=README重写+smoke.py；评估 8 通过/4 F3 观察（SC-003/010/011/014）；无 F1/F2"
 }
