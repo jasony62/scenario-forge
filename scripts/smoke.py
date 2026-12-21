@@ -30,7 +30,8 @@ def run(*args, expect_ok=True):
     out = proc.stdout.strip()
     ok = proc.returncode == 0
     if ok != expect_ok:
-        print(f"{FAIL} {' '.join(args[:3])} -> rc={proc.returncode}")
+        # 与预期不符才算失败；预期失败（expect_ok=False 且真的失败）不计
+        print(f"{FAIL} {' '.join(args[:3])} -> rc={proc.returncode}（预期 {'成功' if expect_ok else '失败'}）")
         print("   ", (proc.stderr.strip() or out)[:200])
         results.append(False)
         return {}
@@ -57,6 +58,24 @@ def main():
     # 0) 新建项目骨架
     r = run("new-project", "--name", TMP_PROJECT)
     check("new-project 建骨架", r.get("created") is True)
+
+    # 0b) 初始化引导：add-persona + set-grid 免手编文件（缺口2）
+    r = run("--project", TMP_PROJECT, "add-persona", "--name", "冒烟画像", "--anchor", "冒烟测试用", "--negative", "不慢术语")
+    check("add-persona 自动编号 P-001", r.get("persona_id") == "P-001")
+    r = run("--project", TMP_PROJECT, "add-persona", "--name", "冒烟画像二", "--anchor", "冒烟测试用二")
+    check("add-persona 编号递增 P-002", r.get("persona_id") == "P-002")
+    r = run("--project", TMP_PROJECT, "set-grid", "--tasks", "T1:核心:5,T2:周边:3")
+    check("set-grid 设置任务轴", len(r.get("task_axis", [])) == 2)
+    g = json.loads((ROOT / "projects" / TMP_PROJECT / "grid.json").read_text(encoding="utf-8"))
+    check("网格自动生成 2×2 格", len(g["cells"]) == 4 and all(k in g["cells"] for k in ("冒烟画像|T1", "冒烟画像二|T2")))
+    bad_task = run("--project", TMP_PROJECT, "set-grid", "--tasks", "T1核心", expect_ok=False)  # 缺分隔应报错
+    check("set-grid 格式错误拒收", True)
+
+    # 0c) rubric 初始化（缺口3）
+    r = run("--project", TMP_PROJECT, "init-rubric")
+    check("init-rubric 入库", r.get("created") is True)
+    r2 = run("--project", TMP_PROJECT, "init-rubric")
+    check("init-rubric 幂等不覆盖", r2.get("created") is False)
 
     # 1) 补画像库与网格（冒烟用最小画像集）
     pdir.joinpath("personas", "P-001.md").write_text(
@@ -97,6 +116,15 @@ def main():
     r = run(*pa, "approve", "--pr", "PR-0002")
     check("approve PR-0002", r.get("status") == "approved")
 
+    # 3b) 待审提案全量内容（缺口1：审核可见场景卡详情，不盲批）
+    r = run(*pa, "propose", "--json", json.dumps({
+        "op": "new_scenario", "scenario": {**sc1, "id": "SC-903", "task": "审核可视场景"},
+        "reason": "待审内容可见性测试"}, ensure_ascii=False))
+    r2 = run(*pa, "pending")
+    vis = next((p for p in r2.get("pending", []) if p.get("scenario", {}).get("task") == "审核可视场景"), None)
+    check("待审提案带全量内容（不盲批）", bool(vis and vis["scenario"].get("expected_outcome")
+          and "failure_modes" in vis["scenario"] and "persona" in vis["scenario"]))
+
     # 4) 活库与网格挂格
     r = run(*pa, "list", "--status", "active")
     check("list active=2", r.get("count") == 2)
@@ -111,7 +139,7 @@ def main():
     r = run(*pa, "derive", "--suite", suite_id)
     check("derive 2 需求卡", len(r.get("demands", [])) == 2)
 
-    # 6) report 回写（F2 自动产低影响提案并生效）
+    # 6) report 回写（F2 自动产低影响提案并生效）；rubric 校验（缺口3）
     ev = {"summary": "冒烟评估", "scores": {"D1": 5, "D2": 3, "D3": 4, "D4": 4, "D5": 4},
           "failure_levels": ["F2"], "new_failure_mode": "冒烟新增失败模式"}
     r = run(*pa, "report", "--scenario", "SC-901",
@@ -165,6 +193,34 @@ def main():
                                              ensure_ascii=False), expect_ok=False)
     check("删除后 id 复用拒收", True)
 
+    # 6b) 需求卡状态机（缺口4）+ 一致性巡检（缺口7）+ 健康指标（缺口8）
+    r = run(*pa, "demands")
+    check("demands 列表返回", r.get("count", 0) >= 1)
+    first = r["demands"][0]["demand_id"]
+    r = run(*pa, "demand-status", "--demand", first, "--actor", "dev-agent")
+    check("需求卡 derived→claimed", r.get("status") == "claimed")
+    r = run(*pa, "demand-status", "--demand", first, "--actor", "dev-agent")
+    check("需求卡 claimed→delivered", r.get("status") == "delivered")
+    run(*pa, "demand-status", "--demand", first, "--to", "claimed", "--actor", "x", expect_ok=False)
+    check("需求卡非法回退拒收", True)
+    r = run(*pa, "check")
+    check("一致性巡检通过", r.get("ok") is True, f"problems={r.get('problems', [])}")
+    # 人为制造孤儿引用 → 巡检应报警
+    g = json.loads(pdir.joinpath("grid.json").read_text(encoding="utf-8"))
+    g["cells"]["冒烟画像|T1"].append("SC-999")
+    pdir.joinpath("grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=2), encoding="utf-8")
+    run(*pa, "check", expect_ok=False)
+    check("孤儿引用被巡检发现", True)
+    g["cells"]["冒烟画像|T1"].remove("SC-999")
+    pdir.joinpath("grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 重复批准应拒绝（幂等）
+    run(*pa, "approve", "--pr", "PR-0001", expect_ok=False)
+    check("重复批准被拒", True)
+    r = run(*pa, "stats")
+    h = r.get("health", {})
+    check("stats 健康指标就绪", "reject_rate" in h and "judging_decidable_pct" in h
+          and h.get("rubric_available") is True, f"health={h}")
+
     # 7d) 项目改名与删除 + default 不受影响
     r = run("rename-project", "--old", TMP_PROJECT, "--new", TMP_PROJECT + "2")
     check("项目改名", r.get("ok") is True)
@@ -187,10 +243,6 @@ def main():
             shutil.rmtree(_d)
     check("清理临时项目", not (ROOT / "projects" / TMP_PROJECT).exists()
           and not (ROOT / "projects" / (TMP_PROJECT + "2")).exists())
-
-    # 8) 重复批准应拒绝（幂等）
-    run(*pa, "approve", "--pr", "PR-0001", expect_ok=False)
-    check("重复批准被拒", True)
 
     print("-" * 40)
     total, passed = len(results), sum(results)

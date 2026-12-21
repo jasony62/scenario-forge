@@ -18,8 +18,7 @@
         border-bottom:1px solid var(--line); }
   nav button { border:none; background:none; padding:8px 14px; cursor:pointer;
                font-size:14px; color:var(--sub); border-bottom:2px solid transparent; }
-  nav button.on { color:var(--accent); border-bottom-color:var(--accent); font-weight:600; }
-  main { padding:20px 24px; max-width:1100px; margin:0 auto; }
+  nav button.on { color:var(--accent); border-bottom-color:var(--accent); font-weight:600; }  main { padding:20px 24px; max-width:1100px; margin:0 auto; }
   .panel { display:none; } .panel.on { display:block; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
            gap:12px; margin-bottom:18px; }
@@ -87,6 +86,7 @@
   <button data-p="scenarios">场景库</button>
   <button data-p="pending">待审提案</button>
   <button data-p="suites">场景集</button>
+  <button data-p="demands">需求卡</button>
   <button data-p="ledger">台账</button>
 </nav>
 <main>
@@ -127,6 +127,11 @@
       <span class="hint" style="margin:0">组卷后成员冻结，交需求发生智能体派生需求卡。</span>
     </div>
     <div id="suite-list"></div>
+  </section>
+
+  <section class="panel" id="p-demands">
+    <div class="hint">需求卡流转：derived（已派生）→ claimed（开发领取）→ delivered（交付评估）→ evaluated（评估完成）。</div>
+    <div id="demand-list"></div>
   </section>
 
   <section class="panel" id="p-ledger">
@@ -195,10 +200,15 @@ async function loadOverview() {
     <div class="kpi"><div class="num">${esc(s.pending)}</div><div class="lab">待审提案</div></div>
     <div class="kpi"><div class="num">${esc(s.suites.length)}</div><div class="lab">场景集</div></div>`;
   const dist = Object.entries(s.status_distribution).map(([k,v])=>`${k}=${v}`).join('，') || '（库为空）';
+  const h = s.health || {};
+  const healthRow = Object.keys(h).length ? `
+    <div class="row"><b>驳回率</b>${esc(h.reject_rate ?? '-')} ${h.reject_rate_warn ? '⚠️ 超 30%' : '✓'}</div>
+    <div class="row"><b>待审最久</b>${h.oldest_pending_hours != null ? esc(h.oldest_pending_hours) + ' 小时' : '无'} ${h.pending_stale_warn ? '⚠️ 超 72 小时' : '✓'}</div>
+    <div class="row"><b>判据可判定率</b>${esc(h.judging_decidable_pct ?? '-')}% ｜ rubric 在库：${h.rubric_available ? '✓' : '✗（先 init-rubric）'}</div>` : '';
   $('#overview-detail').innerHTML = `<div class="detail"><h3>库况（项目 ${esc(s.project)}）</h3>
     <div class="row"><b>状态分布</b>${esc(dist)}</div>
     <div class="row"><b>台账事件</b>${esc(s.ledger_events)} 条</div>
-    <div class="row"><b>近轮失败率</b>${s.last_report_fail_rate ? '有 F1/F2' : '无显著失败'}</div></div>`;
+    <div class="row"><b>近轮失败率</b>${s.last_report_fail_rate ? '有 F1/F2' : '无显著失败'}</div>${healthRow}</div>`;
 }
 
 // ---- 网格
@@ -233,23 +243,44 @@ async function loadScenarios() {
 $('#sc-filter').onchange = loadScenarios;
 $('#sc-reload').onclick = loadScenarios;
 
-// ---- 待审提案
+// ---- 待审提案（审核全量内容展示，不盲批）
 async function loadPending() {
   const j = await api('/api/pending');
   const wrap = $('#pending-list');
   if (!j.count) { wrap.innerHTML = `<div class="empty-note">待审区为空。</div>`; return; }
-  wrap.innerHTML = j.pending.map(p => `
+  wrap.innerHTML = j.pending.map(p => {
+    let body = '';
+    if (p.scenario) {
+      const s = p.scenario;
+      body = `
+      <div class="row"><b>场景</b>${esc(s.id)}（${esc(s.persona)}${s.task_axis ? ' · ' + esc(s.task_axis) : ''}）</div>
+      <div class="row"><b>任务</b>${esc(s.task)}</div>
+      <div class="row"><b>预期结果</b>${esc(s.expected_outcome)}</div>
+      <div class="row"><b>预判失败</b>${(s.failure_modes||[]).map(esc).join('；')}</div>
+      <div class="row"><b>判据</b>${esc(s.acceptance_ref)}；状态 ${esc(s.status)}</div>`;
+    } else if (p.changes) {
+      body = `<div class="row"><b>修改字段</b></div>` +
+        Object.entries(p.changes).map(([k,v]) =>
+          `<div class="row"><b>${esc(k)}</b>${esc(typeof v === 'string' ? v : JSON.stringify(v))}</div>`).join('');
+    } else if (p.failure_mode) {
+      body = `<div class="row"><b>追加失败模式</b>${esc(p.failure_mode)}</div>
+        ${p.evidence_ref ? `<div class="row"><b>证据</b>${esc(p.evidence_ref)}</div>` : ''}`;
+    } else if (p.new_status) {
+      body = `<div class="row"><b>新状态</b>${esc(p.new_status)}</div>`;
+    } else if (p.target_scenario_id) {
+      body = `<div class="row"><b>合并目标</b>${esc(p.target_scenario_id)}（源 ${esc(p.scenario_id)} 标记 deprecated）</div>`;
+    }
+    return `
     <div class="detail">
       <h3>${esc(p.pr_id)} <span class="badge pending">${esc(p.op)}</span></h3>
-      <div class="row"><b>提案时间</b>${esc(p.proposed_at)}</div>
-      <div class="row"><b>提案方</b>${esc(p.proposed_by)}</div>
-      ${p.scenario_id ? `<div class="row"><b>关联场景</b>${esc(p.scenario_id)}</div>` : ''}
+      ${body}
+      <div class="row"><b>提案时间</b>${esc(p.proposed_at)}；提案方 ${esc(p.proposed_by)}</div>
       ${p.reason ? `<div class="row"><b>理由</b>${esc(p.reason)}</div>` : ''}
       <div class="row" style="margin-top:8px">
         <button class="btn ok" data-approve="${esc(p.pr_id)}">批准</button>
         <button class="btn no" data-reject="${esc(p.pr_id)}" style="margin-left:8px">驳回</button>
       </div>
-    </div>`).join('');
+    </div>`; }).join('');
   wrap.querySelectorAll('[data-approve]').forEach(b => b.onclick = () => actApprove(b.dataset.approve));
   wrap.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => actReject(b.dataset.reject));
 }
@@ -286,6 +317,18 @@ $('#suite-build').onclick = async () => {
   } catch(e) { toast('组卷失败：'+e.message); }
 };
 
+// ---- 需求卡
+async function loadDemands() {
+  const j = await api('/api/demands');
+  const wrap = $('#demand-list');
+  if (!j.count) { wrap.innerHTML = `<div class="empty-note">尚无需求卡。场景集派生（derive）后生成。</div>`; return; }
+  const badgeCls = s => ({derived:'pending', claimed:'built', delivered:'consumed', evaluated:'approved'}[s] || '');
+  wrap.innerHTML = `<table><tr><th>需求卡</th><th>状态</th><th>场景</th><th>画像</th><th>任务</th></tr>` +
+    j.demands.map(d => `<tr><td>${esc(d.demand_id)}</td>
+      <td><span class="badge ${badgeCls(d.status)}">${esc(d.status)}</span></td>
+      <td>${esc(d.scenario_id||'')}</td><td>${esc(d.persona_anchor||'')}</td><td>${esc(d.task)}</td></tr>`).join('') + '</table>';
+}
+
 // ---- 台账
 async function loadLedger() {
   const j = await api('/api/ledger');
@@ -300,7 +343,8 @@ async function loadLedger() {
 // ---- 加载入口
 function loadPanel(p) {
   ({overview:loadOverview, grid:loadGrid, scenarios:loadScenarios,
-    pending:loadPending, suites:loadSuites, ledger:loadLedger})[p]?.();
+    pending:loadPending, suites:loadSuites, demands:loadDemands,
+    ledger:loadLedger})[p]?.();
 }
 loadProjects().then(loadOverview);
 </script>

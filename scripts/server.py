@@ -103,6 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*run_forge(args))
         if u.path == "/api/pending":
             return self._send(*run_forge(pa + ["pending"]))
+        if u.path == "/api/demands":
+            return self._send(*run_forge(pa + ["demands"]))
         if u.path == "/api/grid":
             grid_path = PROJECTS_DIR / (proj or "default") / "grid.json"
             if not grid_path.exists():

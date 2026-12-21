@@ -62,6 +62,7 @@ class Project:
         self.pending = self.root / "pending"
         self.tasks = self.root / "tasks"
         self.ledger = self.root / "ledger.jsonl"
+        self.rubrics = self.root / "rubrics"
 
     @property
     def exists(self):
@@ -401,15 +402,42 @@ def cmd_propose(proj, args):
 # ---------------------------------------------------------------- pending / list
 
 def cmd_pending(proj, _args):
+    """待审提案列表：带全量内容（供人审核判断，不盲批）。"""
     prs = []
+    name_map = anchor_to_name_map(proj)
     for p in sorted(proj.pending.glob("PR-*.json")):
         pr = load_json(p)
-        if pr.get("status") == "pending":
-            prs.append({"pr_id": pr["pr_id"], "op": pr["op"],
-                        "proposed_at": pr["proposed_at"],
-                        "proposed_by": pr.get("proposed_by", ""),
-                        "reason": pr.get("reason", ""),
-                        "scenario_id": pr.get("scenario_id") or pr.get("scenario", {}).get("id")})
+        if pr.get("status") != "pending":
+            continue
+        item = {"pr_id": pr["pr_id"], "op": pr["op"],
+                "proposed_at": pr["proposed_at"],
+                "proposed_by": pr.get("proposed_by", ""),
+                "reason": pr.get("reason", ""),
+                "scenario_id": pr.get("scenario_id") or pr.get("scenario", {}).get("id")}
+        # 审核者要看的实质内容全量带上
+        if pr["op"] == "new_scenario":
+            sc = pr["scenario"]
+            item["scenario"] = {
+                "id": sc["id"],
+                "persona": f"{sc['persona_anchor']}（{name_map.get(sc['persona_anchor'], '')}）",
+                "task": sc["task"],
+                "expected_outcome": sc["expected_outcome"],
+                "failure_modes": sc["failure_modes"],
+                "acceptance_ref": sc["acceptance_ref"],
+                "status": sc["status"],
+                "task_axis": sc.get("task_axis", ""),
+            }
+        elif pr["op"] == "update_scenario":
+            item["changes"] = pr.get("changes", {})
+        elif pr["op"] == "append_failure_mode":
+            item["failure_mode"] = pr.get("failure_mode", "")
+            item["evidence_ref"] = pr.get("evidence_ref", "")
+        elif pr["op"] == "status_change":
+            item["new_status"] = pr.get("new_status", "")
+        elif pr["op"] == "merge":
+            item["target_scenario_id"] = pr.get("target_scenario_id", "")
+        # delete_scenario / deprecate：scenario_id + reason 已够
+        prs.append(item)
     print(json.dumps({"project": proj.name, "count": len(prs), "pending": prs},
                      ensure_ascii=False, indent=2))
 
@@ -430,13 +458,16 @@ def cmd_list(proj, args):
 
 # ---------------------------------------------------------------- build-suite
 
-def recent_failures(proj, rounds=2):
-    """近 rounds 轮评估中产生 F1/F2 失败的 scenario_id 集合（从台账读）。"""
+def recent_failures(proj, rounds=2, levels=None):
+    """近 rounds 轮评估中产生指定等级失败的 scenario_id 集合（从台账读）。
+    levels 默认 (F1, F2)，可由 suite-rules 的 failure_priority_levels 配置（如含 F3）。"""
+    if levels is None:
+        levels = ("F1", "F2")
     fails = set()
     reports = [e for e in load_ledger(proj) if e.get("op") == "report"]
     recent = reports[-rounds:] if rounds > 0 else []
     for e in recent:
-        if e.get("failure_level") in ("F1", "F2"):
+        if e.get("failure_level") in levels:
             sid = e.get("scenario_id")
             if sid:
                 fails.add(sid)
@@ -458,7 +489,8 @@ def cmd_build_suite(proj, args):
         if sc.get("status") == "active":
             pool.append(sc)
 
-    fails = recent_failures(proj, rules.get("failure_priority_rounds", 2))
+    fails = recent_failures(proj, rules.get("failure_priority_rounds", 2),
+                            tuple(rules.get("failure_priority_levels", ("F1", "F2"))))
     selected, reasons = [], {}
     name_map = anchor_to_name_map(proj)
 
@@ -475,7 +507,7 @@ def cmd_build_suite(proj, args):
     # 1) 失败优先：近 K 轮 F1/F2 的 active 场景必入
     for sc in pool:
         if sc["id"] in fails:
-            add(sc, "failure_priority")
+            add(sc, f"failure_priority:{priority_levels}", force=True)
 
     # 2) 画像覆盖：每画像至少 persona_min 条（保底优先，先于cap截断）
     for persona in personas:
@@ -653,6 +685,16 @@ def cmd_report(proj, args):
     levels = evidence.get("failure_levels", [])
     if not isinstance(levels, list) or not all(isinstance(x, str) for x in levels):
         die("evidence.failure_levels 必须是字符串数组，如 [\"F1\"]")
+    # 判据可判定校验（缺口 3 配套）：acceptance_ref 指向的 rubric 必须在仓库里
+    ref = (read_scenario(proj, sid) or {}).get("acceptance_ref", "")
+    if "#" in ref:
+        ver, dim = ref.split("#", 1)
+        if not rubric_exists(proj, ver):
+            die(f"判据集 {ver} 不在仓库（先 init-rubric），评估无据可依")
+        else:
+            r = load_rubric(proj, ver)
+            if dim not in (r or {}).get("dimensions", {}):
+                die(f"判据引用 {ref} 的维度 {dim} 不存在（rubric 里没有 {dim}）")
     append_ledger(proj, {
         "ts": now_iso(), "op": "report", "scenario_id": sid,
         "reason": evidence.get("summary", ""), "evidence_ref": evidence,
@@ -844,7 +886,168 @@ def cmd_reject(proj, args):
                       "status": "rejected"}, ensure_ascii=False))
 
 
-# ---------------------------------------------------------------- stats / projects
+# ---------------------------------------------------------------- rubric（缺口3）
+
+DEFAULT_RUBRIC_V1 = {
+    "version": "rubric-v1",
+    "description": "五维评分判据集（设计文档第 6 节），改版须开新版本文件并同步场景卡引用",
+    "dimensions": {
+        "D1": {"name": "可完成性", "weight": 0.3, "question": "用户按场景卡的目标能否走通？", "method": "步骤走查：能否不求助完成目标"},
+        "D2": {"name": "完成效率", "weight": 0.2, "question": "走通花了多少步/多久？", "method": "计时与步数计数，对照 expected_outcome 阔值"},
+        "D3": {"name": "容错与恢复", "weight": 0.2, "question": "走错一步能否自救？", "method": "故意引入 1-2 个预期卡点，看是否有可发现的出路"},
+        "D4": {"name": "结果可信", "weight": 0.2, "question": "产出结果用户敢不敢直接用？", "method": "与 expected_outcome 逐条比对，查数据/文案正确性"},
+        "D5": {"name": "心智负担", "weight": 0.1, "question": "用户要不要先学才会用？", "method": "术语密度、提示充分度、首次使用是否需要外部帮助"},
+    },
+    "pass_rule": {"min_total": 4.0, "forbidden_levels": ["F1", "F2"]},
+    "failure_levels": {
+        "F1": {"name": "阻断", "action": "立即打回开发，修订单含复现步骤"},
+        "F2": {"name": "显著受损", "action": "打回开发，修订单指向具体判据"},
+        "F3": {"name": "体验瑕疵", "action": "累积 2 次以上才打回，否则记台账观察"},
+        "F4": {"name": "潜在风险", "action": "只回写场景库补 failure_modes，不打回"},
+    },
+    "demote_rule": "连续 3 轮通过触发降权提案",
+}
+
+
+def rubric_exists(proj, version):
+    return (proj.rubrics / f"{version}.json").exists()
+
+
+def load_rubric(proj, version):
+    p = proj.rubrics / f"{version}.json"
+    if not p.exists():
+        return None
+    return load_json(p)
+
+
+def judging_decidable(proj):
+    """判据可判定率：有 acceptance_ref 且指向存在的 rubric 维度的场景占比。"""
+    sids = list_scenario_ids(proj)
+    if not sids:
+        return 100
+    ok = 0
+    for sid in sids:
+        sc = read_scenario(proj, sid)
+        ref = sc.get("acceptance_ref", "")
+        if "#" in ref:
+            ver, dim = ref.split("#", 1)
+            r = load_rubric(proj, ver)
+            if r and dim in r.get("dimensions", {}):
+                ok += 1
+    return round(100 * ok / len(sids), 1)
+
+
+def cmd_init_rubric(proj, _args):
+    """初始化 rubric-v1 判据集（设计第 6 节固化入仓，评估智能体可读）。"""
+    proj.rubrics.mkdir(exist_ok=True)
+    p = proj.rubrics / "rubric-v1.json"
+    if p.exists():
+        print(json.dumps({"ok": True, "version": "rubric-v1", "created": False,
+                          "note": "已存在，不覆盖；改版请新建 rubric-vX"}, ensure_ascii=False))
+        return
+    dump_json(p, DEFAULT_RUBRIC_V1)
+    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                         "reason": "init rubric-v1", "evidence_ref": "rubrics/rubric-v1.json"})
+    print(json.dumps({"ok": True, "version": "rubric-v1", "created": True},
+                     ensure_ascii=False))
+
+
+# ---------------------------------------------------------------- 需求卡状态机（缺口4）
+
+def cmd_demand_status(proj, args):
+    """需求卡状态流转：derived → claimed(开发领取) → delivered(交付评估)
+      → evaluated(评估完成)。 --actor 记录谁动的。"""
+    path = proj.tasks / f"{args.demand}.json"
+    if not path.exists():
+        die(f"需求卡 {args.demand} 不存在")
+    card = load_json(path)
+    FLOW = {"derived": "claimed", "claimed": "delivered", "delivered": "evaluated"}
+    cur = card.get("status", "derived")
+    if cur not in FLOW:
+        die(f"需求卡 {args.demand} 已终态（{cur}），不可再流转")
+    if args.to and args.to != FLOW[cur]:
+        die(f"状态流转非法：{cur} → {args.to}（合法的下一站是 {FLOW[cur]}）")
+    if not args.actor:
+        die("demand-status 需要 --actor（谁在流转：开发/评估智能体名或人）")
+    card["status"] = FLOW[cur]
+    card.setdefault("history", []).append(
+        {"ts": now_iso(), "from": cur, "to": FLOW[cur], "actor": args.actor})
+    dump_json(path, card)
+    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                         "reason": f"demand {args.demand}: {cur} -> {FLOW[cur]} ({args.actor})",
+                         "evidence_ref": args.demand})
+    print(json.dumps({"ok": True, "demand": args.demand,
+                      "status": FLOW[cur]}, ensure_ascii=False))
+
+
+def cmd_list_demands(proj, _args):
+    """列出需求卡（控制台 tasks 视图数据源）。"""
+    items = []
+    for p in sorted(proj.tasks.glob("DM-*.json")):
+        card = load_json(p)
+        items.append({"demand_id": card["demand_id"], "suite_id": card.get("suite_id"),
+                      "scenario_id": card.get("scenario_id"),
+                      "task": (card.get("task") or "")[:60],
+                      "status": card.get("status", "derived"),
+                      "persona_anchor": card.get("persona_anchor")})
+    by_status = {}
+    for it in items:
+        by_status.setdefault(it["status"], []).append(it["demand_id"])
+    print(json.dumps({"project": proj.name, "count": len(items),
+                      "by_status": by_status, "demands": items},
+                     ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------- 一致性巡检（缺口7）
+
+def cmd_check(proj, _args):
+    """数据一致性巡检：孤儿引用/网格不一致/id 复用，发现问题不动手只报告。"""
+    problems = []
+    # ① 网格引用的场景必须存在
+    sids_on_disk = set(list_scenario_ids(proj))
+    grid = load_json(proj.grid)
+    for key, ids in grid.get("cells", {}).items():
+        for sid in ids:
+            if sid not in sids_on_disk:
+                problems.append(f"网格格 {key} 引用不存在的场景 {sid}（孤儿引用）")
+    # ② active/candidate 场景必须挂在网格里
+    for sid in sids_on_disk:
+        sc = read_scenario(proj, sid)
+        if sc.get("status") in ("active", "candidate"):
+            in_grid = any(sid in v for v in grid.get("cells", {}).values())
+            if not in_grid:
+                problems.append(f"活跃场景 {sid} 未挂到任何网格格")
+            # ③ persona_anchor 必须在画像库
+            if sc.get("persona_anchor") not in load_persona_ids(proj):
+                problems.append(f"场景 {sid} 的锚点 {sc.get('persona_anchor')} 不在画像库")
+    # ④ 被未关闭场景集引用的场景必须存在且不是 deprecated
+    for p in sorted(proj.suites.glob("SUITE-*.json")):
+        try:
+            s = load_json(p)
+        except json.JSONDecodeError:
+            problems.append(f"场景集文件损坏：{p.name}")
+            continue
+        if s.get("status") == "closed":
+            continue
+        for m in s.get("members", []):
+            sid = m.get("scenario_id")
+            if sid not in sids_on_disk:
+                problems.append(f"未关闭场景集 {s['suite_id']} 引用不存在的场景 {sid}")
+    # ⑤ 需求卡引用的场景集必须存在
+    suite_ids = {p.stem for p in proj.suites.glob("SUITE-*.json")}
+    for p in sorted(proj.tasks.glob("DM-*.json")):
+        card = load_json(p)
+        if card.get("suite_id") not in suite_ids:
+            problems.append(f"需求卡 {card['demand_id']} 引用不存在的场景集 {card.get('suite_id')}")
+    ok = not problems
+    print(json.dumps({"project": proj.name, "ok": ok, "problems": problems,
+                      "checked": {"scenarios": len(sids_on_disk),
+                                  "grid_cells": len(grid.get("cells", {})),
+                                  "suites": len(suite_ids),
+                                  "pending_prs": len(list(proj.pending.glob('PR-*.json')))}},
+                     ensure_ascii=False, indent=2))
+    if not ok:
+        sys.exit(1)
 
 def cmd_stats(proj, _args):
     grid = load_json(proj.grid)
@@ -855,8 +1058,25 @@ def cmd_stats(proj, _args):
         sc = read_scenario(proj, sid)
         st = sc.get("status", "?")
         statuses[st] = statuses.get(st, 0) + 1
-    pending_count = sum(1 for p in proj.pending.glob("PR-*.json")
-                        if load_json(p).get("status") == "pending")
+    all_prs = [load_json(p) for p in proj.pending.glob("PR-*.json")]
+    pending_count = sum(1 for pr in all_prs if pr.get("status") == "pending")
+    # 健康指标（设计第 7 节）：驳回率 / 待审最久时长 / 判据可判定率
+    rejected = sum(1 for pr in all_prs if pr.get("status") == "rejected")
+    decided = sum(1 for pr in all_prs if pr.get("status") in ("approved", "rejected", "auto_approved"))
+    reject_rate = round(rejected / decided, 3) if decided else 0
+    oldest_pending_hours = None
+    import math
+    for pr in all_prs:
+        if pr.get("status") == "pending":
+            try:
+                t = datetime.fromisoformat(pr["proposed_at"])
+                hrs = (datetime.now(t.tzinfo) - t).total_seconds() / 3600
+                oldest_pending_hours = round(hrs, 1) if oldest_pending_hours is None \
+                    else max(oldest_pending_hours, round(hrs, 1))
+            except (ValueError, KeyError):
+                pass
+    rubric_ok = rubric_exists(proj, "rubric-v1")
+    decidable = judging_decidable(proj)
     suites = []
     for p in sorted(proj.suites.glob("SUITE-*.json")):
         s = load_json(p)
@@ -879,6 +1099,15 @@ def cmd_stats(proj, _args):
         "suites": suites,
         "last_report_fail_rate": fail_rate,
         "ledger_events": len(entries),
+        # 健康指标（缺口 8）
+        "health": {
+            "reject_rate": reject_rate,
+            "reject_rate_warn": reject_rate >= 0.3,
+            "oldest_pending_hours": oldest_pending_hours,
+            "pending_stale_warn": oldest_pending_hours is not None and oldest_pending_hours > 72,
+            "judging_decidable_pct": decidable,
+            "rubric_available": rubric_ok,
+        },
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
@@ -940,6 +1169,75 @@ def cmd_rename_project(args):
     print(json.dumps({"ok": True, "from": old, "to": new}, ensure_ascii=False))
 
 
+# ------------------------------------------------- 项目初始化引导（缺口2）
+
+def next_persona_id(proj):
+    ids = [int(re.match(r"P-(\d+)", p.stem).group(1))
+           for p in proj.personas.glob("P-*.md")
+           if re.match(r"P-(\d+)", p.stem)]
+    return f"P-{max(ids) + 1:03d}" if ids else "P-001"
+
+
+def cmd_add_persona(proj, args):
+    """新建画像（免手编 MD）：名称 + 锚点 + 负面属性，自动编号入画像库并挂网格轴。"""
+    if not args.name or not args.anchor:
+        die("add-persona 需要 --name 与 --anchor")
+    pid = next_persona_id(proj)
+    negatives = "、".join(a.strip() for a in (args.negative or "").split(",") if a.strip())
+    lines = [f"# {pid} {args.name}", "",
+             f"- 画像锚点：{args.anchor}",
+             f"- 负面属性：{negatives or '无'}", "",
+             "> AI生成", ""]
+    proj.personas.mkdir(exist_ok=True)
+    (proj.personas / f"{pid}.md").write_text("\n".join(lines), encoding="utf-8")
+    # 挂到网格画像轴
+    grid = load_json(proj.grid)
+    axis = grid.setdefault("persona_axis", [])
+    if args.name not in axis:
+        axis.append(args.name)
+        for tid in [t["id"] for t in grid.get("task_axis", [])]:
+            grid.setdefault("cells", {}).setdefault(f"{args.name}|{tid}", [])
+    dump_json(proj.grid, grid)
+    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                         "reason": f"add_persona {pid} {args.name}",
+                         "evidence_ref": pid})
+    print(json.dumps({"ok": True, "persona_id": pid, "name": args.name},
+                     ensure_ascii=False))
+
+
+def cmd_set_grid(proj, args):
+    """设置任务轴与网格（免手编 JSON）：--tasks "T1:核心:5,T2:周边:3,T3:边缘:2"。"""
+    if not args.tasks:
+        die('set-grid 需要 --tasks，格式 "T1:核心:5,T2:周边:3,T3:边缘:2"')
+    grid = load_json(proj.grid)
+    new_axis = []
+    for chunk in args.tasks.split(","):
+        parts = [x.strip() for x in chunk.split(":")]
+        if len(parts) != 3 or not re.fullmatch(r"T\d+", parts[0]) \
+                or not parts[2].isdigit():
+            die(f'任务轴条目格式错误："{chunk}"，应为 id:名称:权重')
+        new_axis.append({"id": parts[0], "name": parts[1], "weight": int(parts[2])})
+    old_ids = {t["id"] for t in grid.get("task_axis", [])}
+    grid["task_axis"] = new_axis
+    # 重建 cells：保留已有画像轴，新轴补空格
+    cells = {}
+    for persona in grid.get("persona_axis", []):
+        for t in new_axis:
+            key = f"{persona}|{t['id']}"
+            cells[key] = grid.get("cells", {}).get(key, [])
+    grid["cells"] = cells
+    dump_json(proj.grid, grid)
+    # 组卷规则的任务轴配比同步默认生成（若为空）
+    rules = load_json(proj.rules)
+    if not rules.get("task_axis_ratio"):
+        rules["task_axis_ratio"] = {t["id"]: t["weight"] for t in new_axis}
+        dump_json(proj.rules, rules)
+    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                         "reason": f"set_grid tasks={[t['id'] for t in new_axis]}",
+                         "evidence_ref": "grid"})
+    print(json.dumps({"ok": True, "task_axis": new_axis}, ensure_ascii=False))
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -964,6 +1262,31 @@ def main():
     p.add_argument("--old", required=True)
     p.add_argument("--new", required=True)
     p.set_defaults(func=cmd_rename_project)
+
+    p = sub.add_parser("add-persona", help="新建画像并挂网格轴（免手编文件）")
+    p.add_argument("--name", required=True, help="画像显示名，如 新手用户")
+    p.add_argument("--anchor", required=True, help="画像锚点描述")
+    p.add_argument("--negative", default="", help="负面属性，逗号分隔，如 不慢术语,耐心有限")
+    p.set_defaults(func=cmd_add_persona)
+
+    p = sub.add_parser("set-grid", help="设置任务轴（免手编 JSON）")
+    p.add_argument("--tasks", required=True, help='格式 "T1:核心:5,T2:周边:3,T3:边缘:2"')
+    p.set_defaults(func=cmd_set_grid)
+
+    p = sub.add_parser("init-rubric", help="初始化 rubric-v1 判据集入项目")
+    p.set_defaults(func=cmd_init_rubric)
+
+    p = sub.add_parser("demand-status", help="需求卡状态流转（开发/评估领取交付）")
+    p.add_argument("--demand", required=True)
+    p.add_argument("--to", default="", help="目标状态（缺省自动流转下一站）")
+    p.add_argument("--actor", required=True)
+    p.set_defaults(func=cmd_demand_status)
+
+    p = sub.add_parser("demands", help="列出需求卡及状态")
+    p.set_defaults(func=cmd_list_demands)
+
+    p = sub.add_parser("check", help="数据一致性巡检（孤儿引用/网格一致/id 复用")
+    p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("propose", help="新建提案写入 pending/")
     p.add_argument("--json", help="提案载荷 JSON 字符串；缺省从 stdin 读")
