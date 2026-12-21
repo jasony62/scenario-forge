@@ -124,13 +124,73 @@ def main():
     r = run(*pa, "stats")
     check("stats 覆盖 2/4（两场景各占一格）", r.get("coverage") == "2/4", r.get("coverage", ""))
 
+    # 7b) 改场景：update_scenario 提案 → 人批准 → 内容生效；画像/轴变更重挂网格
+    r = run(*pa, "propose", "--json", json.dumps({
+        "op": "update_scenario", "scenario_id": "SC-901",
+        "changes": {"task": "冒烟任务一（改）", "failure_modes": ["卡点A", "新卡点"]},
+        "reason": "smoke 改场景"}, ensure_ascii=False))
+    update_pr = r.get("pr_id", "")
+    check(f"propose update_scenario {update_pr}", bool(update_pr))
+    r = run(*pa, "approve", "--pr", update_pr)
+    check("approve 改场景", r.get("status") == "approved")
+    sc = json.loads(pdir.joinpath("scenarios", "SC-901.json").read_text(encoding="utf-8"))
+    check("改场景内容生效", sc.get("task") == "冒烟任务一（改）" and "新卡点" in sc.get("failure_modes", []))
+    # 不可改字段拒收
+    run(*pa, "propose", "--json", json.dumps({
+        "op": "update_scenario", "scenario_id": "SC-901",
+        "changes": {"id": "SC-999"}}, ensure_ascii=False), expect_ok=False)
+    check("改 id 字段拒收", True)
+
+    # 7c) 删场景前先关轮：未关闭场景集引用的场景应拒删（防护优先验证）
+    sc2 = {"id": "SC-902", "persona_anchor": "P-002", "task": "占位（不入库）",
+           "expected_outcome": "x", "failure_modes": ["x"],
+           "acceptance_ref": "rubric-v1#D1", "status": "active", "task_axis": "T2"}
+    r = run(*pa, "propose", "--json", json.dumps({
+        "op": "delete_scenario", "scenario_id": "SC-902",
+        "reason": "smoke 删场景"}, ensure_ascii=False))
+    del_pr = r.get("pr_id", "")
+    check(f"propose delete_scenario {del_pr}", bool(del_pr))
+    run(*pa, "approve", "--pr", del_pr, expect_ok=False)
+    check("被未关闭场景集引用时拒删（防护）", True)
+    r = run(*pa, "close-suite", "--suite", suite_id, "--note", "smoke close")
+    check("close-suite 关轮", r.get("status") == "closed")
+    r = run(*pa, "approve", "--pr", del_pr)
+    check("关轮后批准删场景", r.get("status") == "approved")
+    check("场景文件已删", not pdir.joinpath("scenarios", "SC-902.json").exists())
+    g = json.loads(pdir.joinpath("grid.json").read_text(encoding="utf-8"))
+    leftover = [k for k, v in g["cells"].items() if "SC-902" in v]
+    check("网格已除名", not leftover, str(leftover))
+    # id 复用拒收
+    run(*pa, "propose", "--json", json.dumps({"op": "new_scenario", "scenario": sc2},
+                                             ensure_ascii=False), expect_ok=False)
+    check("删除后 id 复用拒收", True)
+
+    # 7d) 项目改名与删除 + default 不受影响
+    r = run("rename-project", "--old", TMP_PROJECT, "--new", TMP_PROJECT + "2")
+    check("项目改名", r.get("ok") is True)
+    check("改名后目录存在", (ROOT / "projects" / (TMP_PROJECT + "2")).is_dir())
+    run("delete-project", "--name", TMP_PROJECT + "2", expect_ok=False)  # 缺 confirm 应失败
+    check("删项目缺 confirm 拒收", True)
+    run("delete-project", "--name", "default", "--confirm", "default", expect_ok=False)
+    check("default 项目拒删", True)
+    r = run("delete-project", "--name", TMP_PROJECT + "2", "--confirm", TMP_PROJECT + "2")
+    check("删项目（带 confirm）", r.get("deleted") is True)
+    check("项目目录已删", not (ROOT / "projects" / (TMP_PROJECT + "2")).exists())
+    r = run("--project", "default", "stats")
+    check("default 项目完好", r.get("project") == "default")
+    reg = ROOT / "projects" / "_projects.jsonl"
+    check("全局事件登记存在", reg.exists())
+    # 收尾：任何路径下的临时项目残留都清掉
+    for _name in (TMP_PROJECT, TMP_PROJECT + "2"):
+        _d = ROOT / "projects" / _name
+        if _d.exists():
+            shutil.rmtree(_d)
+    check("清理临时项目", not (ROOT / "projects" / TMP_PROJECT).exists()
+          and not (ROOT / "projects" / (TMP_PROJECT + "2")).exists())
+
     # 8) 重复批准应拒绝（幂等）
     run(*pa, "approve", "--pr", "PR-0001", expect_ok=False)
     check("重复批准被拒", True)
-
-    # 9) 清理
-    shutil.rmtree(pdir)
-    check("清理临时项目", not pdir.exists())
 
     print("-" * 40)
     total, passed = len(results), sum(results)

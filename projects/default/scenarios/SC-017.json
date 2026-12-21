@@ -1,0 +1,14 @@
+{
+  "id": "SC-017",
+  "persona_anchor": "P-005",
+  "task": "新建、改名、删除一个项目且不影响其他项目",
+  "expected_outcome": "项目增删改生效，其他项目数据不受影响，操作有全球记录",
+  "failure_modes": [
+    "误删默认项目",
+    "删除时还有未消费场景集",
+    "新名与现有冲突"
+  ],
+  "acceptance_ref": "rubric-v1#D3",
+  "status": "active",
+  "task_axis": "T2"
+}

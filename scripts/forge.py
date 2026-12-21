@@ -25,6 +25,7 @@ suites/ / tasks/ / ledger.jsonl），项目间完全隔离。
 import argparse
 import json
 import re
+import shutil
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -37,7 +38,11 @@ DEFAULT_PROJECT = "default"
 REQUIRED_FIELDS = ["id", "persona_anchor", "task", "expected_outcome",
                    "failure_modes", "acceptance_ref", "status"]
 SCENARIO_STATUSES = ["candidate", "active", "covered", "deprecated"]
-PR_OPS = ["new_scenario", "append_failure_mode", "status_change", "merge", "deprecate"]
+PR_OPS = ["new_scenario", "append_failure_mode", "update_scenario",
+          "delete_scenario", "status_change", "merge", "deprecate"]
+# update_scenario 允许修改的字段（id/status 不可改：id 永不复用，状态走 status_change）
+UPDATABLE_FIELDS = ["task", "expected_outcome", "failure_modes",
+                    "acceptance_ref", "persona_anchor", "task_axis"]
 PR_ID_RE = re.compile(r"^PR-(\d{4})\.json$")
 
 
@@ -80,6 +85,14 @@ def get_project(name):
     return proj
 
 
+def append_project_event(kind, name, note=""):
+    """项目级事件全局登记（projects/_projects.jsonl）：项目被删后仍留痕。"""
+    PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    with open(PROJECTS_DIR / "_projects.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": now_iso(), "event": kind, "project": name,
+                            "note": note}, ensure_ascii=False) + "\n")
+
+
 def ensure_project(name):
     """新建项目骨架（grid.json + suite-rules.json + 空目录）。"""
     proj = Project(name)
@@ -110,6 +123,7 @@ def ensure_project(name):
     }
     dump_json(proj.grid, grid)
     dump_json(proj.rules, rules)
+    append_project_event("project_created", name)
     print(json.dumps({"ok": True, "project": name, "created": True}, ensure_ascii=False))
     return proj
 
@@ -258,6 +272,10 @@ def cmd_propose(proj, args):
             die(f"场景 id 须为 SC-NNN 格式，收到：{sid}")
         if read_scenario(proj, sid) is not None:
             die(f"场景 {sid} 已存在，拒绝重复提案")
+        # id 永不复用：已删除的 id 也占用（从台账 deleted 事件查）
+        for e in load_ledger(proj):
+            if e.get("op") == "deleted" and e.get("scenario_id") == sid:
+                die(f"场景 id {sid} 曾被删除，永不复用（台账可查）")
         pr = {
             "pr_id": next_pr_id(proj),
             "op": op,
@@ -332,6 +350,46 @@ def cmd_propose(proj, args):
             if not target or target == sid or read_scenario(proj, target) is None:
                 die("merge 需要有效的 target_scenario_id（且不能与源相同）")
             pr["target_scenario_id"] = target
+    elif op == "update_scenario":
+        sid = payload.get("scenario_id")
+        changes = payload.get("changes", {}) or {}
+        if not sid:
+            die("update_scenario 需要 scenario_id")
+        if not isinstance(changes, dict) or not changes:
+            die("update_scenario 需要非空 changes 对象")
+        bad = [k for k in changes if k not in UPDATABLE_FIELDS]
+        if bad:
+            die(f"不可修改字段（仅允许 {UPDATABLE_FIELDS}）：{bad}")
+        sc = read_scenario(proj, sid)
+        if sc is None:
+            die(f"场景 {sid} 不存在")
+        if "persona_anchor" in changes and changes["persona_anchor"] not in load_persona_ids(proj):
+            die(f"persona_anchor {changes['persona_anchor']} 不在画像库中")
+        pr = {
+            "pr_id": next_pr_id(proj),
+            "op": op,
+            "proposed_at": now_iso(),
+            "proposed_by": payload.get("proposed_by", "agent"),
+            "scenario_id": sid,
+            "changes": changes,
+            "status": "pending",
+            "reason": payload.get("reason", ""),
+        }
+    elif op == "delete_scenario":
+        sid = payload.get("scenario_id")
+        if not sid:
+            die("delete_scenario 需要 scenario_id")
+        if read_scenario(proj, sid) is None:
+            die(f"场景 {sid} 不存在")
+        pr = {
+            "pr_id": next_pr_id(proj),
+            "op": op,
+            "proposed_at": now_iso(),
+            "proposed_by": payload.get("proposed_by", "agent"),
+            "scenario_id": sid,
+            "status": "pending",
+            "reason": payload.get("reason", ""),
+        }
     else:
         die(f"不支持的 op：{op}")
 
@@ -660,6 +718,59 @@ def cmd_approve(proj, args):
                              "reason": "append_failure_mode",
                              "evidence_ref": pr.get("evidence_ref", ""),
                              "pr_id": pr["pr_id"]})
+    elif op == "update_scenario":
+        sid = pr["scenario_id"]
+        changes = pr.get("changes", {})
+        sc = read_scenario(proj, sid)
+        if sc is None:
+            die(f"场景 {sid} 不存在")
+        # 网格重挂：画像/任务轴变更时从旧格移除、挂到新格
+        grid = load_json(proj.grid)
+        name_map = anchor_to_name_map(proj)
+        old_key_p = name_map.get(sc.get("persona_anchor", ""), sc.get("persona_anchor", ""))
+        old_key_t = _task_axis_of(sc)
+        old_cell = f"{old_key_p}|{old_key_t}" if old_key_t else old_key_p
+        for k, v in changes.items():
+            sc[k] = v
+        new_key_p = name_map.get(sc.get("persona_anchor", ""), sc.get("persona_anchor", ""))
+        new_key_t = _task_axis_of(sc)
+        new_cell = f"{new_key_p}|{new_key_t}" if new_key_t else new_key_p
+        cells = grid.setdefault("cells", {})
+        if old_cell != new_cell:
+            cells.setdefault(old_cell, [])
+            if sid in cells[old_cell]:
+                cells[old_cell].remove(sid)
+            cells.setdefault(new_cell, [])
+            if sid not in cells[new_cell]:
+                cells[new_cell].append(sid)
+        dump_json(proj.grid, grid)
+        dump_json(proj.scenarios / f"{sid}.json", sc)
+        append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
+                             "reason": f"update_scenario: {sorted(changes)}",
+                             "evidence_ref": changes, "pr_id": pr["pr_id"]})
+    elif op == "delete_scenario":
+        sid = pr["scenario_id"]
+        sc = read_scenario(proj, sid)
+        if sc is None:
+            die(f"场景 {sid} 不存在")
+        # 已消费/未关闭的场景集若引用此场景，拒绝物理删除（迭代输入不可变）
+        for p in sorted(proj.suites.glob("SUITE-*.json")):
+            s = load_json(p)
+            if s.get("status") != "closed" and sid in \
+                    [m.get("scenario_id") for m in s.get("members", [])]:
+                die(f"场景 {sid} 被未关闭场景集 {s['suite_id']} 引用，先消费并关轮，或用 deprecate 软淘汰")
+        # 物理删除文件 + 网格除名；完整卡快照存台账供审计；id 永不复用
+        (proj.scenarios / f"{sid}.json").unlink(missing_ok=True)
+        (proj.scenarios / f"{sid}.md").unlink(missing_ok=True)
+        grid = load_json(proj.grid)
+        for key, ids in grid.setdefault("cells", {}).items():
+            if sid in ids:
+                ids.remove(sid)
+        dump_json(proj.grid, grid)
+        append_ledger(proj, {"ts": now_iso(), "op": "deleted", "scenario_id": sid,
+                             "reason": pr.get("reason", ""),
+                             "evidence_ref": {"card_snapshot": sc},
+                             "pr_id": pr["pr_id"]})
     elif op == "status_change":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
@@ -781,6 +892,54 @@ def cmd_new_project(args):
     ensure_project(args.name)
 
 
+def _safe_project_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff]+", name):
+        die(f"项目名只能含字母/数字/下划线/连字符/中文：{name}")
+
+
+def cmd_delete_project(args):
+    """删除项目（不可恢复）；拒绝删除 default，拒绝存在未关闭场景集的项目。"""
+    name = args.name
+    if name == DEFAULT_PROJECT:
+        die("default 项目不可删除（它是缺省项目）")
+    proj = Project(name)
+    if not proj.root.is_dir():
+        die(f"项目 {name} 不存在")
+    active_suites = []
+    for p in proj.root.joinpath("suites").glob("SUITE-*.json"):
+        try:
+            s = load_json(p)
+        except json.JSONDecodeError:
+            continue
+        if s.get("status") != "closed":
+            active_suites.append(s["suite_id"])
+    if active_suites:
+        die(f"项目 {name} 存在未关闭场景集 {active_suites}，先消费/关轮后再删除")
+    if args.confirm != name:
+        die(f"删除项目不可恢复，需用 --confirm {name} 二次确认")
+    shutil.rmtree(proj.root)
+    append_project_event("project_deleted", name, f"confirm={args.confirm}")
+    print(json.dumps({"ok": True, "project": name, "deleted": True},
+                     ensure_ascii=False))
+
+
+def cmd_rename_project(args):
+    """重命名项目（目录改名）；新名不得与现有项目冲突，default 不可改名。"""
+    old, new = args.old, args.new
+    if old == DEFAULT_PROJECT:
+        die("default 项目不可改名（它是缺省项目）")
+    proj = Project(old)
+    if not proj.exists:
+        die(f"项目 {old} 不存在")
+    _safe_project_name(new)
+    target = PROJECTS_DIR / new
+    if target.exists():
+        die(f"项目名 {new} 已被占用")
+    proj.root.rename(target)
+    append_project_event("project_renamed", new, f"from={old}")
+    print(json.dumps({"ok": True, "from": old, "to": new}, ensure_ascii=False))
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -795,6 +954,16 @@ def main():
     p = sub.add_parser("new-project", help="新建项目骨架")
     p.add_argument("--name", required=True)
     p.set_defaults(func=cmd_new_project)
+
+    p = sub.add_parser("delete-project", help="删除项目（不可恢复，需 --confirm 项目名）")
+    p.add_argument("--name", required=True)
+    p.add_argument("--confirm", default="")
+    p.set_defaults(func=cmd_delete_project)
+
+    p = sub.add_parser("rename-project", help="重命名项目")
+    p.add_argument("--old", required=True)
+    p.add_argument("--new", required=True)
+    p.set_defaults(func=cmd_rename_project)
 
     p = sub.add_parser("propose", help="新建提案写入 pending/")
     p.add_argument("--json", help="提案载荷 JSON 字符串；缺省从 stdin 读")
@@ -838,8 +1007,8 @@ def main():
     p.set_defaults(func=cmd_stats)
 
     args = ap.parse_args()
-    # projects/new-project 不需要项目存在
-    if args.cmd in ("projects", "new-project"):
+    # 全局命令（不针对单个项目）不需要项目存在
+    if args.cmd in ("projects", "new-project", "delete-project", "rename-project"):
         args.func(args)
         return
     proj = get_project(args.project)

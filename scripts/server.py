@@ -143,6 +143,17 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 return self._send(400, {"error": "缺少 name"})
             return self._send(*run_forge(["new-project", "--name", name]))
+        if u.path == "/api/delete-project":
+            name = payload.get("name", "")
+            confirm = payload.get("confirm", "")
+            if not name or confirm != name:
+                return self._send(400, {"error": "缺少 name，或 confirm 与 name 不一致（删除项目需二次确认）"})
+            return self._send(*run_forge(["delete-project", "--name", name, "--confirm", confirm]))
+        if u.path == "/api/rename-project":
+            old, new = payload.get("old", ""), payload.get("new", "")
+            if not old or not new:
+                return self._send(400, {"error": "缺少 old 或 new"})
+            return self._send(*run_forge(["rename-project", "--old", old, "--new", new]))
         if u.path == "/api/propose":
             return self._send(*run_forge(pa + ["propose", "--json", json.dumps(
                 payload, ensure_ascii=False)]))

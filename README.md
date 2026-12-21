@@ -85,6 +85,8 @@ merge / deprecate）必须经人批准。哪些自动，规则文件说了算，
 |---|---|---|
 | `projects` | 列出所有项目 | 所有角色 |
 | `new-project --name X` | 新建项目骨架（空 grid + 默认组卷规则） | 入库前准备 |
+| `rename-project --old A --new B` | 重命名项目（default 不可改名） | 维护者 |
+| `delete-project --name X --confirm X` | 删除项目（不可恢复，default 不可删，未关闭场景集拒删） | 维护者 |
 | `propose --json '{...}'` | 新建提案（七字段校验，缺字段拒收） | 场景管理智能体 |
 | `pending` | 列出待审提案 | 人 / Web |
 | `list --status active` | 按状态过滤活库 | 只读 |
@@ -97,6 +99,19 @@ merge / deprecate）必须经人批准。哪些自动，规则文件说了算，
 
 所有命令带 `--project <名>`（缺省 default）。活库写操作只有 approve/reject
 两个入口，且只能由人经 Web 控制台触发。
+
+### 场景与项目的增删改
+
+- **场景增**：propose（new_scenario）→ 人批准；
+- **场景改**：propose（update_scenario，允许改 task / expected_outcome /
+  failure_modes / acceptance_ref / persona_anchor / task_axis，id 不可改）
+  → 人批准，画像/轴变更时自动重挂网格；
+- **场景删**：propose（delete_scenario）→ 人批准后物理删文件 + 网格除名，
+  完整卡快照存台账，**id 永不复用**；被未关闭场景集引用的场景拒删
+  （软淘汰用 deprecate，不合并不物理删）；
+- **项目增删改**：new-project / rename-project / delete-project
+  （--confirm 二次确认；default 不可删改名；存在未关闭场景集拒删）；
+  项目级事件登记在 `projects/_projects.jsonl`，项目删了也留痕。
 
 ## 场景卡七字段
 
