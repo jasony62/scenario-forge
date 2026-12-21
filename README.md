@@ -19,7 +19,36 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 python3 scripts/smoke.py
 ```
 
-零第三方依赖：forge.py / server.py / smoke.py 全部只用 Python 3 标准库。
+零第三方依赖：forge.py / server.py / mcp-server.py / smoke.py 全部只用 Python 3 标准库。
+
+## MCP 接入
+
+外部智能体经标准 MCP（Model Context Protocol）协议接入，取代「记命令行再 shell 调用」：
+
+```json
+{
+  "mcpServers": {
+    "scenario-forge": {
+      "command": "python3",
+      "args": ["/path/to/scenario-forge/scripts/mcp-server.py"]
+    }
+  }
+}
+```
+
+19 个工具（`sf_` 前缀），协议为 stdio JSON-RPC（零依赖手写）：
+
+| 分组 | 工具 |
+|---|---|
+| 只读浏览（6） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_pending / sf_demands |
+| 初始化写入 | sf_new_project / sf_add_persona / sf_set_grid / sf_init_rubric |
+| 提案线 | sf_propose（七种 op）/ sf_approve / sf_reject |
+| 循环驱动 | sf_build_suite / sf_derive / sf_demand_status / sf_report / sf_close_suite |
+| 高影响（标注需人授权） | sf_approve / sf_reject / sf_delete_project |
+
+权限模型与 CLI 一致：approve / reject / delete-project 三个高影响操作在工具描述里
+明确标注；`sf_propose` 是智能体与人的统一提案入口；参数白名单校验防注入
+（schema 外字段直接拒绝）。工具调用全部转接 forge.py，不重复实现业务逻辑。
 
 ## 目录结构
 
