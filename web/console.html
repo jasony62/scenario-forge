@@ -111,7 +111,12 @@
   </section>
 
   <section class="panel" id="p-grid">
-    <div class="hint" id="grid-hint">画像轴 × 任务轴坐标网格。虚线空格子 = 场景管理智能体的派生任务清单。</div>
+    <div class="hint" id="grid-hint">画像轴 × 任务轴坐标网格。虚线空格子 = 待派生任务清单。</div>
+    <div class="toolbar">
+      <button class="btn" id="persona-add-btn">＋ 加画像</button>
+      <button class="btn" id="grid-set-btn">设任务轴</button>
+      <span class="hint" style="margin:0">直接写入项目（初始化类操作）；场景类增删改走提案线见场景库页。</span>
+    </div>
     <div class="grid" id="grid-cells"></div>
   </section>
 
@@ -126,6 +131,8 @@
         <option value="deprecated">deprecated 淘汰</option>
       </select>
       <button class="btn" id="sc-reload">刷新</button>
+      <button class="btn" id="sc-new-btn">＋ 提新场景</button>
+      <span class="hint" style="margin:0">人的增删改需求统一走提案线，批准后生效。</span>
     </div>
     <div id="sc-table"></div>
   </section>
@@ -284,11 +291,20 @@ async function loadOverview() {
   const healthRow = Object.keys(h).length ? `
     <div class="row"><b>驳回率</b>${esc(h.reject_rate ?? '-')} ${h.reject_rate_warn ? '⚠️ 超 30%' : '✓'}</div>
     <div class="row"><b>待审最久</b>${h.oldest_pending_hours != null ? esc(h.oldest_pending_hours) + ' 小时' : '无'} ${h.pending_stale_warn ? '⚠️ 超 72 小时' : '✓'}</div>
-    <div class="row"><b>判据可判定率</b>${esc(h.judging_decidable_pct ?? '-')}% ｜ rubric 在库：${h.rubric_available ? '✓' : '✗（先 init-rubric）'}</div>` : '';
+    <div class="row"><b>判据可判定率</b>${esc(h.judging_decidable_pct ?? '-')}% ｜ rubric 在库：${h.rubric_available ? '✓' : '✗'}</div>` : '';
+  const rubricBtn = h.rubric_available ? '' :
+    `<button class="btn" id="rubric-init-btn" style="margin-top:8px">初始化判据集 rubric-v1</button>`;
   $('#overview-detail').innerHTML = `<div class="detail"><h3>库况（项目 ${esc(s.project)}）</h3>
     <div class="row"><b>状态分布</b>${esc(dist)}</div>
     <div class="row"><b>台账事件</b>${esc(s.ledger_events)} 条</div>
-    <div class="row"><b>近轮失败率</b>${s.last_report_fail_rate ? '有 F1/F2' : '无显著失败'}</div>${healthRow}</div>`;
+    <div class="row"><b>近轮失败率</b>${s.last_report_fail_rate ? '有 F1/F2' : '无显著失败'}</div>${healthRow}${rubricBtn}</div>`;
+  const rbtn = $('#rubric-init-btn');
+  if (rbtn) rbtn.onclick = async () => {
+    try { const r = await api('/api/init-rubric', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({project: PROJECT})});
+      toast(r.created ? 'rubric-v1 已初始化' : 'rubric-v1 已存在（不覆盖）'); loadOverview();
+    } catch(e) { toast('初始化失败：'+e.message); }
+  };
 }
 
 // ---- 网格
@@ -307,7 +323,47 @@ async function loadGrid() {
       wrap.appendChild(cell);
     }
   }
+  $('#persona-pool').innerHTML = grid.persona_axis.map(p=>`<option value="${esc(p)}">${esc(p)}</option>`).join('');
+  $('#taskaxis-pool').innerHTML = grid.task_axis.map(t=>`<option value="${esc(t.id)}">${esc(t.id)} ${esc(t.name)}</option>`).join('');
+  const pp = $('#scenario-persona');
+  if (pp) pp.innerHTML = (await api('/api/personas')).personas.map(id=>`<option value="${esc(id)}">${esc(id)}</option>`).join('');
+  const tp = $('#scenario-taskaxis');
+  if (tp) tp.innerHTML = grid.task_axis.map(t=>`<option value="${esc(t.id)}">${esc(t.id)} ${esc(t.name)}</option>`).join('');
 }
+
+// ---- 加画像 / 设任务轴（初始化类，直接写入）
+$('#persona-add-btn').onclick = async () => {
+  const v = await modal('加画像',
+    `<div>画像显示名：</div><input type="text" id="m-p-name" placeholder="如 新手用户">
+     <div style="margin-top:10px">画像锚点描述：</div><input type="text" id="m-p-anchor" placeholder="如 第一次接触系统">
+     <div style="margin-top:10px">负面属性（逗号分隔）：</div><input type="text" id="m-p-neg" placeholder="如 不慢术语,耐心有限">`,
+    { okText:'添加', validate: () => {
+        if (!$('#m-p-name').value.trim()) return '画像名不能为空';
+        if (!$('#m-p-anchor').value.trim()) return '锚点描述不能为空';
+        return ''; } });
+  if (!v) return;
+  try {
+    const r = await api('/api/add-persona', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({project: PROJECT, name: $('#m-p-name').value.trim(),
+        anchor: $('#m-p-anchor').value.trim(), negative: $('#m-p-neg').value.trim()})});
+    toast(`画像已添加：${r.persona_id} ${r.name}`); loadGrid();
+  } catch(e) { toast('添加失败：'+e.message); }
+};
+$('#grid-set-btn').onclick = async () => {
+  const cur = (await api('/api/grid')).task_axis;
+  const curStr = cur.map(t=>`${t.id}:${t.name}:${t.weight}`).join(',');
+  const v = await modal('设任务轴',
+    `<div>任务轴（id:名称:权重，逗号分隔）：</div>
+     <input type="text" id="m-g-tasks" placeholder="T1:核心:5,T2:周边:3" value="${esc(curStr)}">
+     <div style="margin-top:8px;font-size:12px;color:var(--sub)">保存后网格按新轴重建（现有挂格保留在对应格）。</div>`,
+    { okText:'保存', validate: v => /^T\d+:[^:]+:\d+(,T\d+:[^:]+:\d+)*$/.test(v.replace(/\s/g,'')) ? '' : '格式如 T1:核心:5,T2:周边:3' });
+  if (!v) return;
+  try {
+    await api('/api/set-grid', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({project: PROJECT, tasks: v.replace(/\s/g,'')})});
+    toast('任务轴已更新'); loadGrid();
+  } catch(e) { toast('设置失败：'+e.message); }
+};
 
 // ---- 场景库
 async function loadScenarios() {
@@ -315,13 +371,107 @@ async function loadScenarios() {
   const j = await api('/api/scenarios' + (st ? '?status='+st : ''));
   const rows = j.scenarios.map(s => `
     <tr><td>${esc(s.id)}</td><td><span class="badge ${esc(s.status)}">${esc(s.status)}</span></td>
-    <td>${esc(s.persona_anchor)}</td><td>${esc(s.task)}</td><td>${esc(s.acceptance_ref)}</td></tr>`).join('');
+    <td>${esc(s.persona_anchor)}</td><td>${esc(s.task)}</td><td>${esc(s.acceptance_ref)}</td>
+    <td><button class="btn" style="padding:2px 8px" onclick="uiEditScenario('${esc(s.id)}')">改</button>
+        <button class="btn no" style="padding:2px 8px;margin-left:4px" onclick="uiDeleteScenario('${esc(s.id)}')">删</button></td></tr>`).join('');
   $('#sc-table').innerHTML = j.count ? `<table>
-    <tr><th>id</th><th>状态</th><th>画像锚点</th><th>任务</th><th>判据引用</th></tr>${rows}</table>`
-    : `<div class="empty-note">暂无场景。由场景管理智能体经 propose 提案、人批准后入库。</div>`;
+    <tr><th>id</th><th>状态</th><th>画像锚点</th><th>任务</th><th>判据引用</th><th>操作</th></tr>${rows}</table>`
+    : `<div class="empty-note">暂无场景。点右上「＋ 提新场景」或由智能体经 propose 提案，人批准后入库。</div>`;
 }
 $('#sc-filter').onchange = loadScenarios;
 $('#sc-reload').onclick = loadScenarios;
+
+// ---- 人的场景增删改：统一走提案线（批准后生效，与智能体同规矩）
+window.uiNewScenario = async () => {
+  await loadGrid(); // 刷新下拉数据源
+  const v = await modal('提新场景（提案）',
+    `<div>七字段场景卡，提交后进入待审区，批准后入库：</div>
+     <div style="margin-top:8px\">场景 id（SC-NNN）：</div><input type="text" id="m-s-id" placeholder="如 SC-101">
+     <div style="margin-top:8px\">画像锚点：</div>
+     <select id="scenario-persona" style="width:100%;padding:7px;font-size:13px;border:1px solid var(--line);border-radius:4px;background:#fff"></select>
+     <div style="margin-top:8px\">任务轴：</div>
+     <select id="scenario-taskaxis" style="width:100%;padding:7px;font-size:13px;border:1px solid var(--line);border-radius:4px;background:#fff"></select>
+     <div style="margin-top:8px\">任务（只写目标与约束，不出现功能名）：</div><input type="text" id="m-s-task">
+     <div style="margin-top:8px\">预期结果（可判定）：</div><input type="text" id="m-s-outcome">
+     <div style="margin-top:8px\">预判失败模式（逗号分隔）：</div><input type="text" id="m-s-fm">
+     <div style="margin-top:8px\">判据引用：</div><input type="text" id="m-s-ref" placeholder="rubric-v1#D1">
+     <div style="margin-top:8px\">提案理由：</div><input type="text" id="m-s-reason">`,
+    { okText:'提交提案', validate: () => {
+        const g = s => $(s).value.trim();
+        if (!/^SC-\d{3}$/.test(g('#m-s-id'))) return 'id 须为 SC-NNN 格式';
+        if (!g('#m-s-task')) return '任务不能为空';
+        if (!g('#m-s-outcome')) return '预期结果不能为空';
+        if (!g('#m-s-fm')) return '失败模式不能为空（至少 1 条）';
+        if (!/^rubric-\w+#D\d$/.test(g('#m-s-ref'))) return '判据引用格式如 rubric-v1#D1';
+        return ''; } });
+  if (!v) return;
+  const payload = { project: PROJECT, op: 'new_scenario', proposed_by: 'human(console)',
+    reason: $('#m-s-reason').value.trim(),
+    scenario: { id: $('#m-s-id').value.trim(),
+      persona_anchor: $('#scenario-persona').value,
+      task: $('#m-s-task').value.trim(),
+      expected_outcome: $('#m-s-outcome').value.trim(),
+      failure_modes: $('#m-s-fm').value.split(/[，,]/).map(x=>x.trim()).filter(Boolean),
+      acceptance_ref: $('#m-s-ref').value.trim(),
+      status: 'candidate', task_axis: $('#scenario-taskaxis').value } };
+  try {
+    const r = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(payload)});
+    toast(`提案已提交：${r.pr_id}，去「待审提案」页批准`); loadScenarios();
+  } catch(e) { toast('提案失败：'+e.message); }
+};
+window.uiEditScenario = async (sid) => {
+  const j = await api('/api/scenarios');
+  const s = j.scenarios.find(x => x.id === sid);
+  if (!s) return;
+  const v = await modal(`改场景 ${sid}（提案）`,
+    `<div>可改字段（id 与状态不可改，状态走专门提案）：</div>
+     <div style="margin-top:8px\">任务：</div><input type="text" id="m-e-task">
+     <div style="margin-top:8px\">新增失败模式（逗号分隔，追加不覆盖）：</div><input type="text" id="m-e-fm" placeholder="留空则不改">
+     <div style="margin-top:8px\">提案理由：</div><input type="text" id="m-e-reason">`,
+    { okText:'提交提案', validate: () => {
+        if (!$('#m-e-task').value.trim() && !$('#m-e-fm').value.trim()) return '至少填写一项修改';
+        return ''; } });
+  if (!v) return;
+  const changes = {};
+  if ($('#m-e-task').value.trim()) changes.task = $('#m-e-task').value.trim();
+  if ($('#m-e-fm').value.trim()) {
+    // 失败模式追加：先看服务端有无 append 语义 —— forge 的 update 是全量覆盖，
+    // 界面侧拿不到旧值（list 不返回 failure_modes），改为走 append 提案接口
+    const fm = $('#m-e-fm').value.split(/[，,]/).map(x=>x.trim()).filter(Boolean);
+    try {
+      for (const f of fm) {
+        await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ project: PROJECT, op: 'append_failure_mode',
+            scenario_id: sid, failure_mode: f, evidence_ref: 'console',
+            reason: $('#m-e-reason').value.trim() || '界面追加失败模式',
+            proposed_by: 'human(console)' })});
+      }
+    } catch(e) { toast('追加失败模式失败：'+e.message); }
+  }
+  if (!Object.keys(changes).length) { toast('失败模式已走追加提案'); loadScenarios(); return; }
+  try {
+    const r = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ project: PROJECT, op: 'update_scenario', scenario_id: sid,
+        changes, reason: $('#m-e-reason').value.trim() || '界面改场景', proposed_by: 'human(console)' })});
+    toast(`修改提案已提交：${r.pr_id}`); loadScenarios();
+  } catch(e) { toast('提案失败：'+e.message); }
+};
+window.uiDeleteScenario = async (sid) => {
+  const v = await modal(`删场景 ${sid}（提案）`,
+    `<div>删除提案：批准后物理删除文件、网格除名、快照入台账、<b>id 永不复用</b>。<br>被未关闭场景集引用的场景会拒删（软淘汰走 status_change 提案）。</div>
+     <div style="margin-top:8px\">删除理由：</div><input type="text" id="m-d-reason">`,
+    { okText:'提交提案', okClass:'no', validate: () =>
+        $('#m-d-reason').value.trim() ? '' : '删除必须填写理由' });
+  if (!v) return;
+  try {
+    const r = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ project: PROJECT, op: 'delete_scenario', scenario_id: sid,
+        reason: $('#m-d-reason').value.trim(), proposed_by: 'human(console)' })});
+    toast(`删除提案已提交：${r.pr_id}`); loadScenarios();
+  } catch(e) { toast('提案失败：'+e.message); }
+};
+$('#sc-new-btn').onclick = () => uiNewScenario();
 
 // ---- 待审提案（审核全量内容展示，不盲批）
 async function loadPending() {

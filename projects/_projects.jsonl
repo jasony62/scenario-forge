@@ -42,3 +42,9 @@
 {"ts": "2026-12-21T22:52:52+08:00", "event": "project_created", "project": "demo", "note": ""}
 {"ts": "2026-12-21T22:52:57+08:00", "event": "project_deleted", "project": "demo", "note": "confirm=demo"}
 {"ts": "2026-12-21T22:55:51+08:00", "event": "project_created", "project": "uitest", "note": ""}
+{"ts": "2026-12-21T22:58:03+08:00", "event": "project_created", "project": "ontology_agent", "note": ""}
+{"ts": "2026-12-21T23:01:15+08:00", "event": "project_created", "project": "uitest2", "note": ""}
+{"ts": "2026-12-21T23:01:19+08:00", "event": "project_deleted", "project": "uitest2", "note": "confirm=uitest2"}
+{"ts": "2026-12-21T23:01:19+08:00", "event": "project_created", "project": "smoke-tmp", "note": ""}
+{"ts": "2026-12-21T23:01:20+08:00", "event": "project_renamed", "project": "smoke-tmp2", "note": "from=smoke-tmp"}
+{"ts": "2026-12-21T23:01:20+08:00", "event": "project_deleted", "project": "smoke-tmp2", "note": "confirm=smoke-tmp2"}

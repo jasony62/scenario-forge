@@ -156,6 +156,22 @@ class Handler(BaseHTTPRequestHandler):
             if not old or not new:
                 return self._send(400, {"error": "缺少 old 或 new"})
             return self._send(*run_forge(["rename-project", "--old", old, "--new", new]))
+        if u.path == "/api/add-persona":
+            name = payload.get("name", "")
+            anchor = payload.get("anchor", "")
+            if not name or not anchor:
+                return self._send(400, {"error": "缺少 name 或 anchor"})
+            args = pa + ["add-persona", "--name", name, "--anchor", anchor]
+            if payload.get("negative"):
+                args += ["--negative", payload["negative"]]
+            return self._send(*run_forge(args))
+        if u.path == "/api/set-grid":
+            tasks = payload.get("tasks", "")
+            if not tasks:
+                return self._send(400, {"error": "缺少 tasks（格式 T1:核心:5,T2:周边:3）"})
+            return self._send(*run_forge(pa + ["set-grid", "--tasks", tasks]))
+        if u.path == "/api/init-rubric":
+            return self._send(*run_forge(pa + ["init-rubric"]))
         if u.path == "/api/propose":
             return self._send(*run_forge(pa + ["propose", "--json", json.dumps(
                 payload, ensure_ascii=False)]))
