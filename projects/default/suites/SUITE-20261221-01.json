@@ -64,7 +64,7 @@
       "selection_reason": "axis_quota:T3"
     }
   ],
-  "status": "built",
+  "status": "consumed",
   "iteration_ref": "",
   "empty_cells_hint": []
 }

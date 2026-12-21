@@ -1,0 +1,15 @@
+{
+  "demand_id": "DM-SUITE-20261221-01-SC-014",
+  "suite_id": "SUITE-20261221-01",
+  "scenario_id": "SC-014",
+  "persona_anchor": "P-005",
+  "task": "掌握仓库当前整体状态并发现异常",
+  "constraints": [
+    "状态项缺失",
+    "异常无提示"
+  ],
+  "expected_outcome": "能列出关键状态项并指出异常，无需逐条翻",
+  "acceptance_ref": "rubric-v1#D2",
+  "derived_at": "2026-12-21T22:29:13+08:00",
+  "status": "derived"
+}

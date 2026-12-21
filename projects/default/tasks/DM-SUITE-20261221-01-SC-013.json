@@ -1,0 +1,15 @@
+{
+  "demand_id": "DM-SUITE-20261221-01-SC-013",
+  "suite_id": "SUITE-20261221-01",
+  "scenario_id": "SC-013",
+  "persona_anchor": "P-005",
+  "task": "判断一个待合并改动是否应该进入主干",
+  "constraints": [
+    "判断依据不足",
+    "决定不可追溯"
+  ],
+  "expected_outcome": "给出明确的进入/不进入决定及依据，可复述",
+  "acceptance_ref": "rubric-v1#D1",
+  "derived_at": "2026-12-21T22:29:13+08:00",
+  "status": "derived"
+}

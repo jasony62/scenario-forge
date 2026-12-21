@@ -574,7 +574,10 @@ def cmd_report(proj, args):
                                   "failure_mode": fm,
                                   "evidence_ref": evidence.get("evidence_ref", "report"),
                                   "proposed_by": "evaluator"}, ensure_ascii=False)
-            cmd_propose(proj, argparse.Namespace(json=payload))
+            import io
+            import contextlib
+            with contextlib.redirect_stdout(io.StringIO()):
+                cmd_propose(proj, argparse.Namespace(json=payload))
             out["pr_created"] = True
     print(json.dumps(out, ensure_ascii=False))
 

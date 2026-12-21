@@ -1,2 +1,136 @@
 # scenario-forge
-智能体友好的场景库感力系统。
+
+Scenario Forge（场景锻造炉）：无人需求自驱开发循环中的「需求源」子系统。
+场景不是静态存储，而是被锻造、回炉、淘汰的活库——向需求发生智能体持续供给
+「可派生、可证伪、可淘汰」的场景条目，驱动「出题 → 开发 → 评估 → 修订」循环。
+
+设计文档：《Scenario Forge 场景库系统设计 v0.6》。
+
+## 快速开始
+
+```bash
+# 1. 看库况（项目、覆盖率、待审数、场景集状态）
+python3 scripts/forge.py --project default stats
+
+# 2. 起 Web 控制台（只读浏览 + 审核批准/驳回）
+python3 scripts/server.py            # http://127.0.0.1:8765/
+
+# 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
+python3 scripts/smoke.py
+```
+
+零第三方依赖：forge.py / server.py / smoke.py 全部只用 Python 3 标准库。
+
+## 目录结构
+
+```
+scenario-forge/
+  projects/                # 多项目容器，每项目数据完全隔离
+    default/               # 默认项目 = scenario-forge 仓库自身（自举）
+      grid.json            # 坐标网格：画像轴 × 任务轴，cells 记录每格场景
+      suite-rules.json     # 组卷规则（配比/覆盖/失败优先/规模上限），改版须记版本
+      personas/            # 画像库 P-xxx.md：带负面属性，只供取锚点
+      scenarios/           # 场景卡 SC-xxx.json：七字段，缺字段拒收
+      suites/              # 场景集 SUITE-YYYYMMDD-NN：一次迭代的冻结输入
+      tasks/               # 需求卡 DM-*.json：需求发生智能体的产物
+      pending/             # 待审提案 PR-xxxx.json：智能体写，人批准/驳回
+      ledger.jsonl         # 台账：审计事实源（追加写，不改历史）
+  scripts/
+    forge.py               # 确定性操作脚本——提案提交与活库写入唯一入口
+    server.py              # 本地薄服务：托管控制台 + JSON API（subprocess 调 forge）
+    smoke.py               # 一键端到端冒烟
+  web/
+    console.html           # Web 控制台（单文件，原生 JS）
+```
+
+业务逻辑只在 `forge.py` 一处实现；`server.py` 是转接壳，所有 API 经
+subprocess 调 forge.py，不重复实现。想找任何行为定义，直接看 forge.py
+对应子命令函数（`cmd_propose` / `cmd_approve` / `cmd_build_suite` …）。
+
+## 核心数据流
+
+```
+场景管理智能体 propose ──▶ pending/ 待审区
+                              │ 人经 Web 控制台 approve / reject
+                              ▼
+                     scenarios/ 活库（网格自动挂格，台账 created）
+                              │ build-suite 按 suite-rules.json 组卷
+                              ▼
+                     suites/ 场景集（built，成员冻结）
+                              │ derive  需求发生智能体领取
+                              ▼
+                     tasks/ 需求卡 ──▶ 开发智能体实现 ──▶ 评估智能体打分
+                              │ report 回写评分证据
+                              ▼
+                     ledger.jsonl + 失败证据回流（自动产 append_failure_mode 提案）
+```
+
+角色纪律（谁不碰什么）：
+
+| 角色 | 职责 | 禁止 |
+|---|---|---|
+| 场景管理智能体 | 场景增删改提案、组卷、台账记账 | 绕过待审区直写活库 |
+| 需求发生智能体 | 从场景集派生需求卡 | 绕过场景集直接取活库场景 |
+| 评估智能体 | 按 rubric 打分、产出失败证据 | 与开发智能体同进程 |
+| 开发智能体 | 按需求卡实现 | 读写场景库 |
+| 人 | 仅经 Web 控制台浏览 + 批准/驳回 | 直接编辑数据文件 |
+
+提案自动化边界：低影响提案（append_failure_mode）按 suite-rules.json
+声明自动生效（仍记台账）；高影响提案（new_scenario / status_change /
+merge / deprecate）必须经人批准。哪些自动，规则文件说了算，不靠临场判断。
+
+## forge.py 子命令
+
+| 命令 | 作用 | 触发方 |
+|---|---|---|
+| `projects` | 列出所有项目 | 所有角色 |
+| `new-project --name X` | 新建项目骨架（空 grid + 默认组卷规则） | 入库前准备 |
+| `propose --json '{...}'` | 新建提案（七字段校验，缺字段拒收） | 场景管理智能体 |
+| `pending` | 列出待审提案 | 人 / Web |
+| `list --status active` | 按状态过滤活库 | 只读 |
+| `build-suite` | 按规则组卷（失败优先→画像保底→轴配比） | 场景管理智能体 |
+| `derive --suite SUITE-x` | 从场景集派生需求卡 | 需求发生智能体 |
+| `report --scenario SC-x --evidence '{...}'` | 挂评估证据，F1/F2 自动产回写提案 | 评估智能体 |
+| `approve --pr PR-xxxx` | 人批准，提案提交入活库并记台账 | **人（经 Web）** |
+| `reject --pr PR-xxxx --reason ...` | 人驳回，理由记台账 | **人（经 Web）** |
+| `stats` | 覆盖率/状态分布/待审数/场景集 | 所有角色 |
+
+所有命令带 `--project <名>`（缺省 default）。活库写操作只有 approve/reject
+两个入口，且只能由人经 Web 控制台触发。
+
+## 场景卡七字段
+
+`id`（SC-NNN 永不复用）/ `persona_anchor`（P-xxx 画像锚点）/ `task`
+（只写目标与约束，**不出现功能名**）/ `expected_outcome`（用户视角可判定的
+"成功了"）/ `failure_modes`（预判卡点，可随证据追加）/ `acceptance_ref`
+（rubric-vX#维度，判据集独立版本化）/ `status`（candidate / active /
+covered / deprecated）。缺任一字段，propose 直接拒收。
+
+评估口径见设计文档第 6 节：五维评分（D1 可完成性 30% / D2 效率 20% /
+D3 容错 20% / D4 结果可信 20% / D5 心智负担 10%），总分 ≥ 4.0 且无
+F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F4 潜在风险。
+
+## 多项目
+
+每个循环作用对象一个项目：`projects/<项目名>/` 一套完整数据。新建项目先
+`new-project --name X`（得到空骨架），再补 `grid.json` 画像轴/任务轴取值与
+`personas/` 画像库，之后才能接收场景提案（persona_anchor 校验以画像库为准）。
+
+## 恢复与排障
+
+- **代码坏态恢复**：`git checkout -- scripts/ web/` 即可；数据在 `projects/`
+  下不受影响。
+- **数据单条修复**：正常路径是「提案→人批准」；台账是追加式 JSONL，任何
+  半截行会被读取时跳过并在 stderr 警告，不影响其余行。
+- **服务起不来**：默认端口 8765，被占用时 `--port` 换端口；服务只是转接壳，
+  停掉不影响 forge.py 直接使用。
+- **冒烟全链验证**：`python3 scripts/smoke.py`，在 `projects/smoke-tmp/`
+  临时项目上跑完自动删除。
+
+## 版本
+
+- v0.1（8dd4dc1）：MVP——forge.py 全子命令 + 薄服务 + 控制台
+- v0.2（f143129）：多项目支持
+- v0.3（68025d8）：default 项目建库（15 场景 100% 覆盖），修复组卷画像保底被 cap 截断
+
+> AI生成

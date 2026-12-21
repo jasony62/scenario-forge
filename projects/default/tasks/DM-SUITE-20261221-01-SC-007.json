@@ -1,0 +1,15 @@
+{
+  "demand_id": "DM-SUITE-20261221-01-SC-007",
+  "suite_id": "SUITE-20261221-01",
+  "scenario_id": "SC-007",
+  "persona_anchor": "P-003",
+  "task": "在限定时间内交付一个明确的小改动",
+  "constraints": [
+    "为赶工跳过自查",
+    "改动范围失控"
+  ],
+  "expected_outcome": "限定步数内完成改动且结果正确",
+  "acceptance_ref": "rubric-v1#D2",
+  "derived_at": "2026-12-21T22:29:13+08:00",
+  "status": "derived"
+}
