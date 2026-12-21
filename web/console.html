@@ -69,6 +69,19 @@
            background:var(--ink); color:#fff; padding:8px 18px; border-radius:6px;
            font-size:13px; opacity:0; transition:opacity .3s; pointer-events:none; }
   #toast.show { opacity:1; }
+  #modal-mask { display:none; position:fixed; inset:0; background:rgba(40,38,30,.45);
+               z-index:10; align-items:center; justify-content:center; }
+  #modal-mask.show { display:flex; }
+  #modal { background:var(--card); border:1px solid var(--line); border-radius:8px;
+           padding:20px 24px; width:min(420px, 90vw); box-shadow:0 8px 30px rgba(40,38,30,.18); }
+  #modal h3 { font-size:15px; margin-bottom:12px; }
+  #modal .modal-body { font-size:13px; color:var(--ink); margin-bottom:14px; line-height:1.6; }
+  #modal input[type=text] { width:100%; padding:7px 10px; font-size:13px;
+           border:1px solid var(--line); border-radius:4px; background:#fff;
+           box-sizing:border-box; margin-top:4px; }
+  #modal input[type=text]:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+  #modal .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
+  #modal .modal-err { color:var(--warn); font-size:12px; min-height:16px; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -141,6 +154,17 @@
   </section>
 </main>
 <div id="toast"></div>
+<div id="modal-mask">
+  <div id="modal">
+    <h3 id="modal-title"></h3>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-err" id="modal-err"></div>
+    <div class="modal-actions">
+      <button class="btn" id="modal-cancel">取消</button>
+      <button class="btn ok" id="modal-ok">确定</button>
+    </div>
+  </div>
+</div>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -161,6 +185,36 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const toast = msg => { const t=$('#toast'); t.textContent=msg; t.classList.add('show');
   setTimeout(()=>t.classList.remove('show'), 2600); };
+
+// ---- 页内模态框（替代系统 alert/confirm/prompt）
+const modal = (title, bodyHtml, opts={}) => new Promise(resolve => {
+  $('#modal-title').textContent = title;
+  $('#modal-body').innerHTML = bodyHtml;
+  $('#modal-err').textContent = '';
+  const okBtn = $('#modal-ok');
+  okBtn.textContent = opts.okText || '确定';
+  okBtn.className = opts.okClass ? `btn ${opts.okClass}` : 'btn ok';
+  okBtn.disabled = false;
+  const input = $('#modal-body input[type=text]');
+  const done = val => {
+    $('#modal-mask').classList.remove('show');
+    okBtn.onclick = null; $('#modal-cancel').onclick = null;
+    $('#modal-mask').onclick = null; input && (input.onkeydown = null);
+    resolve(val);
+  };
+  okBtn.onclick = () => {
+    if (opts.validate) {
+      const err = opts.validate(input ? input.value.trim() : '');
+      if (err) { $('#modal-err').textContent = err; return; }
+    }
+    done(input ? input.value.trim() : true);
+  };
+  $('#modal-cancel').onclick = () => done(null);
+  $('#modal-mask').onclick = e => { if (e.target.id === 'modal-mask') done(null); };
+  if (input) input.onkeydown = e => { if (e.key === 'Enter') okBtn.click(); };
+  $('#modal-mask').classList.add('show');
+  if (input) input.focus();
+});
 
 // ---- 项目切换
 async function loadProjects() {
@@ -184,9 +238,12 @@ $('#proj-select').onchange = () => {
   loadPanel(document.querySelector('nav button.on').dataset.p);
 };
 
-// ---- 新建项目（界面入口）
+// ---- 新建项目（界面入口，页内输入）
 $('#proj-new-btn').onclick = async () => {
-  const name = prompt('新建项目：项目名（字母/数字/下划线/连字符/中文）：');
+  const name = await modal('新建项目',
+    `<div>项目名（字母/数字/下划线/连字符/中文）：</div>
+     <input type="text" id="newproj-name" placeholder="如 myrepo" maxlength="40">`,
+    { okText: '创建', validate: v => v ? '' : '项目名不能为空' });
   if (!name) return;
   try {
     await api('/api/new-project', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -197,7 +254,6 @@ $('#proj-new-btn').onclick = async () => {
     const u = new URL(location);
     u.searchParams.set('project', PROJECT);
     history.replaceState(null, '', u);
-    // 新项目引导提示
     if (document.querySelector('nav button.on').dataset.p === 'grid') loadPanel('grid');
     else document.querySelector('button[data-p="grid"]').click();
     const hint = $('#grid-hint');
@@ -309,15 +365,21 @@ async function loadPending() {
   wrap.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => actReject(b.dataset.reject));
 }
 async function actApprove(pr) {
-  if (!confirm(`批准提案 ${pr}？批准后将提交入活库并记台账。`)) return;
+  const ok = await modal('批准提案',
+    `<div>批准提案 <b>${esc(pr)}</b>？批准后将提交入活库并记台账。</div>`,
+    { okText: '批准' });
+  if (!ok) return;
   try { await api('/api/approve', {method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({pr_id: pr, project: PROJECT})});
     toast(`已批准 ${pr}`); loadPending();
   } catch(e) { toast('批准失败：'+e.message); }
 }
 async function actReject(pr) {
-  const reason = prompt(`驳回提案 ${pr}，请填写理由（必填）：`);
-  if (!reason) { toast('驳回必须填写理由'); return; }
+  const reason = await modal('驳回提案',
+    `<div>驳回提案 <b>${esc(pr)}</b>，请填写理由（必填）：</div>
+     <input type="text" id="reject-reason" placeholder="驳回理由" maxlength="200">`,
+    { okText: '驳回', okClass: 'no', validate: v => v ? '' : '驳回必须填写理由' });
+  if (!reason) return;
   try { await api('/api/reject', {method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({pr_id: pr, reason, project: PROJECT})});
     toast(`已驳回 ${pr}`); loadPending();
