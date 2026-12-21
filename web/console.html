@@ -202,25 +202,31 @@ const modal = (title, bodyHtml, opts={}) => new Promise(resolve => {
   okBtn.textContent = opts.okText || '确定';
   okBtn.className = opts.okClass ? `btn ${opts.okClass}` : 'btn ok';
   okBtn.disabled = false;
-  const input = $('#modal-body input[type=text]');
+  const fields = () => { // 收集 body 内全部 input/select 的当前值
+    const out = {};
+    $('#modal-body').querySelectorAll('input[type=text], select').forEach(el => { out[el.id] = el.value; });
+    return out;
+  };
+  const firstInput = $('#modal-body input[type=text]');
   const done = val => {
     $('#modal-mask').classList.remove('show');
     okBtn.onclick = null; $('#modal-cancel').onclick = null;
-    $('#modal-mask').onclick = null; input && (input.onkeydown = null);
+    $('#modal-mask').onclick = null;
+    firstInput && (firstInput.onkeydown = null);
     resolve(val);
   };
   okBtn.onclick = () => {
     if (opts.validate) {
-      const err = opts.validate(input ? input.value.trim() : '');
+      const err = opts.validate(fields());
       if (err) { $('#modal-err').textContent = err; return; }
     }
-    done(input ? input.value.trim() : true);
+    done(opts.valueGetter ? opts.valueGetter() : true);
   };
   $('#modal-cancel').onclick = () => done(null);
   $('#modal-mask').onclick = e => { if (e.target.id === 'modal-mask') done(null); };
-  if (input) input.onkeydown = e => { if (e.key === 'Enter') okBtn.click(); };
+  if (firstInput) firstInput.onkeydown = e => { if (e.key === 'Enter') okBtn.click(); };
   $('#modal-mask').classList.add('show');
-  if (input) input.focus();
+  if (firstInput) firstInput.focus();
 });
 
 // ---- 项目切换
@@ -250,7 +256,8 @@ $('#proj-new-btn').onclick = async () => {
   const name = await modal('新建项目',
     `<div>项目名（字母/数字/下划线/连字符/中文）：</div>
      <input type="text" id="newproj-name" placeholder="如 myrepo" maxlength="40">`,
-    { okText: '创建', validate: v => v ? '' : '项目名不能为空' });
+    { okText: '创建', validate: f => f['newproj-name'].trim() ? '' : '项目名不能为空',
+      valueGetter: f => f['newproj-name'].trim() });
   if (!name) return;
   try {
     await api('/api/new-project', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -323,12 +330,6 @@ async function loadGrid() {
       wrap.appendChild(cell);
     }
   }
-  $('#persona-pool').innerHTML = grid.persona_axis.map(p=>`<option value="${esc(p)}">${esc(p)}</option>`).join('');
-  $('#taskaxis-pool').innerHTML = grid.task_axis.map(t=>`<option value="${esc(t.id)}">${esc(t.id)} ${esc(t.name)}</option>`).join('');
-  const pp = $('#scenario-persona');
-  if (pp) pp.innerHTML = (await api('/api/personas')).personas.map(id=>`<option value="${esc(id)}">${esc(id)}</option>`).join('');
-  const tp = $('#scenario-taskaxis');
-  if (tp) tp.innerHTML = grid.task_axis.map(t=>`<option value="${esc(t.id)}">${esc(t.id)} ${esc(t.name)}</option>`).join('');
 }
 
 // ---- 加画像 / 设任务轴（初始化类，直接写入）
@@ -356,7 +357,8 @@ $('#grid-set-btn').onclick = async () => {
     `<div>任务轴（id:名称:权重，逗号分隔）：</div>
      <input type="text" id="m-g-tasks" placeholder="T1:核心:5,T2:周边:3" value="${esc(curStr)}">
      <div style="margin-top:8px;font-size:12px;color:var(--sub)">保存后网格按新轴重建（现有挂格保留在对应格）。</div>`,
-    { okText:'保存', validate: v => /^T\d+:[^:]+:\d+(,T\d+:[^:]+:\d+)*$/.test(v.replace(/\s/g,'')) ? '' : '格式如 T1:核心:5,T2:周边:3' });
+    { okText: '保存', validate: f => /^T\d+:[^:]+:\d+(,T\d+:[^:]+:\d+)*$/.test(f['m-g-tasks'].replace(/\s/g,'')) ? '' : '格式如 T1:核心:5,T2:周边:3',
+      valueGetter: f => f['m-g-tasks'].replace(/\s/g,'') });
   if (!v) return;
   try {
     await api('/api/set-grid', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -383,37 +385,40 @@ $('#sc-reload').onclick = loadScenarios;
 
 // ---- 人的场景增删改：统一走提案线（批准后生效，与智能体同规矩）
 window.uiNewScenario = async () => {
-  await loadGrid(); // 刷新下拉数据源
+  // 先拉数据源（画像/任务轴）再开表单
+  const [grid, personas] = await Promise.all([api('/api/grid'), api('/api/personas')]);
+  const personaOpts = personas.personas.map(id=>`<option value="${esc(id)}">${esc(id)}</option>`).join('');
+  const axisOpts = grid.task_axis.map(t=>`<option value="${esc(t.id)}">${esc(t.id)} ${esc(t.name)}</option>`).join('');
   const v = await modal('提新场景（提案）',
     `<div>七字段场景卡，提交后进入待审区，批准后入库：</div>
-     <div style="margin-top:8px\">场景 id（SC-NNN）：</div><input type="text" id="m-s-id" placeholder="如 SC-101">
-     <div style="margin-top:8px\">画像锚点：</div>
-     <select id="scenario-persona" style="width:100%;padding:7px;font-size:13px;border:1px solid var(--line);border-radius:4px;background:#fff"></select>
-     <div style="margin-top:8px\">任务轴：</div>
-     <select id="scenario-taskaxis" style="width:100%;padding:7px;font-size:13px;border:1px solid var(--line);border-radius:4px;background:#fff"></select>
-     <div style="margin-top:8px\">任务（只写目标与约束，不出现功能名）：</div><input type="text" id="m-s-task">
-     <div style="margin-top:8px\">预期结果（可判定）：</div><input type="text" id="m-s-outcome">
-     <div style="margin-top:8px\">预判失败模式（逗号分隔）：</div><input type="text" id="m-s-fm">
-     <div style="margin-top:8px\">判据引用：</div><input type="text" id="m-s-ref" placeholder="rubric-v1#D1">
-     <div style="margin-top:8px\">提案理由：</div><input type="text" id="m-s-reason">`,
-    { okText:'提交提案', validate: () => {
-        const g = s => $(s).value.trim();
-        if (!/^SC-\d{3}$/.test(g('#m-s-id'))) return 'id 须为 SC-NNN 格式';
-        if (!g('#m-s-task')) return '任务不能为空';
-        if (!g('#m-s-outcome')) return '预期结果不能为空';
-        if (!g('#m-s-fm')) return '失败模式不能为空（至少 1 条）';
-        if (!/^rubric-\w+#D\d$/.test(g('#m-s-ref'))) return '判据引用格式如 rubric-v1#D1';
+     <div style="margin-top:8px">场景 id（SC-NNN）：</div><input type="text" id="m-s-id" placeholder="如 SC-101">
+     <div style="margin-top:8px">画像锚点：</div>
+     <select id="m-s-persona" style="width:100%;padding:7px;font-size:13px;border:1px solid var(--line);border-radius:4px;background:#fff">${personaOpts}</select>
+     <div style="margin-top:8px">任务轴：</div>
+     <select id="m-s-taskaxis" style="width:100%;padding:7px;font-size:13px;border:1px solid var(--line);border-radius:4px;background:#fff">${axisOpts}</select>
+     <div style="margin-top:8px">任务（只写目标与约束，不出现功能名）：</div><input type="text" id="m-s-task">
+     <div style="margin-top:8px">预期结果（可判定）：</div><input type="text" id="m-s-outcome">
+     <div style="margin-top:8px">预判失败模式（逗号分隔）：</div><input type="text" id="m-s-fm">
+     <div style="margin-top:8px">判据引用：</div><input type="text" id="m-s-ref" placeholder="rubric-v1#D1">
+     <div style="margin-top:8px">提案理由：</div><input type="text" id="m-s-reason">`,
+    { okText:'提交提案', validate: f => {
+        const g = k => (f[k]||'').trim();
+        if (!/^SC-\d{3}$/.test(g('m-s-id'))) return 'id 须为 SC-NNN 格式';
+        if (!g('m-s-task')) return '任务不能为空';
+        if (!g('m-s-outcome')) return '预期结果不能为空';
+        if (!g('m-s-fm')) return '失败模式不能为空（至少 1 条）';
+        if (!/^rubric-\w+#D\d$/.test(g('m-s-ref'))) return '判据引用格式如 rubric-v1#D1';
         return ''; } });
   if (!v) return;
   const payload = { project: PROJECT, op: 'new_scenario', proposed_by: 'human(console)',
     reason: $('#m-s-reason').value.trim(),
     scenario: { id: $('#m-s-id').value.trim(),
-      persona_anchor: $('#scenario-persona').value,
+      persona_anchor: $('#m-s-persona').value,
       task: $('#m-s-task').value.trim(),
       expected_outcome: $('#m-s-outcome').value.trim(),
       failure_modes: $('#m-s-fm').value.split(/[，,]/).map(x=>x.trim()).filter(Boolean),
       acceptance_ref: $('#m-s-ref').value.trim(),
-      status: 'candidate', task_axis: $('#scenario-taskaxis').value } };
+      status: 'candidate', task_axis: $('#m-s-taskaxis').value } };
   try {
     const r = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(payload)});
@@ -464,6 +469,7 @@ window.uiDeleteScenario = async (sid) => {
     { okText:'提交提案', okClass:'no', validate: () =>
         $('#m-d-reason').value.trim() ? '' : '删除必须填写理由' });
   if (!v) return;
+  const reason = $('#m-d-reason').value.trim();
   try {
     const r = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ project: PROJECT, op: 'delete_scenario', scenario_id: sid,
@@ -528,7 +534,8 @@ async function actReject(pr) {
   const reason = await modal('驳回提案',
     `<div>驳回提案 <b>${esc(pr)}</b>，请填写理由（必填）：</div>
      <input type="text" id="reject-reason" placeholder="驳回理由" maxlength="200">`,
-    { okText: '驳回', okClass: 'no', validate: v => v ? '' : '驳回必须填写理由' });
+    { okText: '驳回', okClass: 'no', validate: f => f['reject-reason'].trim() ? '' : '驳回必须填写理由',
+      valueGetter: f => f['reject-reason'].trim() });
   if (!reason) return;
   try { await api('/api/reject', {method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({pr_id: pr, reason, project: PROJECT})});
