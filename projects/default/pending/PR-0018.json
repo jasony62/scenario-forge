@@ -1,0 +1,22 @@
+{
+  "pr_id": "PR-0018",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-21T22:45:18+08:00",
+  "proposed_by": "me",
+  "scenario": {
+    "id": "SC-018",
+    "persona_anchor": "P-002",
+    "task": "占位检查用",
+    "expected_outcome": "x",
+    "failure_modes": [
+      "y"
+    ],
+    "acceptance_ref": "rubric-v1#D1",
+    "status": "active",
+    "task_axis": "T2"
+  },
+  "status": "approved",
+  "reason": "",
+  "approved_at": "2026-12-21T22:45:18+08:00",
+  "approved_by": "human"
+}

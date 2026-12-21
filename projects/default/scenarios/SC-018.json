@@ -1,0 +1,12 @@
+{
+  "id": "SC-018",
+  "persona_anchor": "P-002",
+  "task": "占位检查用",
+  "expected_outcome": "x",
+  "failure_modes": [
+    "y"
+  ],
+  "acceptance_ref": "rubric-v1#D1",
+  "status": "active",
+  "task_axis": "T2"
+}
