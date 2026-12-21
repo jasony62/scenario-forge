@@ -1,0 +1,21 @@
+{
+  "pr_id": "PR-0014",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-21T21:57:30+08:00",
+  "proposed_by": "scenario-manager",
+  "scenario": {
+    "id": "SC-014",
+    "persona_anchor": "P-005",
+    "task": "掌握仓库当前整体状态并发现异常",
+    "expected_outcome": "能列出关键状态项并指出异常，无需逐条翻",
+    "failure_modes": [
+      "状态项缺失",
+      "异常无提示"
+    ],
+    "acceptance_ref": "rubric-v1#D2",
+    "status": "active",
+    "task_axis": "T2"
+  },
+  "status": "pending",
+  "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖"
+}

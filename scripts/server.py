@@ -2,12 +2,14 @@
 # -*- coding: utf-8 -*-
 """server.py — Scenario Forge 本地薄服务（Python 标准库，零依赖）。
 
+多项目支持：所有 API 带 project 参数（查询串或 POST 体），缺省 default。
 职责（与 Web 控制台职责边界一致，只两件事）：
   1. 托管 web/console.html（GET /）；
-  2. 提供 JSON API：stats / scenarios / personas / pending / ledger /
-     suites / propose / approve / reject / report / build-suite / derive。
+  2. 提供 JSON API：projects / new-project / stats / scenarios / personas /
+     pending / ledger / grid / propose / approve / reject / report /
+     build-suite / derive。
 
-API 经 subprocess 调用 forge.py，不重复实现业务逻辑；
+API 经 subprocess 调用 forge.py --project <name>，不重复实现业务逻辑；
 approve/reject 只接受 POST（人经控制台触发）。
 本地回环部署：python3 scripts/server.py [--port 8765]，无账号体系。
 """
@@ -24,6 +26,7 @@ from urllib.parse import urlparse, parse_qs
 ROOT = Path(__file__).resolve().parent.parent
 FORGE = ROOT / "scripts" / "forge.py"
 CONSOLE = ROOT / "web" / "console.html"
+PROJECTS_DIR = ROOT / "projects"
 
 MAX_BODY = 64 * 1024  # 64 KB
 
@@ -43,8 +46,13 @@ def run_forge(args_list, stdin_text=None):
     return 400, {"error": err}
 
 
+def project_arg(project):
+    """把项目名转成 forge.py 参数；空值用缺省。"""
+    return ["--project", project] if project else []
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ScenarioForge/0.1"
+    server_version = "ScenarioForge/0.2"
 
     def _send(self, code, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -68,34 +76,44 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return self.rfile.read(length).decode("utf-8") if length else ""
 
+    def _project_of(self, q, payload=None):
+        """项目名优先级：POST 体 project > 查询串 project > default。"""
+        if payload and payload.get("project"):
+            return str(payload["project"])
+        return q.get("project", "")
+
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        proj = self._project_of(q)
+        pa = project_arg(proj)
+
         if u.path in ("/", "/index.html", "/console"):
             if not CONSOLE.exists():
                 return self._send(500, {"error": "web/console.html 不存在"})
             return self._send_html(CONSOLE.read_text(encoding="utf-8"))
+        if u.path == "/api/projects":
+            return self._send(*run_forge(["projects"]))
         if u.path == "/api/stats":
-            return self._send(*run_forge(["stats"]))
+            return self._send(*run_forge(pa + ["stats"]))
         if u.path == "/api/scenarios":
-            args = ["list"]
+            args = pa + ["list"]
             if q.get("status"):
                 args += ["--status", q["status"]]
             return self._send(*run_forge(args))
         if u.path == "/api/pending":
-            return self._send(*run_forge(["pending"]))
-        if u.path == "/api/suites":
-            return self._send(*run_forge(["stats"]))  # stats 内含 suites；简化
+            return self._send(*run_forge(pa + ["pending"]))
         if u.path == "/api/grid":
-            grid_path = ROOT / "grid.json"
+            grid_path = PROJECTS_DIR / (proj or "default") / "grid.json"
             if not grid_path.exists():
-                return self._send(500, {"error": "grid.json 不存在"})
+                return self._send(500, {"error": f"项目 {proj or 'default'} 的 grid.json 不存在"})
             return self._send(200, json.loads(grid_path.read_text(encoding="utf-8")))
         if u.path == "/api/personas":
-            return self._send(200, {"personas": sorted(
-                p.stem for p in (ROOT / "personas").glob("P-*.md"))})
+            pdir = PROJECTS_DIR / (proj or "default") / "personas"
+            return self._send(200, {"project": proj or "default", "personas": sorted(
+                p.stem for p in pdir.glob("P-*.md")) if pdir.is_dir() else []})
         if u.path == "/api/ledger":
-            led = ROOT / "ledger.jsonl"
+            led = PROJECTS_DIR / (proj or "default") / "ledger.jsonl"
             entries = []
             if led.exists():
                 for line in led.read_text(encoding="utf-8").splitlines():
@@ -104,7 +122,8 @@ class Handler(BaseHTTPRequestHandler):
                             entries.append(json.loads(line))
                         except json.JSONDecodeError:
                             pass
-            return self._send(200, {"count": len(entries), "entries": entries[-200:]})
+            return self._send(200, {"project": proj or "default",
+                                    "count": len(entries), "entries": entries[-200:]})
         self._send(404, {"error": f"未知路径 {u.path}"})
 
     def do_POST(self):
@@ -116,30 +135,37 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(body) if body else {}
         except json.JSONDecodeError:
             return self._send(400, {"error": "请求体不是合法 JSON"})
+        proj = self._project_of({}, payload)
+        pa = project_arg(proj)
 
+        if u.path == "/api/new-project":
+            name = payload.get("name", "")
+            if not name:
+                return self._send(400, {"error": "缺少 name"})
+            return self._send(*run_forge(["new-project", "--name", name]))
         if u.path == "/api/propose":
-            return self._send(*run_forge(["propose", "--json", json.dumps(
+            return self._send(*run_forge(pa + ["propose", "--json", json.dumps(
                 payload, ensure_ascii=False)]))
         if u.path == "/api/approve":
             pr = payload.get("pr_id", "")
             if not pr:
                 return self._send(400, {"error": "缺少 pr_id"})
-            return self._send(*run_forge(["approve", "--pr", pr]))
+            return self._send(*run_forge(pa + ["approve", "--pr", pr]))
         if u.path == "/api/reject":
             pr = payload.get("pr_id", "")
             reason = payload.get("reason", "")
             if not pr or not reason:
                 return self._send(400, {"error": "缺少 pr_id 或 reason（驳回必填理由）"})
-            return self._send(*run_forge(["reject", "--pr", pr, "--reason", reason]))
+            return self._send(*run_forge(pa + ["reject", "--pr", pr, "--reason", reason]))
         if u.path == "/api/report":
             sid = payload.get("scenario_id", "")
             ev = payload.get("evidence", {})
             if not sid or not ev:
                 return self._send(400, {"error": "缺少 scenario_id 或 evidence"})
-            return self._send(*run_forge(["report", "--scenario", sid,
-                                          "--evidence", json.dumps(ev, ensure_ascii=False)]))
+            return self._send(*run_forge(pa + ["report", "--scenario", sid,
+                                              "--evidence", json.dumps(ev, ensure_ascii=False)]))
         if u.path == "/api/build-suite":
-            args = ["build-suite"]
+            args = pa + ["build-suite"]
             if payload.get("iteration_ref"):
                 args += ["--iteration-ref", payload["iteration_ref"]]
             return self._send(*run_forge(args))
@@ -147,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
             suite = payload.get("suite_id", "")
             if not suite:
                 return self._send(400, {"error": "缺少 suite_id"})
-            return self._send(*run_forge(["derive", "--suite", suite]))
+            return self._send(*run_forge(pa + ["derive", "--suite", suite]))
         self._send(404, {"error": f"未知路径 {u.path}"})
 
     def log_message(self, fmt, *args):
@@ -155,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Scenario Forge 本地薄服务")
+    ap = argparse.ArgumentParser(description="Scenario Forge 本地薄服务（多项目）")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--no-open", action="store_true", help="不自动打开浏览器")

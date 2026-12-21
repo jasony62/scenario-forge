@@ -1,0 +1,21 @@
+{
+  "pr_id": "PR-0015",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-21T21:57:30+08:00",
+  "proposed_by": "scenario-manager",
+  "scenario": {
+    "id": "SC-015",
+    "persona_anchor": "P-005",
+    "task": "决定哪些东西该淘汰并执行",
+    "expected_outcome": "淘汰决定有依据、执行后状态可验证",
+    "failure_modes": [
+      "淘汰标准模糊",
+      "执行后无记录"
+    ],
+    "acceptance_ref": "rubric-v1#D4",
+    "status": "active",
+    "task_axis": "T3"
+  },
+  "status": "pending",
+  "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖"
+}

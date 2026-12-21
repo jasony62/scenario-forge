@@ -76,6 +76,10 @@
 <header>
   <h1>Scenario Forge 控制台</h1>
   <span class="tag">只读浏览 + 审核批准/驳回 ｜ 数据由智能体维护</span>
+  <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
+    <label for="proj-select" style="font-size:12px;opacity:.85">项目</label>
+    <select id="proj-select" style="font-size:13px;padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff"></select>
+  </span>
 </header>
 <nav>
   <button data-p="overview" class="on">总览</button>
@@ -134,8 +138,15 @@
 
 <script>
 const $ = s => document.querySelector(s);
+let PROJECT = new URLSearchParams(location.search).get('project') || 'default';
 const api = async (path, opts) => {
-  const r = await fetch(path, opts);
+  // GET 自动附加 project 查询参数
+  let url = path;
+  if (!opts || !opts.method || opts.method === 'GET') {
+    const sep = url.includes('?') ? '&' : '?';
+    url += sep + 'project=' + encodeURIComponent(PROJECT);
+  }
+  const r = await fetch(url, opts);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
@@ -144,6 +155,28 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const toast = msg => { const t=$('#toast'); t.textContent=msg; t.classList.add('show');
   setTimeout(()=>t.classList.remove('show'), 2600); };
+
+// ---- 项目切换
+async function loadProjects() {
+  try {
+    const r = await fetch('/api/projects');
+    const j = await r.json();
+    const sel = $('#proj-select');
+    sel.innerHTML = (j.projects || []).map(p =>
+      `<option value="${esc(p)}"${p===PROJECT?' selected':''}>${esc(p)}</option>`).join('');
+    if (!j.projects || !j.projects.includes(PROJECT)) {
+      PROJECT = j.projects && j.projects[0] ? j.projects[0] : 'default';
+      sel.value = PROJECT;
+    }
+  } catch(e) { /* 服务未起时静默 */ }
+}
+$('#proj-select').onchange = () => {
+  PROJECT = $('#proj-select').value;
+  const u = new URL(location);
+  u.searchParams.set('project', PROJECT);
+  history.replaceState(null, '', u);
+  loadPanel(document.querySelector('nav button.on').dataset.p);
+};
 
 // ---- 导航
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
@@ -162,7 +195,7 @@ async function loadOverview() {
     <div class="kpi"><div class="num">${esc(s.pending)}</div><div class="lab">待审提案</div></div>
     <div class="kpi"><div class="num">${esc(s.suites.length)}</div><div class="lab">场景集</div></div>`;
   const dist = Object.entries(s.status_distribution).map(([k,v])=>`${k}=${v}`).join('，') || '（库为空）';
-  $('#overview-detail').innerHTML = `<div class="detail"><h3>库况</h3>
+  $('#overview-detail').innerHTML = `<div class="detail"><h3>库况（项目 ${esc(s.project)}）</h3>
     <div class="row"><b>状态分布</b>${esc(dist)}</div>
     <div class="row"><b>台账事件</b>${esc(s.ledger_events)} 条</div>
     <div class="row"><b>近轮失败率</b>${s.last_report_fail_rate ? '有 F1/F2' : '无显著失败'}</div></div>`;
@@ -170,7 +203,7 @@ async function loadOverview() {
 
 // ---- 网格
 async function loadGrid() {
-  const [grid, stats] = await Promise.all([api('/api/grid'), api('/api/stats')]);
+  const grid = await api('/api/grid');
   const wrap = $('#grid-cells'); wrap.innerHTML = '';
   for (const persona of grid.persona_axis) {
     for (const t of grid.task_axis) {
@@ -223,7 +256,7 @@ async function loadPending() {
 async function actApprove(pr) {
   if (!confirm(`批准提案 ${pr}？批准后将提交入活库并记台账。`)) return;
   try { await api('/api/approve', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({pr_id: pr})});
+        body: JSON.stringify({pr_id: pr, project: PROJECT})});
     toast(`已批准 ${pr}`); loadPending();
   } catch(e) { toast('批准失败：'+e.message); }
 }
@@ -231,7 +264,7 @@ async function actReject(pr) {
   const reason = prompt(`驳回提案 ${pr}，请填写理由（必填）：`);
   if (!reason) { toast('驳回必须填写理由'); return; }
   try { await api('/api/reject', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({pr_id: pr, reason})});
+        body: JSON.stringify({pr_id: pr, reason, project: PROJECT})});
     toast(`已驳回 ${pr}`); loadPending();
   } catch(e) { toast('驳回失败：'+e.message); }
 }
@@ -248,7 +281,7 @@ async function loadSuites() {
 }
 $('#suite-build').onclick = async () => {
   try { const r = await api('/api/build-suite', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify({})});
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({project: PROJECT})});
     toast(`组卷完成：${r.suite_id}（${r.members} 条）`); loadSuites();
   } catch(e) { toast('组卷失败：'+e.message); }
 };
@@ -269,7 +302,7 @@ function loadPanel(p) {
   ({overview:loadOverview, grid:loadGrid, scenarios:loadScenarios,
     pending:loadPending, suites:loadSuites, ledger:loadLedger})[p]?.();
 }
-loadOverview();
+loadProjects().then(loadOverview);
 </script>
 </body>
 </html>

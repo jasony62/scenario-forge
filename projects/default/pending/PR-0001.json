@@ -1,0 +1,22 @@
+{
+  "pr_id": "PR-0001",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-21T21:57:30+08:00",
+  "proposed_by": "scenario-manager",
+  "scenario": {
+    "id": "SC-001",
+    "persona_anchor": "P-001",
+    "task": "在仓库里找到实现某个业务逻辑的位置并说明它为什么这样组织",
+    "expected_outcome": "能在 30 分钟内定位到目标代码并复述其组织方式，不靠口头求助",
+    "failure_modes": [
+      "找不到入口文件",
+      "目录命名与直觉不符",
+      "注释缺失"
+    ],
+    "acceptance_ref": "rubric-v1#D1",
+    "status": "active",
+    "task_axis": "T1"
+  },
+  "status": "pending",
+  "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖"
+}

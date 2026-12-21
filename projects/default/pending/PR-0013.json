@@ -1,0 +1,21 @@
+{
+  "pr_id": "PR-0013",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-21T21:57:30+08:00",
+  "proposed_by": "scenario-manager",
+  "scenario": {
+    "id": "SC-013",
+    "persona_anchor": "P-005",
+    "task": "判断一个待合并改动是否应该进入主干",
+    "expected_outcome": "给出明确的进入/不进入决定及依据，可复述",
+    "failure_modes": [
+      "判断依据不足",
+      "决定不可追溯"
+    ],
+    "acceptance_ref": "rubric-v1#D1",
+    "status": "active",
+    "task_axis": "T1"
+  },
+  "status": "pending",
+  "reason": "首批场景卡：代码仓库对象，5 画像 × 3 任务轴全覆盖"
+}
