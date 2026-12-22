@@ -328,6 +328,9 @@ async function loadGrid() {
   const guide = [];
   if (!axisReady) {
     guide.push('第 1 步 · <b>设任务轴</b>：定义本项目考察的任务类型（如 T1:核心:5,T2:周边:3,T3:边缘:2）。任务轴是网格横轴，画像只有挂在任务上才会生成格子。');
+    if (personaReady) {
+      guide.push(`已添加的画像 <b>${grid.persona_axis.length}</b> 个（设轴后自动逐格挂上，不会丢）：<b>${grid.persona_axis.map(esc).join('、')}</b>`);
+    }
   } else if (!personaReady) {
     guide.push('第 1 步 · 任务轴已就绪（' + grid.task_axis.map(t=>t.id+' '+t.name).join(' / ') + '）。');
     guide.push('第 2 步 · <b>加画像</b>：每添加一个画像，会按任务轴自动生成对应格子。');
