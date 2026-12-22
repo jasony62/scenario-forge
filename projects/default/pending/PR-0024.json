@@ -12,9 +12,11 @@
       "卡点"
     ],
     "acceptance_ref": "rubric-v1#D5",
-    "status": "candidate",
+    "status": "active",
     "task_axis": "T1"
   },
-  "status": "pending",
-  "reason": ""
+  "status": "approved",
+  "reason": "",
+  "approved_at": "2026-12-22T23:19:28+08:00",
+  "approved_by": "human"
 }

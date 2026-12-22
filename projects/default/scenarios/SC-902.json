@@ -1,0 +1,12 @@
+{
+  "id": "SC-902",
+  "persona_anchor": "P-001",
+  "task": "下拉值传递复测",
+  "expected_outcome": "D5 入库",
+  "failure_modes": [
+    "卡点"
+  ],
+  "acceptance_ref": "rubric-v1#D5",
+  "status": "active",
+  "task_axis": "T1"
+}

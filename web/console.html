@@ -99,7 +99,7 @@
   <button data-p="overview" class="on">总览</button>
   <button data-p="grid">坐标网格</button>
   <button data-p="scenarios">场景库</button>
-  <button data-p="pending">待审提案</button>
+  <button data-p="pending">待审变更</button>
   <button data-p="suites">场景集</button>
   <button data-p="demands">需求卡</button>
   <button data-p="ledger">台账</button>
@@ -108,7 +108,7 @@
   <section class="panel on" id="p-overview">
     <div class="cards" id="kpis"></div>
     <div id="setup-wizard"></div>
-    <div class="hint">覆盖率 = 非空格子/总格子；失败产生率取最近一轮评估报告。待审提案超过预期请及时处理。指标卡可点击跳转。</div>
+    <div class="hint">覆盖率 = 非空格子/总格子；失败产生率取最近一轮评估报告。待审变更超过预期请及时处理。指标卡可点击跳转。</div>
     <div id="overview-detail"></div>
   </section>
 
@@ -153,7 +153,7 @@
   </section>
 
   <section class="panel" id="p-pending">
-    <div class="hint">提案由智能体或人在场景库页提交，落在待审区；人批准后入库并记台账，驳回必填理由。本页即审批闸门。</div>
+    <div class="hint">变更申请（新建/改/删/合并等）由智能体或人在场景库页提交，落在待审区；人批准后入库并记台账，驳回必填理由。本页即审批闸门。</div>
     <div id="pending-list"></div>
   </section>
 
@@ -393,7 +393,7 @@ async function loadOverview() {
   $('#kpis').innerHTML = `
     <div class="kpi" style="cursor:pointer" onclick="goFilter('grid')"><div class="num">${esc(s.coverage_pct)}%</div><div class="lab">覆盖率 ${esc(s.coverage)} →</div></div>
     <div class="kpi" style="cursor:pointer" onclick="goFilter('scenarios','active')"><div class="num">${esc(s.status_distribution.active ?? 0)}</div><div class="lab">活跃场景 →</div></div>
-    <div class="kpi" style="cursor:pointer" onclick="goFilter('pending')"><div class="num">${esc(s.pending)}</div><div class="lab">待审提案 →</div></div>
+    <div class="kpi" style="cursor:pointer" onclick="goFilter('pending')"><div class="num">${esc(s.pending)}</div><div class="lab">待审变更 →</div></div>
     <div class="kpi" style="cursor:pointer" onclick="goFilter('suites')"><div class="num">${esc(s.suites.length)}</div><div class="lab">场景集 →</div></div>`;
   const dist = Object.entries(s.status_distribution).map(([k,v])=>`${STATUS_CN[k]||k}=${v}`).join('，') || '（库为空）';
   const h = s.health || {};
@@ -426,7 +426,7 @@ async function loadOverview() {
         ${step(2, personaReady, `加画像（定了“谁”在用；${personaReady ? '已有 ' + grid.persona_axis.length + ' 个' : '至少 1 个'}）`, 'grid')}
         ${step(3, rubricReady, '初始化判据集（评估打分的尺子）', 'grid')}
         ${step(4, hasActive, hasActive ? '提场景（已有 active 场景）' : '提新场景（在场景库页提交，待审批准后入库）', 'scenarios')}
-        ${step(5, s.pending > 0, s.pending > 0 ? `有待审提案 ${s.pending} 条待批准` : '审批（有待审提案时在此批准/驳回）', 'pending')}
+        ${step(5, s.pending > 0, s.pending > 0 ? `有待审变更 ${s.pending} 条待批准` : '审批（有待审变更时在此批准/驳回）', 'pending')}
         ${step(6, s.suites.some(x => x.members > 0 && x.status !== 'closed') || s.suites.some(x=>x.members>0), '组卷（场景集，需有 active 场景；一次迭代的冻结输入）', 'suites')}
       </ol></div>`;
   }
@@ -800,7 +800,7 @@ window.uiNewScenario = async () => {
     toast(`提案已提交：${r.pr_id}`);
     await loadScenarios();
     const go = await modal('提案已进入待审区',
-      `<div>提案 <b>${esc(r.pr_id)}</b> 已提交，批准后才会入库生效。<br>现在去「待审提案」页处理吗？</div>`,
+      `<div>提案 <b>${esc(r.pr_id)}</b> 已提交，批准后才会入库生效。<br>现在去「待审变更」页处理吗？</div>`,
       { okText: '去批准', valueGetter: f => true });
     if (go) document.querySelector('button[data-p="pending"]').click();
   } catch(e) { toast('提案失败：'+e.message); }
@@ -842,7 +842,7 @@ window.uiEditScenario = async (sid) => {
     toast(`修改提案已提交：${r.pr_id}`);
     await loadScenarios();
     const go = await modal('提案已进入待审区',
-      `<div>修改提案 <b>${esc(r.pr_id)}</b>（场景 ${esc(sid)}）已提交，批准后生效。<br>现在去「待审提案」页处理吗？</div>`,
+      `<div>修改提案 <b>${esc(r.pr_id)}</b>（场景 ${esc(sid)}）已提交，批准后生效。<br>现在去「待审变更」页处理吗？</div>`,
       { okText: '去批准', valueGetter: f => true });
     if (go) document.querySelector('button[data-p="pending"]').click();
   } catch(e) { toast('提案失败：'+e.message); }
@@ -862,18 +862,18 @@ window.uiDeleteScenario = async (sid) => {
     toast(`删除提案已提交：${r.pr_id}`);
     await loadScenarios();
     const go = await modal('提案已进入待审区',
-      `<div>删除提案 <b>${esc(r.pr_id)}</b>（场景 ${esc(sid)}）已提交，批准后物理删除。<br>现在去「待审提案」页处理吗？</div>`,
+      `<div>删除提案 <b>${esc(r.pr_id)}</b>（场景 ${esc(sid)}）已提交，批准后物理删除。<br>现在去「待审变更」页处理吗？</div>`,
       { okText: '去批准', valueGetter: f => true });
     if (go) document.querySelector('button[data-p="pending"]').click();
   } catch(e) { toast('提案失败：'+e.message); }
 };
 $('#sc-new-btn').onclick = () => uiNewScenario();
 
-// ---- 待审提案（审核全量内容展示，不盲批）
+// ---- 待审变更（审核全量内容展示，不盲批）
 async function loadPending() {
   const j = await api('/api/pending');
   const wrap = $('#pending-list');
-  if (!j.count) { wrap.innerHTML = `<div class="empty-note">待审区为空。</div>`; return; }
+  if (!j.count) { wrap.innerHTML = `<div class="empty-note">没有待审的变更申请。</div>`; return; }
   wrap.innerHTML = j.pending.map(p => {
     let body = '';
     if (p.scenario) {

@@ -93,3 +93,4 @@
 {"ts": "2026-12-21T23:12:09+08:00", "op": "updated", "scenario_id": "", "reason": "remove persona P-006 外协人员（界面验证测试产物清理；暂无 remove-persona 命令，备注缺口）", "evidence_ref": "P-006"}
 {"ts": "2026-12-22T23:07:53+08:00", "op": "updated", "scenario_id": "SC-901", "reason": "reject: 端到端验证残留，清理", "evidence_ref": "PR-0022", "pr_id": "PR-0022", "event_id": "LE-00094"}
 {"ts": "2026-12-22T23:07:53+08:00", "op": "updated", "scenario_id": "SC-901", "reason": "reject: 端到端验证残留，清理", "evidence_ref": "PR-0023", "pr_id": "PR-0023", "event_id": "LE-00095"}
+{"ts": "2026-12-22T23:19:28+08:00", "op": "created", "scenario_id": "SC-902", "reason": "", "evidence_ref": "PR-0024", "pr_id": "PR-0024", "event_id": "LE-00096"}
