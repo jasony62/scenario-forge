@@ -1,0 +1,70 @@
+{
+  "suite_id": "SUITE-20261222-03",
+  "built_at": "2026-12-22T23:28:12+08:00",
+  "rules_version": "1.0",
+  "members": [
+    {
+      "scenario_id": "SC-001",
+      "rubric_ref": "rubric-v1#D1",
+      "selection_reason": "persona_coverage:新加入者"
+    },
+    {
+      "scenario_id": "SC-002",
+      "rubric_ref": "rubric-v1#D3",
+      "selection_reason": "persona_coverage:新加入者"
+    },
+    {
+      "scenario_id": "SC-004",
+      "rubric_ref": "rubric-v1#D1",
+      "selection_reason": "persona_coverage:熟手开发者"
+    },
+    {
+      "scenario_id": "SC-005",
+      "rubric_ref": "rubric-v1#D2",
+      "selection_reason": "persona_coverage:熟手开发者"
+    },
+    {
+      "scenario_id": "SC-007",
+      "rubric_ref": "rubric-v1#D2",
+      "selection_reason": "persona_coverage:赶时间的开发者"
+    },
+    {
+      "scenario_id": "SC-008",
+      "rubric_ref": "rubric-v1#D4",
+      "selection_reason": "persona_coverage:赶时间的开发者"
+    },
+    {
+      "scenario_id": "SC-010",
+      "rubric_ref": "rubric-v1#D4",
+      "selection_reason": "persona_coverage:被审查者"
+    },
+    {
+      "scenario_id": "SC-011",
+      "rubric_ref": "rubric-v1#D3",
+      "selection_reason": "persona_coverage:被审查者"
+    },
+    {
+      "scenario_id": "SC-013",
+      "rubric_ref": "rubric-v1#D1",
+      "selection_reason": "persona_coverage:维护者/管理者"
+    },
+    {
+      "scenario_id": "SC-014",
+      "rubric_ref": "rubric-v1#D2",
+      "selection_reason": "persona_coverage:维护者/管理者"
+    },
+    {
+      "scenario_id": "SC-016",
+      "rubric_ref": "rubric-v1#D4",
+      "selection_reason": "axis_quota:T1"
+    },
+    {
+      "scenario_id": "SC-003",
+      "rubric_ref": "rubric-v1#D4",
+      "selection_reason": "axis_quota:T3"
+    }
+  ],
+  "status": "built",
+  "iteration_ref": "",
+  "empty_cells_hint": []
+}

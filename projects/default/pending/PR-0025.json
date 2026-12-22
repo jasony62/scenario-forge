@@ -1,0 +1,12 @@
+{
+  "pr_id": "PR-0025",
+  "op": "update_scenario",
+  "proposed_at": "2026-12-22T23:24:55+08:00",
+  "proposed_by": "human(console)",
+  "scenario_id": "SC-902",
+  "changes": {
+    "task": "下拉值传递复测"
+  },
+  "status": "pending",
+  "reason": "测试"
+}

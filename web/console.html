@@ -161,7 +161,7 @@
     <div class="hint">场景集 = 从活库按规则抽出的快照（组卷产物），是一次迭代的冻结输入；组卷由场景管理智能体或人在此触发。</div>
     <div class="toolbar">
       <button class="btn" id="suite-build">按规则组卷（build-suite）</button>
-      <span class="hint" style="margin:0">组卷后成员冻结，交需求发生智能体派生需求卡。</span>
+      <span class="hint" style="margin:0">组卷后场景冻结，交需求发生智能体派生需求卡。</span>
     </div>
     <div id="suite-list"></div>
   </section>
@@ -942,11 +942,11 @@ async function loadSuites() {
   btn.disabled = activeCount === 0;
   btn.title = activeCount === 0 ? '活库无 active 场景，无可组之卷（先提场景并批准）' : '';
   if (!s.suites.length) { wrap.innerHTML = `<div class="empty-note">尚无场景集。有 active 场景后点上方按钮按组卷规则生成。</div>`; return; }
-  wrap.innerHTML = `<table><tr><th>场景集</th><th>状态</th><th>成员数</th><th>操作</th></tr>` +
+  wrap.innerHTML = `<table><tr><th>场景集</th><th>状态</th><th>场景数</th><th>操作</th></tr>` +
     s.suites.map(x => `<tr><td>${esc(x.suite_id)}</td>
       <td><span class="badge ${esc(x.status)}">${esc(x.status)}</span></td>
       <td>${esc(x.members)}${x.members === 0 ? '（空卷）' : ''}</td>
-      <td>${x.members === 0 ? '<span style="color:var(--sub);font-size:12px">无成员</span>' : `<button class="btn" style="padding:2px 8px" onclick="uiSuiteDetail('${esc(x.suite_id)}')">成员</button>`}</td></tr>`).join('') + '</table>';
+      <td>${x.members === 0 ? '<span style="color:var(--sub);font-size:12px">无场景</span>' : `<button class="btn" style="padding:2px 8px" onclick="uiSuiteDetail('${esc(x.suite_id)}')">看场景</button>`}</td></tr>`).join('') + '</table>';
 }
 window.uiSuiteDetail = async (sid) => {
   const r = await fetch(`/api/suite-detail?suite=${sid}&project=${PROJECT}`);
@@ -958,9 +958,9 @@ window.uiSuiteDetail = async (sid) => {
     if (reason.startsWith('persona_coverage:')) reason = '画像覆盖 · ' + reason.split(':')[1];
     else if (REASON_CN[reason]) reason = REASON_CN[reason];
     return `<li><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(m.scenario_id)}')">${esc(m.scenario_id)}</a> · ${esc(m.rubric_ref||'')} · ${esc(reason)}</li>`;}).join('');
-  await modal(`场景集 ${sid} 成员`,
+  await modal(`场景集 ${sid} 的场景`,
     `<div>组卷时间 ${esc(d.built_at||'')} ｜ 规则版本 ${esc(d.rules_version||'')}</div>
-     <ul style="font-size:13px;padding-left:18px;margin-top:8px;max-height:260px;overflow:auto">${rows || '<li>无成员</li>'}</ul>`,
+     <ul style="font-size:13px;padding-left:18px;margin-top:8px;max-height:260px;overflow:auto">${rows || '<li>无场景</li>'}</ul>`,
     { okText: '关闭' });
 };
 $('#suite-build').onclick = async () => {
@@ -982,7 +982,7 @@ $('#suite-derive').onclick = async () => {
     || s.suites.filter(x => x.status === 'consumed').slice(-1)[0];
   if (!latest) { toast('没有可派生的场景集（先组卷；closed 的卷不可再派生）', 5000); return; }
   const ok = await modal('派生需求卡',
-    `<div>从 <b>${esc(latest.suite_id)}</b>（${esc(latest.status)}，${latest.members} 条）派生需求卡？<br>派生后场景集状态变为 consumed，成员冻结不变。</div>`,
+    `<div>从 <b>${esc(latest.suite_id)}</b>（${esc(latest.status)}，${latest.members} 条）派生需求卡？<br>派生后场景集状态变为 consumed，收录场景冻结不变。</div>`,
     { okText: latest.status === 'consumed' ? '重新派生' : '派生' });
   if (!ok) return;
   try { const r = await api('/api/derive', {method:'POST',
