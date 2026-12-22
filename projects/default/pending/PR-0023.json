@@ -1,0 +1,23 @@
+{
+  "pr_id": "PR-0023",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-22T23:07:28+08:00",
+  "proposed_by": "human(console)",
+  "scenario": {
+    "id": "SC-901",
+    "persona_anchor": "P-001",
+    "task": "端到端验证判据下拉",
+    "expected_outcome": "选中维度入库",
+    "failure_modes": [
+      "卡点"
+    ],
+    "acceptance_ref": "rubric-v1#D3",
+    "status": "candidate",
+    "task_axis": "T1"
+  },
+  "status": "rejected",
+  "reason": "",
+  "rejected_at": "2026-12-22T23:07:53+08:00",
+  "rejected_by": "human",
+  "reject_reason": "端到端验证残留，清理"
+}

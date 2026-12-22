@@ -1,0 +1,20 @@
+{
+  "pr_id": "PR-0024",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-22T23:07:45+08:00",
+  "proposed_by": "human(console)",
+  "scenario": {
+    "id": "SC-902",
+    "persona_anchor": "P-001",
+    "task": "下拉值传递复测",
+    "expected_outcome": "D5 入库",
+    "failure_modes": [
+      "卡点"
+    ],
+    "acceptance_ref": "rubric-v1#D5",
+    "status": "candidate",
+    "task_axis": "T1"
+  },
+  "status": "pending",
+  "reason": ""
+}

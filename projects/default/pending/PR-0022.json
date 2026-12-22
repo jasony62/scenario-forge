@@ -15,7 +15,10 @@
     "status": "candidate",
     "task_axis": "T1"
   },
-  "status": "pending",
+  "status": "rejected",
   "reason": "",
-  "client_ref": "idem-probe-001"
+  "client_ref": "idem-probe-001",
+  "rejected_at": "2026-12-22T23:07:53+08:00",
+  "rejected_by": "human",
+  "reject_reason": "端到端验证残留，清理"
 }
