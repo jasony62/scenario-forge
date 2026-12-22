@@ -111,11 +111,11 @@
   </section>
 
   <section class="panel" id="p-grid">
-    <div class="hint" id="grid-hint">画像轴 × 任务轴坐标网格。虚线空格子 = 待派生任务清单。</div>
+    <div class="hint" id="grid-hint">坐标网格 = 画像轴（什么样的人）× 任务轴（做哪类事）；任务轴是网格横轴，须先设轴再加画像。虚线空格子 = 待派生任务清单。</div>
     <div class="toolbar">
-      <button class="btn" id="persona-add-btn">＋ 加画像</button>
-      <button class="btn" id="grid-set-btn">设任务轴</button>
-      <span class="hint" style="margin:0">直接写入项目（初始化类操作）；场景类增删改走提案线见场景库页。</span>
+      <button class="btn" id="grid-set-btn">① 设任务轴</button>
+      <button class="btn" id="persona-add-btn">② ＋ 加画像</button>
+      <span class="hint" style="margin:0">初始化类直接写入；场景类增删改走提案线见场景库页。</span>
     </div>
     <div class="grid" id="grid-cells"></div>
   </section>
@@ -272,7 +272,7 @@ $('#proj-new-btn').onclick = async () => {
     else document.querySelector('button[data-p="grid"]').click();
     const hint = $('#grid-hint');
     if (hint && name !== 'default') {
-      hint.innerHTML = `新项目已建：先去「坐标网格」页点「＋ 加画像」与「设任务轴」完成准备，才能提场景。`;
+      hint.innerHTML = `新项目已建：在「坐标网格」页先「① 设任务轴」，再「② 加画像」，完成后即可提场景。`;
     }
   } catch(e) { toast('新建失败：'+e.message); }
 };
@@ -318,13 +318,22 @@ async function loadOverview() {
 async function loadGrid() {
   const grid = await api('/api/grid');
   const wrap = $('#grid-cells'); wrap.innerHTML = '';
-  // 空态引导：画像轴/任务轴未就绪时给出明确下一步，而不是空白
-  const hint = $('#grid-hint');
-  if (!grid.persona_axis.length || !grid.task_axis.length) {
-    const steps = [];
-    if (!grid.persona_axis.length) steps.push('① 点右上「＋ 加画像」添加画像');
-    if (!grid.task_axis.length) steps.push('② 点「设任务轴」定义任务轴（否则加了画像也不显示格子）');
-    wrap.innerHTML = `<div class="empty-note">项目还没准备好：<br>${steps.join('<br>')}</div>`;
+  const axisReady = (grid.task_axis || []).length > 0;
+  const personaReady = (grid.persona_axis || []).length > 0;
+  // 交互体现先后顺序：任务轴先行——未设轴时禁用加画像
+  const addBtn = $('#persona-add-btn');
+  addBtn.disabled = !axisReady;
+  addBtn.title = axisReady ? '' : '请先「设任务轴」：画像格子必须挂在任务轴上，轴未定义时无法生成格子';
+  // 引导区（轴/画像未就绪时按步显示）
+  const guide = [];
+  if (!axisReady) {
+    guide.push('第 1 步 · <b>设任务轴</b>：定义本项目考察的任务类型（如 T1:核心:5,T2:周边:3,T3:边缘:2）。任务轴是网格横轴，画像只有挂在任务上才会生成格子。');
+  } else if (!personaReady) {
+    guide.push('第 1 步 · 任务轴已就绪（' + grid.task_axis.map(t=>t.id+' '+t.name).join(' / ') + '）。');
+    guide.push('第 2 步 · <b>加画像</b>：每添加一个画像，会按任务轴自动生成对应格子。');
+  }
+  if (guide.length) {
+    wrap.innerHTML = `<div class="empty-note">${guide.join('<br><br>')}</div>`;
     return;
   }
   for (const persona of grid.persona_axis) {

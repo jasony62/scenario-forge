@@ -64,3 +64,8 @@
 {"ts": "2026-12-22T08:23:41+08:00", "event": "project_created", "project": "smoke-tmp", "note": ""}
 {"ts": "2026-12-22T08:23:42+08:00", "event": "project_renamed", "project": "smoke-tmp2", "note": "from=smoke-tmp"}
 {"ts": "2026-12-22T08:23:42+08:00", "event": "project_deleted", "project": "smoke-tmp2", "note": "confirm=smoke-tmp2"}
+{"ts": "2026-12-22T08:30:11+08:00", "event": "project_created", "project": "flowtest", "note": ""}
+{"ts": "2026-12-22T08:30:47+08:00", "event": "project_deleted", "project": "flowtest", "note": "confirm=flowtest"}
+{"ts": "2026-12-22T08:30:47+08:00", "event": "project_created", "project": "smoke-tmp", "note": ""}
+{"ts": "2026-12-22T08:30:49+08:00", "event": "project_renamed", "project": "smoke-tmp2", "note": "from=smoke-tmp"}
+{"ts": "2026-12-22T08:30:49+08:00", "event": "project_deleted", "project": "smoke-tmp2", "note": "confirm=smoke-tmp2"}
