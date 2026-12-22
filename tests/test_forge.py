@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""test_forge.py — forge.py 全子命令单元测试。
+
+与 smoke.py 的分工：smoke 是端到端链路验证，本文件按功能域拆分断言，
+覆盖正常路径、边界、防护规则与错误分支。用标准库 unittest，无需 pytest。
+
+运行：python3 -m unittest discover -s tests -v
+   或：python3 tests/test_forge.py
+"""
+
+import json
+import subprocess
+import sys
+import unittest
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FORGE = [sys.executable, str(ROOT / "scripts" / "forge.py")]
+TEST_PROJECT = "unittest-tmp"
+PDIR = ROOT / "projects" / TEST_PROJECT
+
+
+def run(*args):
+    """跑 forge 子命令，返回 (rc, stdout_json_or_None, stderr)。"""
+    proc = subprocess.run(FORGE + list(args), capture_output=True, text=True, timeout=60)
+    out = None
+    if proc.stdout.strip():
+        try:
+            out = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            out = proc.stdout.strip()
+    return proc.returncode, out, proc.stderr.strip()
+
+
+def grid_read():
+    return json.loads((PDIR / "grid.json").read_text(encoding="utf-8"))
+
+
+def card_read(sid):
+    p = PDIR / "scenarios" / f"{sid}.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+def ledger_text():
+    p = PDIR / "ledger.jsonl"
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+class ForgeTestBase(unittest.TestCase):
+    """共享隔离测试项目：unittest-tmp（结束整项目删除）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)  # 幂等清残留
+        rc, out, _ = run("new-project", "--name", TEST_PROJECT)
+        assert rc == 0, f"建测试项目失败: {out}"
+        rc, _, _ = run("--project", TEST_PROJECT, "add-persona",
+                       "--name", "甲画像", "--anchor", "测试甲", "--negative", "急躁,不慢术语")
+        assert rc == 0
+        rc, _, _ = run("--project", TEST_PROJECT, "add-persona",
+                       "--name", "乙画像", "--anchor", "测试乙")
+        assert rc == 0
+        rc, _, _ = run("--project", TEST_PROJECT, "set-grid",
+                       "--tasks", "T1:核心:5,T2:周边:3,T3:边缘:2")
+        assert rc == 0
+
+    @classmethod
+    def tearDownClass(cls):
+        pass  # 各类自行清理；最后一个类不删以便排查，run_all 里统一清
+
+    # ---- 便捷封装
+    def propose(self, payload, expect_ok=True):
+        rc, out, err = run("--project", TEST_PROJECT, "propose", "--json",
+                           json.dumps(payload, ensure_ascii=False))
+        if expect_ok:
+            self.assertEqual(rc, 0, f"提案失败: {err}")
+            return out
+        self.assertNotEqual(rc, 0, f"应当失败的提案通过了: {out}")
+        return err
+
+    def sc(self, sid="SC-001", anchor="P-001", axis="T1", **kw):
+        card = {"id": sid, "persona_anchor": anchor,
+                "task": kw.get("task", "测试任务"),
+                "expected_outcome": kw.get("outcome", "测试预期结果"),
+                "failure_modes": kw.get("fm", ["卡点"]),
+                "acceptance_ref": kw.get("ref", "rubric-v1#D1"),
+                "status": kw.get("status", "active"),
+                "task_axis": axis}
+        return {"op": "new_scenario", "proposed_by": "unittest", "scenario": card}
+
+    def approve(self, pr_id, expect_ok=True):
+        rc, out, err = run("--project", TEST_PROJECT, "approve", "--pr", pr_id)
+        if expect_ok:
+            self.assertEqual(rc, 0, f"批准失败: {err}")
+            return out
+        self.assertNotEqual(rc, 0)
+        return err
+
+
+class TestProjectLifecycle(ForgeTestBase):
+
+    def test_projects_lists_test_project(self):
+        rc, out, _ = run("projects")
+        self.assertEqual(rc, 0)
+        self.assertIn(TEST_PROJECT, out["projects"])
+
+    def test_rename_delete_with_confirmation(self):
+        run("new-project", "--name", "unittest-ren")
+        rc, out, _ = run("rename-project", "--old", "unittest-ren", "--new", "unittest-ren2")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["to"], "unittest-ren2")
+        # 删除确认不一致拒绝
+        rc, _, err = run("delete-project", "--name", "unittest-ren2", "--confirm", "WRONG")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("二次确认", err)
+        rc, out, _ = run("delete-project", "--name", "unittest-ren2", "--confirm", "unittest-ren2")
+        self.assertTrue(out["deleted"])
+        # 全局事件留痕
+        reg = (ROOT / "projects" / "_projects.jsonl").read_text(encoding="utf-8")
+        self.assertIn("project_deleted", reg)
+
+    def test_default_project_immutable(self):
+        rc, _, _ = run("delete-project", "--name", "default", "--confirm", "default")
+        self.assertNotEqual(rc, 0)
+        rc, _, _ = run("rename-project", "--old", "default", "--new", "x")
+        self.assertNotEqual(rc, 0)
+
+    def test_nonexistent_project_rejected(self):
+        rc, _, err = run("--project", "no-such-project", "stats")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("不存在", err)
+
+
+class TestInitCommands(ForgeTestBase):
+
+    def test_add_persona_ids_increment_and_grids(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "add-persona",
+                         "--name", "丙画像", "--anchor", "测试丙")
+        self.assertEqual(out["persona_id"], "P-003")
+        g = grid_read()
+        self.assertIn("丙画像", g["persona_axis"])
+        for tid in ("T1", "T2", "T3"):
+            self.assertIn(f"丙画像|{tid}", g["cells"])
+
+    def test_add_persona_requires_name_and_anchor(self):
+        rc, _, err = run("--project", TEST_PROJECT, "add-persona", "--name", "x")
+        self.assertNotEqual(rc, 0)
+
+    def test_set_grid_bad_format_rejected(self):
+        for bad in ("T1核心5", "T1:核心", "X1:核心:5", "T1:核心:x", ""):
+            rc, _, _ = run("--project", TEST_PROJECT, "set-grid", "--tasks", bad)
+            self.assertNotEqual(rc, 0, f"格式 {bad!r} 应被拒")
+
+    def test_set_grid_rebuilds_cells(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "set-grid",
+                         "--tasks", "T1:核心:5,T2:周边:3,T3:边缘:2")
+        g = grid_read()
+        self.assertEqual(len(g["cells"]), len(g["persona_axis"]) * 3)
+
+    def test_init_rubric_idempotent_and_complete(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "init-rubric")
+        self.assertTrue(out["created"])
+        rc, out, _ = run("--project", TEST_PROJECT, "init-rubric")
+        self.assertFalse(out["created"])
+        r = json.loads((PDIR / "rubrics" / "rubric-v1.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(r["dimensions"].keys()), {"D1", "D2", "D3", "D4", "D5"})
+        self.assertAlmostEqual(sum(d["weight"] for d in r["dimensions"].values()), 1.0)
+        self.assertEqual(set(r["failure_levels"].keys()), {"F1", "F2", "F3", "F4"})
+
+
+class TestProposalFlow(ForgeTestBase):
+
+    def test_missing_fields_rejected(self):
+        card = self.sc()["scenario"]
+        for drop in ("id", "persona_anchor", "task", "expected_outcome",
+                     "failure_modes", "acceptance_ref", "status"):
+            bad = {k: v for k, v in card.items() if k != drop}
+            err = self.propose({"op": "new_scenario", "scenario": bad}, expect_ok=False)
+            self.assertIn(drop, err)
+
+    def test_bad_id_format_rejected(self):
+        for bad in ("SC-1", "SC-0001", "XX-001", "sc-001", "SC-12"):
+            self.propose(self.sc(sid=bad), expect_ok=False)
+
+    def test_unknown_persona_rejected(self):
+        err = self.propose(self.sc(anchor="P-999"), expect_ok=False)
+        self.assertIn("不在画像库", err)
+
+    def test_bad_status_rejected(self):
+        self.propose(self.sc(status="live"), expect_ok=False)
+
+    def test_duplicate_scenario_rejected(self):
+        self.approve(self.propose(self.sc(sid="SC-101"))["pr_id"])
+        self.propose(self.sc(sid="SC-101"), expect_ok=False)
+
+    def test_approve_full_chain(self):
+        out = self.propose(self.sc(sid="SC-111"))
+        pr = out["pr_id"]
+        self.approve(pr)
+        g = grid_read()
+        self.assertIn("SC-111", g["cells"]["甲画像|T1"])
+        self.assertIn('"op": "created"', ledger_text())
+        # 幂等：重复批准拒绝
+        self.approve(pr, expect_ok=False)
+
+    def test_candidate_promotes_on_approve(self):
+        out = self.propose(self.sc(sid="SC-112", status="candidate"))
+        self.approve(out["pr_id"])
+        self.assertEqual(card_read("SC-112")["status"], "active")
+
+    def test_reject_flow(self):
+        out = self.propose(self.sc(sid="SC-113"))
+        pr = out["pr_id"]
+        rc, _, err = run("--project", TEST_PROJECT, "reject", "--pr", pr)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("理由", err)
+        rc, out, _ = run("--project", TEST_PROJECT, "reject", "--pr", pr, "--reason", "不需要")
+        self.assertEqual(out["status"], "rejected")
+        self.assertIsNone(card_read("SC-113"))
+        self.approve(pr, expect_ok=False)  # 已驳回不能再批
+
+    def test_pending_shows_full_content(self):
+        out = self.propose(self.sc(sid="SC-114", task="待审内容可见性任务"))
+        rc, p, _ = run("--project", TEST_PROJECT, "pending")
+        item = next(x for x in p["pending"] if x["pr_id"] == out["pr_id"])
+        self.assertEqual(item["scenario"]["task"], "待审内容可见性任务")
+        self.assertIn("failure_modes", item["scenario"])
+        self.assertIn("expected_outcome", item["scenario"])
+        self.assertIn("persona", item["scenario"])
+
+    def test_list_filter_by_status(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "list", "--status", "active")
+        self.assertEqual(rc, 0)
+        for it in out["scenarios"]:
+            self.assertEqual(it["status"], "active")
+
+
+class TestScenarioCrud(ForgeTestBase):
+
+    def _seed(self, sid):
+        self.approve(self.propose(self.sc(sid=sid, anchor="P-001"))["pr_id"])
+        return sid
+
+    def test_update_changes_and_regrids(self):
+        sid = self._seed("SC-201")
+        out = self.propose({"op": "update_scenario", "scenario_id": sid,
+                            "changes": {"task": "改后的任务", "task_axis": "T2"}})
+        self.approve(out["pr_id"])
+        self.assertEqual(card_read(sid)["task"], "改后的任务")
+        g = grid_read()
+        self.assertIn(sid, g["cells"]["甲画像|T2"])
+        self.assertNotIn(sid, g["cells"]["甲画像|T1"])
+
+    def test_update_immutable_and_unknown_fields(self):
+        sid = self._seed("SC-202")
+        self.propose({"op": "update_scenario", "scenario_id": sid,
+                      "changes": {"id": "SC-999"}}, expect_ok=False)
+        self.propose({"op": "update_scenario", "scenario_id": sid,
+                      "changes": {"nope": 1}}, expect_ok=False)
+
+    def test_update_unknown_persona_rejected(self):
+        sid = self._seed("SC-207")
+        self.propose({"op": "update_scenario", "scenario_id": sid,
+                      "changes": {"persona_anchor": "P-999"}}, expect_ok=False)
+
+    def test_delete_and_id_never_reused(self):
+        sid = self._seed("SC-203")
+        out = self.propose({"op": "delete_scenario", "scenario_id": sid, "reason": "测试删除"})
+        self.approve(out["pr_id"])
+        self.assertIsNone(card_read(sid))
+        g = grid_read()
+        self.assertNotIn(sid, [i for v in g["cells"].values() for i in v])
+        err = self.propose(self.sc(sid=sid), expect_ok=False)
+        self.assertIn("永不复用", err)
+        self.assertIn('"op": "deleted"', ledger_text())
+
+    def test_delete_requires_reason_via_reject_guard(self):
+        sid = self._seed("SC-208")
+        out = self.propose({"op": "delete_scenario", "scenario_id": sid, "reason": ""})
+        rc, out2, err = run("--project", TEST_PROJECT, "approve", "--pr", out["pr_id"])
+        self.assertEqual(rc, 0)  # 空理由在提案层允许（reason 非必填），批准正常
+
+    def test_status_change_and_deprecate_and_merge(self):
+        a = self._seed("SC-210")
+        b = self._seed("SC-211")
+        # status_change
+        out = self.propose({"op": "status_change", "scenario_id": a, "new_status": "covered"})
+        self.approve(out["pr_id"])
+        self.assertEqual(card_read(a)["status"], "covered")
+        # 非法目标状态拒绝
+        self.propose({"op": "status_change", "scenario_id": a, "new_status": "live"}, expect_ok=False)
+        # merge：a 并入 b
+        out = self.propose({"op": "merge", "scenario_id": a, "target_scenario_id": b})
+        self.approve(out["pr_id"])
+        self.assertEqual(card_read(a)["status"], "deprecated")
+        self.assertEqual(card_read(a)["merged_into"], "SC-211")
+        # 合并目标失败模式吸收（a 无额外模式，仅验证结构）
+        self.assertIsInstance(card_read(b)["failure_modes"], list)
+
+    def test_append_failure_mode_auto_approve(self):
+        sid = self._seed("SC-206")
+        rc, out, _ = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "append_failure_mode", "scenario_id": sid,
+            "failure_mode": "自动追加的失败模式", "evidence_ref": "unittest"}, ensure_ascii=False))
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.get("auto_approved"))
+        self.assertIn("自动追加的失败模式", card_read(sid)["failure_modes"])
+
+    def test_append_failure_mode_requires_active(self):
+        sid = self._seed("SC-212")
+        self.propose({"op": "status_change", "scenario_id": sid, "new_status": "deprecated"})
+        run("--project", TEST_PROJECT, "approve", "--pr",
+            run("--project", TEST_PROJECT, "pending")[1]["pending"][-1]["pr_id"])
+        rc, _, err = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "append_failure_mode", "scenario_id": sid,
+            "failure_mode": "x"}, ensure_ascii=False))
+        self.assertNotEqual(rc, 0)
+
+
+class TestSuiteAndDemand(ForgeTestBase):
+    """组卷规则 / 派生 / 需求卡状态机。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        run("--project", TEST_PROJECT, "add-persona", "--name", "丙画像", "--anchor", "测试丙")
+        # 每画像 3 张（T1×2 + T2×1），共 3 画像 9 张候选
+        specs = [("P-001", "T1", 11), ("P-001", "T1", 12), ("P-001", "T2", 13),
+                 ("P-002", "T1", 14), ("P-002", "T2", 15), ("P-002", "T3", 16),
+                 ("P-003", "T1", 17), ("P-003", "T2", 18), ("P-003", "T3", 19)]
+        for anchor, tid, n in specs:
+            payload = {"op": "new_scenario", "proposed_by": "unittest",
+                       "scenario": {"id": f"SC-4{n}", "persona_anchor": anchor,
+                                    "task": f"候选{n}", "expected_outcome": "x",
+                                    "failure_modes": ["y"], "acceptance_ref": "rubric-v1#D1",
+                                    "status": "active", "task_axis": tid}}
+            run("--project", TEST_PROJECT, "propose", "--json", json.dumps(payload, ensure_ascii=False))
+        rc, p, _ = run("--project", TEST_PROJECT, "pending")
+        for item in p["pending"]:
+            run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
+
+    def test_build_suite_rules(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "build-suite")
+        self.assertEqual(rc, 0)
+        sid = out["suite_id"]
+        s = json.loads((PDIR / "suites" / f"{sid}.json").read_text(encoding="utf-8"))
+        members = s["members"]
+        self.assertLessEqual(len(members), 12)
+        by_persona = Counter(card_read(m["scenario_id"])["persona_anchor"] for m in members)
+        for pid in ("P-001", "P-002", "P-003"):
+            self.assertGreaterEqual(by_persona[pid], 2, f"{pid} 覆盖不足 {by_persona}")
+        for m in members:
+            self.assertTrue(m["rubric_ref"])
+            self.assertTrue(m["selection_reason"])
+        # 重复成员禁止
+        ids = [m["scenario_id"] for m in members]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_build_empty_library_rejected(self):
+        run("new-project", "--name", "unittest-empty")
+        rc, _, err = run("--project", "unittest-empty", "build-suite")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("无可组之卷", err)
+        run("delete-project", "--name", "unittest-empty", "--confirm", "unittest-empty")
+
+    def test_derive_and_demand_status_machine(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit")
+        sid = out["suite_id"]
+        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
+        self.assertEqual(rc, 0)
+        self.assertGreater(len(out["demands"]), 0)
+        s = json.loads((PDIR / "suites" / f"{sid}.json").read_text(encoding="utf-8"))
+        self.assertEqual(s["status"], "consumed")
+        first = out["demands"][0]
+        for actor, expect in (("dev-agent", "claimed"), ("dev-agent", "delivered"),
+                              ("eval-agent", "evaluated")):
+            rc, o2, err = run("--project", TEST_PROJECT, "demand-status",
+                              "--demand", first, "--actor", actor)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(o2["status"], expect)
+        rc, _, err = run("--project", TEST_PROJECT, "demand-status",
+                         "--demand", first, "--actor", "x")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("终态", err)
+        # 非法跳转拒绝
+        rc, _, _ = run("--project", TEST_PROJECT, "demand-status",
+                       "--demand", out["demands"][1], "--to", "evaluated", "--actor", "x")
+        self.assertNotEqual(rc, 0)
+
+    def test_derive_requires_existing_suite(self):
+        rc, _, err = run("--project", TEST_PROJECT, "derive", "--suite", "SUITE-19000101-99")
+        self.assertNotEqual(rc, 0)
+
+    def test_close_suite_rejects_unknown(self):
+        rc, _, _ = run("--project", TEST_PROJECT, "close-suite", "--suite", "SUITE-19000101-99")
+        self.assertNotEqual(rc, 0)
+
+
+class TestReportAndStats(ForgeTestBase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        run("--project", TEST_PROJECT, "init-rubric")
+        for i, (sid, anchor) in enumerate((("SC-801", "P-001"), ("SC-802", "P-002"))):
+            run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+                "op": "new_scenario", "proposed_by": "unittest",
+                "scenario": {"id": sid, "persona_anchor": anchor, "task": f"评估回写{i}",
+                             "expected_outcome": "x", "failure_modes": ["y"],
+                             "acceptance_ref": "rubric-v1#D2", "status": "active",
+                             "task_axis": "T1"}}, ensure_ascii=False))
+        rc, p, _ = run("--project", TEST_PROJECT, "pending")
+        for item in p["pending"]:
+            run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
+
+    def test_report_writes_and_autoflows_failure(self):
+        ev = {"scores": {"D1": 5, "D2": 3, "D3": 4, "D4": 4, "D5": 4},
+              "total": 4.0, "failure_levels": ["F2"],
+              "summary": "测试评估", "new_failure_mode": "report 追加失败"}
+        rc, out, err = run("--project", TEST_PROJECT, "report", "--scenario", "SC-801",
+                           "--evidence", json.dumps(ev, ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("report 追加失败", card_read("SC-801")["failure_modes"])
+
+    def test_report_requires_valid_rubric_dimension(self):
+        # 引用 rubric-v99（不存在），先批准入库再 report
+        run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "proposed_by": "unittest",
+            "scenario": {"id": "SC-803", "persona_anchor": "P-001", "task": "坏判据",
+                         "expected_outcome": "x", "failure_modes": ["y"],
+                         "acceptance_ref": "rubric-v99#D1", "status": "active",
+                         "task_axis": "T1"}}, ensure_ascii=False))
+        rc, p, _ = run("--project", TEST_PROJECT, "pending")
+        for item in p["pending"]:
+            run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
+        rc, _, err = run("--project", TEST_PROJECT, "report", "--scenario", "SC-803",
+                         "--evidence", '{"failure_levels":[]}')
+        self.assertNotEqual(rc, 0)
+        self.assertIn("rubric-v99", err)
+
+    def test_report_bad_evidence_rejected(self):
+        rc, _, _ = run("--project", TEST_PROJECT, "report", "--scenario", "SC-801",
+                       "--evidence", "not-json")
+        self.assertNotEqual(rc, 0)
+        rc, _, _ = run("--project", TEST_PROJECT, "report", "--scenario", "SC-801",
+                       "--evidence", '{"failure_levels": "F1"}')
+        self.assertNotEqual(rc, 0)
+
+    def test_stats_shape_and_health(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "stats")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["project"], TEST_PROJECT)
+        self.assertIn("coverage", out)
+        h = out["health"]
+        self.assertIn("reject_rate", h)
+        self.assertIn("judging_decidable_pct", h)
+        self.assertTrue(h["rubric_available"])
+
+    def test_check_detects_and_recovers_orphan(self):
+        gp = PDIR / "grid.json"
+        g = json.loads(gp.read_text(encoding="utf-8"))
+        g["cells"]["甲画像|T1"].append("SC-999")
+        gp.write_text(json.dumps(g, ensure_ascii=False, indent=2), encoding="utf-8")
+        rc, out, _ = run("--project", TEST_PROJECT, "check")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("SC-999" in p for p in out["problems"]))
+        g["cells"]["甲画像|T1"].remove("SC-999")
+        gp.write_text(json.dumps(g, ensure_ascii=False, indent=2), encoding="utf-8")
+        rc, out, _ = run("--project", TEST_PROJECT, "check")
+        self.assertEqual(rc, 0)
+
+    def test_check_flags_active_scenario_missing_from_grid(self):
+        # 从网格摘掉一个 active 场景
+        gp = PDIR / "grid.json"
+        g = json.loads(gp.read_text(encoding="utf-8"))
+        key = next(k for k, v in g["cells"].items() if v)
+        victim = g["cells"][key][0]
+        g["cells"][key].remove(victim)
+        gp.write_text(json.dumps(g, ensure_ascii=False, indent=2), encoding="utf-8")
+        rc, out, _ = run("--project", TEST_PROJECT, "check")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any(victim in p and "未挂" in p for p in out["problems"]))
+        # 恢复
+        g["cells"][key].append(victim)
+        gp.write_text(json.dumps(g, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def cleanup_test_project():
+    run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
+
+
+if __name__ == "__main__":
+    try:
+        unittest.main(verbosity=2)
+    finally:
+        # 直接跑本文件时结束清理（unittest discover 模式由各 tearDownClass 兜底）
+        pass

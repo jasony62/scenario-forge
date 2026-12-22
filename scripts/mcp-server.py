@@ -33,16 +33,20 @@ PROTOCOL_VERSION = "2024-11-05"
 
 
 def _cli_args(fixed, mapping, kwargs):
-    args = list(fixed)
+    """组装 CLI 参数：全局参数（--project 等）必须前置在子命令名之前，
+    子命令专属参数追加在后（argparse 全局参数不认子命令之后的位置）。"""
+    global_flags = ["--project"]
+    pre, post = [], list(fixed)
     for key, flags in mapping.items():
         v = kwargs.get(key)
         if v is None or v == "":
             continue
-        if isinstance(flags, list):
-            args.extend(flags + [str(v)])
+        pair = flags + [str(v)]
+        if isinstance(flags, list) and flags and flags[0] in global_flags:
+            pre.extend(pair)
         else:
-            args.append(str(v))
-    return args
+            post.extend(pair)
+    return pre + post
 
 
 def _cli(mapping):

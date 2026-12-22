@@ -17,9 +17,23 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
+
+# 4. 全量单元测试（forge 38 + server 14 + mcp 10，含防护与错误分支）
+python3 tests/run_tests.py          # 加 -v 看每个用例
 ```
 
-零第三方依赖：forge.py / server.py / mcp-server.py / smoke.py 全部只用 Python 3 标准库。
+零第三方依赖：forge.py / server.py / mcp-server.py / smoke.py / tests 全部只用 Python 3 标准库。
+
+## 测试体系
+
+| 层 | 文件 | 覆盖 |
+|---|---|---|
+| 端到端链路 | scripts/smoke.py | 13 步业务全链 + 防护断言，验证「能跑通」 |
+| CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op（new/update/delete/status_change/merge/append）、组卷规则（cap/画像保底/无重复）、需求卡状态机、评估回写、stats/check、错误分支 |
+| HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、页面下发完整性、错误码、审批/提案/组卷/派生经 API 的全链 |
+| MCP 协议 | tests/test_mcp.py | 握手/ping、工具列举 schema 与注解、只读+写工具调用链、必填/白名单校验、协议错误码 |
+
+统一入口 `python3 tests/run_tests.py`，结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单）都有对应断言。
 
 ## MCP 接入
 
