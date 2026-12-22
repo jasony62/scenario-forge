@@ -190,8 +190,8 @@ const api = async (path, opts) => {
 };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const toast = msg => { const t=$('#toast'); t.textContent=msg; t.classList.add('show');
-  setTimeout(()=>t.classList.remove('show'), 2600); };
+const toast = (msg, ms) => { const t=$('#toast'); t.textContent=msg; t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), ms || 2600); };
 
 // ---- 页内模态框（替代系统 alert/confirm/prompt）
 const modal = (title, bodyHtml, opts={}) => new Promise(resolve => {
@@ -220,7 +220,7 @@ const modal = (title, bodyHtml, opts={}) => new Promise(resolve => {
       const err = opts.validate(fields());
       if (err) { $('#modal-err').textContent = err; return; }
     }
-    done(opts.valueGetter ? opts.valueGetter() : true);
+    done(opts.valueGetter ? opts.valueGetter(fields()) : true);
   };
   $('#modal-cancel').onclick = () => done(null);
   $('#modal-mask').onclick = e => { if (e.target.id === 'modal-mask') done(null); };
@@ -272,7 +272,7 @@ $('#proj-new-btn').onclick = async () => {
     else document.querySelector('button[data-p="grid"]').click();
     const hint = $('#grid-hint');
     if (hint && name !== 'default') {
-      hint.innerHTML = `新项目还有两步准备（命令行执行，界面不提供编辑）：<br>① 补画像：<code>python3 scripts/forge.py --project ${esc(name)} add-persona --name 画像名 --anchor 锚点描述</code><br>② 设任务轴：<code>python3 scripts/forge.py --project ${esc(name)} set-grid --tasks "T1:核心:5,T2:周边:3"</code>`;
+      hint.innerHTML = `新项目已建：先去「坐标网格」页点「＋ 加画像」与「设任务轴」完成准备，才能提场景。`;
     }
   } catch(e) { toast('新建失败：'+e.message); }
 };
@@ -318,6 +318,15 @@ async function loadOverview() {
 async function loadGrid() {
   const grid = await api('/api/grid');
   const wrap = $('#grid-cells'); wrap.innerHTML = '';
+  // 空态引导：画像轴/任务轴未就绪时给出明确下一步，而不是空白
+  const hint = $('#grid-hint');
+  if (!grid.persona_axis.length || !grid.task_axis.length) {
+    const steps = [];
+    if (!grid.persona_axis.length) steps.push('① 点右上「＋ 加画像」添加画像');
+    if (!grid.task_axis.length) steps.push('② 点「设任务轴」定义任务轴（否则加了画像也不显示格子）');
+    wrap.innerHTML = `<div class="empty-note">项目还没准备好：<br>${steps.join('<br>')}</div>`;
+    return;
+  }
   for (const persona of grid.persona_axis) {
     for (const t of grid.task_axis) {
       const key = `${persona}|${t.id}`;
@@ -347,7 +356,13 @@ $('#persona-add-btn').onclick = async () => {
     const r = await api('/api/add-persona', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({project: PROJECT, name: $('#m-p-name').value.trim(),
         anchor: $('#m-p-anchor').value.trim(), negative: $('#m-p-neg').value.trim()})});
-    toast(`画像已添加：${r.persona_id} ${r.name}`); loadGrid();
+    const grid = await api('/api/grid');
+    if (!grid.task_axis.length) {
+      toast(`画像已添加：${r.persona_id} ${r.name}；但任务轴未设置，网格不会显示——请点「设任务轴」`, 6000);
+    } else {
+      toast(`画像已添加：${r.persona_id} ${r.name}`);
+    }
+    loadGrid();
   } catch(e) { toast('添加失败：'+e.message); }
 };
 $('#grid-set-btn').onclick = async () => {
@@ -556,7 +571,12 @@ async function loadSuites() {
 $('#suite-build').onclick = async () => {
   try { const r = await api('/api/build-suite', {method:'POST',
         headers:{'Content-Type':'application/json'}, body: JSON.stringify({project: PROJECT})});
-    toast(`组卷完成：${r.suite_id}（${r.members} 条）`); loadSuites();
+    if (r.members === 0) {
+      toast('组卷完成但 0 条成员：活库没有 active 场景可组（先提场景并批准入库）', 6000);
+    } else {
+      toast(`组卷完成：${r.suite_id}（${r.members} 条${r.persona_unmet && r.persona_unmet.length ? '，画像未满足：'+r.persona_unmet.join('/') : ''}）`);
+    }
+    loadSuites();
   } catch(e) { toast('组卷失败：'+e.message); }
 };
 

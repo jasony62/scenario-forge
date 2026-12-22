@@ -1,7 +1,9 @@
 {
   "version": "1.0",
   "description": "Scenario Forge 坐标网格：项目 ontology_agent。空格子是派生任务清单。",
-  "persona_axis": [],
+  "persona_axis": [
+    "新手用户"
+  ],
   "task_axis": [],
   "cells": {}
 }

@@ -734,6 +734,9 @@ def cmd_approve(proj, args):
         sid = sc["id"]
         if read_scenario(proj, sid) is not None:
             die(f"场景 {sid} 已存在，拒绝重复批准")
+        # 生命周期：candidate →（判据齐全 + 人批准）→ active；批准动作即升格闸门
+        if sc.get("status") == "candidate":
+            sc["status"] = "active"
         dump_json(proj.scenarios / f"{sid}.json", sc)
         # 更新网格：挂到对应格子（键 = 画像显示名|任务轴id）
         grid = load_json(proj.grid)

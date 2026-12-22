@@ -1,0 +1,8 @@
+{"ts": "2026-12-22T08:19:16+08:00", "op": "updated", "scenario_id": "", "reason": "add_persona P-001 界面画像A", "evidence_ref": "P-001"}
+{"ts": "2026-12-22T08:19:17+08:00", "op": "updated", "scenario_id": "", "reason": "set_grid tasks=['T1', 'T2']", "evidence_ref": "grid"}
+{"ts": "2026-12-22T08:19:18+08:00", "op": "updated", "scenario_id": "", "reason": "add_persona P-002 界面画像B", "evidence_ref": "P-002"}
+{"ts": "2026-12-22T08:19:19+08:00", "op": "updated", "scenario_id": "", "reason": "init rubric-v1", "evidence_ref": "rubrics/rubric-v1.json"}
+{"ts": "2026-12-22T08:19:46+08:00", "op": "created", "scenario_id": "SC-301", "reason": "界面验证", "evidence_ref": "PR-0001", "pr_id": "PR-0001"}
+{"ts": "2026-12-22T08:19:49+08:00", "op": "updated", "scenario_id": "SC-301", "reason": "reject: 界面验证驳回", "evidence_ref": "PR-0002", "pr_id": "PR-0002"}
+{"ts": "2026-12-22T08:22:42+08:00", "op": "created", "scenario_id": "SC-302", "reason": "验证 candidate→active", "evidence_ref": "PR-0003", "pr_id": "PR-0003"}
+{"ts": "2026-12-22T08:22:43+08:00", "op": "suite_built", "scenario_id": "SC-302", "reason": "persona_coverage:界面画像A", "evidence_ref": "SUITE-20261222-02", "suite_id": "SUITE-20261222-02"}

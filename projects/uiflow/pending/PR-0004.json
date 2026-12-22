@@ -1,0 +1,9 @@
+{
+  "pr_id": "PR-0004",
+  "op": "delete_scenario",
+  "proposed_at": "2026-12-22T08:23:02+08:00",
+  "proposed_by": "human(console)",
+  "scenario_id": "SC-302",
+  "status": "pending",
+  "reason": "界面删除验证"
+}

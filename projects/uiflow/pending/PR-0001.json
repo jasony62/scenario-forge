@@ -1,0 +1,23 @@
+{
+  "pr_id": "PR-0001",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-22T08:19:21+08:00",
+  "proposed_by": "human(console)",
+  "scenario": {
+    "id": "SC-301",
+    "persona_anchor": "P-001",
+    "task": "界面提交的任务",
+    "expected_outcome": "提案成功",
+    "failure_modes": [
+      "卡点A",
+      "卡点B"
+    ],
+    "acceptance_ref": "rubric-v1#D1",
+    "status": "candidate",
+    "task_axis": "T1"
+  },
+  "status": "approved",
+  "reason": "界面验证",
+  "approved_at": "2026-12-22T08:19:46+08:00",
+  "approved_by": "human"
+}
