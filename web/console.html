@@ -120,6 +120,11 @@
       <button class="btn" id="grid-rubric-btn">③ 初始化判据集</button>
       <span class="hint" style="margin:0">⚠️ 初始化类直接写入；场景增删改走提案线见场景库页。</span>
     </div>
+    <details open id="axis-persona-list" style="margin:4px 0 10px;border:1px dashed var(--line);border-radius:8px;padding:0">
+      <summary style="padding:8px 12px;cursor:pointer;font-size:13px;color:var(--sub)">📐 本项目的两根轴：任务轴与画像清单（常驻可查，写场景卡时回看锚点/权重）</summary>
+      <div id="axis-list"></div>
+      <div id="persona-list"></div>
+    </details>
     <div class="grid" id="grid-cells"></div>
   </section>
 
@@ -434,7 +439,24 @@ const STATUS_CN = {candidate:'候选', active:'活跃', covered:'已覆盖', dep
 
 // ---- 网格
 async function loadGrid() {
-  const grid = await api('/api/grid');
+  const [grid, personas] = await Promise.all([api('/api/grid'), api('/api/personas')]);
+  // 常驻清单：任务轴（含权重）与画像（含锚点/负面属性），设轴前后均可见
+  const pinfo = Object.fromEntries((personas.personas||[]).map(p=>[p.id,p]));
+  const axisRows = (grid.task_axis||[]).map(t => `
+    <tr><td><b>${esc(t.id)}</b></td><td>${esc(t.name)}</td>
+    <td>权重 ${esc(String(t.weight))}（组卷配比）</td></tr>`).join('');
+  $('#axis-list').innerHTML = `
+    <div style="margin:8px 12px 4px;font-size:13px"><b>任务轴${(grid.task_axis||[]).length ? '（' + grid.task_axis.length + ' 档）' : ''}</b>${(grid.task_axis||[]).length ? '' : '：<span style="color:var(--sub)">未设置——点上方「① 设任务轴」'}</span></div>
+    ${axisRows ? `<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin:2px 0 8px">
+      ${axisRows.replace(/<tr>/g,'<tr style="border-top:1px solid var(--line)">').replace(/<td>/g,'<td style="padding:6px 10px;vertical-align:top">')}</table>` : ''}`;
+  const personaRows = (personas.personas||[]).map(p => `
+    <tr><td><b>${esc(p.id)}</b></td><td>${esc(p.name||'')}</td>
+    <td>锚点：${esc(p.anchor||'')}</td>
+    <td>负面属性：${esc(p.negative||'无')}</td></tr>`).join('');
+  $('#persona-list').innerHTML = `
+    <div style="margin:8px 12px 4px;font-size:13px"><b>画像清单${personas.personas.length ? '（' + personas.personas.length + ' 个）' : ''}</b>${personas.personas.length ? '' : '：<span style="color:var(--sub)">尚未添加——任务轴就绪后点「② ＋ 加画像」'}</span>}</div>
+    ${personaRows ? `<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin:2px 0 10px">
+      ${personaRows.replace(/<tr>/g,'<tr style="border-top:1px solid var(--line)">').replace(/<td>/g,'<td style="padding:6px 10px;vertical-align:top">')}</table>` : ''}`;
   const wrap = $('#grid-cells'); wrap.innerHTML = '';
   const axisReady = (grid.task_axis || []).length > 0;
   const personaReady = (grid.persona_axis || []).length > 0;

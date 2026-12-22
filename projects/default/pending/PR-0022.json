@@ -1,0 +1,21 @@
+{
+  "pr_id": "PR-0022",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-22T17:25:45+08:00",
+  "proposed_by": "probe",
+  "scenario": {
+    "id": "SC-901",
+    "persona_anchor": "P-001",
+    "task": "幂等探针任务",
+    "expected_outcome": "探针可判定",
+    "failure_modes": [
+      "探针失败"
+    ],
+    "acceptance_ref": "rubric-v1#D1",
+    "status": "candidate",
+    "task_axis": "T1"
+  },
+  "status": "pending",
+  "reason": "",
+  "client_ref": "idem-probe-001"
+}
