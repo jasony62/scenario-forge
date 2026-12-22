@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""contract.py — Scenario Forge 接入契约单点定义（纯数据，零依赖）。
+
+三端（forge.py CLI / server.py HTTP / mcp-server.py MCP）共用同一份定义：
+  错误码 ENCOD → HTTP 状态映射；枚举 ENUMS；状态机 STATE_MACHINES；
+  提案 op 分变体 PROPOSAL_OPS；业务能力 CAPABILITIES（三端矩阵）；端点 ENDPOINTS。
+
+契约即代码：改能力先改这里，三端与测试都从本文件取，避免多处漂移。
+导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
+"""
+
+VERSION = "0.7.0"
+CONTRACT_VERSION = "1.0"
+PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
+
+# ---------------------------------------------------------------- 错误码
+
+ERROR_CODES = {
+    "MISSING_FIELD": {"http": 400, "desc": "缺少必填参数/字段，details.missing 给出缺失项"},
+    "VALIDATION": {"http": 400, "desc": "参数格式或业务规则校验未通过，details 给出修正提示"},
+    "NOT_FOUND": {"http": 404, "desc": "项目/场景/提案/需求卡/场景集/路径不存在"},
+    "CONFLICT": {"http": 409, "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删"},
+    "TIMEOUT": {"http": 504, "desc": "forge 子进程超时（批量操作建议拆小）"},
+    "UNKNOWN": {"http": 500, "desc": "未分类内部错误"},
+}
+
+ERROR_ENVELOPE = (
+    '{"error": {"code": "<ERROR_CODE>", "message": "<人类可读>", '
+    '"details": {...}}}'
+)
+
+# ---------------------------------------------------------------- 枚举
+
+ENUMS = {
+    "scenario_status": {
+        "candidate": "候选：已提出待验证",
+        "active": "活跃：已批准在库，可被组卷",
+        "covered": "已覆盖：当前轮已通过评估",
+        "deprecated": "已淘汰：软删除，仍可查不可组卷",
+    },
+    "proposal_op": {
+        "new_scenario": "新建场景卡（需人批准）",
+        "append_failure_mode": "追加失败模式（低影响，规则内置自动生效）",
+        "update_scenario": "修改场景卡可改字段（需人批准）",
+        "delete_scenario": "物理删除场景（需人批准，id 永不复用）",
+        "status_change": "改场景状态（需人批准）",
+        "merge": "合并到目标场景（需人批准）",
+        "deprecate": "软淘汰（需人批准）",
+    },
+    "demand_status": {
+        "derived": "已派生：场景集取出等待领取",
+        "claimed": "已领取：开发智能体认领",
+        "delivered": "已交付：等待评估",
+        "evaluated": "已评估：终态",
+    },
+    "suite_status": {
+        "built": "已组卷：成员冻结，等待派生",
+        "consumed": "已派生：需求卡已生成",
+        "closed": "已关轮：评估结论已回写",
+    },
+    "proposal_status": {
+        "pending": "待审：等人批准",
+        "auto_approved": "自动生效：命中 auto_approve_low_impact",
+        "approved": "已批准",
+        "rejected": "已驳回",
+    },
+    "failure_level": {
+        "F1": "阻断：立即打回开发",
+        "F2": "显著受损：打回开发",
+        "F3": "体验瑕疵：累积 2 次以上才打回",
+        "F4": "潜在风险：只回写 failure_modes",
+    },
+    "rubric_dimension": {
+        "D1": "可完成性（权重 0.3）",
+        "D2": "完成效率（0.2）",
+        "D3": "容错与恢复（0.2）",
+        "D4": "结果可信（0.2）",
+        "D5": "心智负担（0.1）",
+    },
+    "error_code": {k: v["desc"] for k, v in ERROR_CODES.items()},
+}
+
+# ---------------------------------------------------------------- 状态机
+
+STATE_MACHINES = {
+    "scenario": {
+        "description": "场景卡生命周期。批准动作即升格闸门：candidate → active。",
+        "initial": "candidate",
+        "terminal": ["deprecated"],
+        "transitions": [
+            {"from": "candidate", "to": "active", "trigger": "approve(new_scenario)",
+             "note": "人批准即升格，无需额外 status_change"},
+            {"from": "active", "to": "covered", "trigger": "status_change 提案",
+             "note": "当前轮评估通过后标记"},
+            {"from": "covered", "to": "active", "trigger": "status_change 提案"},
+            {"from": "active", "to": "deprecated", "trigger": "deprecate / merge 提案"},
+            {"from": "covered", "to": "deprecated", "trigger": "deprecate / merge 提案"},
+        ],
+    },
+    "demand": {
+        "description": "需求卡流转：一次只能前进一站，不可回退；actor 必填。",
+        "initial": "derived",
+        "terminal": ["evaluated"],
+        "transitions": [
+            {"from": "derived", "to": "claimed", "trigger": "demand-status --actor"},
+            {"from": "claimed", "to": "delivered", "trigger": "demand-status --actor"},
+            {"from": "delivered", "to": "evaluated", "trigger": "demand-status --actor"},
+        ],
+    },
+    "suite": {
+        "description": "场景集：组卷后成员冻结；built 与 consumed 均可关轮。",
+        "initial": "built",
+        "terminal": ["closed"],
+        "transitions": [
+            {"from": "built", "to": "consumed", "trigger": "derive"},
+            {"from": "built", "to": "closed", "trigger": "close-suite"},
+            {"from": "consumed", "to": "closed", "trigger": "close-suite"},
+        ],
+    },
+    "proposal": {
+        "description": "提案：append_failure_mode 命中规则时 pending 立即转 auto_approved。",
+        "initial": "pending",
+        "terminal": ["approved", "rejected", "auto_approved"],
+        "transitions": [
+            {"from": "pending", "to": "approved", "trigger": "approve（人）"},
+            {"from": "pending", "to": "rejected", "trigger": "reject（人，理由必填）"},
+            {"from": "pending", "to": "auto_approved",
+             "trigger": "propose 命中 suite-rules.auto_approve_low_impact"},
+        ],
+    },
+}
+
+# ---------------------------------------------------------------- 提案 op 分变体
+
+def _s(desc, typ="string", required=True, example=None):
+    d = {"type": typ, "required": required, "desc": desc}
+    if example is not None:
+        d["example"] = example
+    return d
+
+
+PROPOSAL_OPS = {
+    "new_scenario": {
+        "summary": "新建场景卡（七字段齐备才收）",
+        "approval": "human",
+        "required": ["scenario"],
+        "optional": ["proposed_by", "reason", "client_ref"],
+        "example": {
+            "op": "new_scenario", "proposed_by": "scenario-agent",
+            "reason": "覆盖画像 P-001 的核心任务",
+            "scenario": {
+                "id": "SC-018", "persona_anchor": "P-001",
+                "task": "首次配置数据源", "expected_outcome": "10 分钟内完成且无需查文档",
+                "failure_modes": ["术语不解释导致卡住"],
+                "acceptance_ref": "rubric-v1#D1", "status": "candidate",
+                "task_axis": "T1",
+            },
+        },
+        "fields": {
+            "scenario.id": _s("场景编号，SC-NNN，永不复用", example="SC-018"),
+            "scenario.persona_anchor": _s("画像编号，须在画像库中", example="P-001"),
+            "scenario.task": _s("任务描述"),
+            "scenario.expected_outcome": _s("预期结果（可判定的验收口径）"),
+            "scenario.failure_modes": _s("失败模式清单", typ="array"),
+            "scenario.acceptance_ref": _s("判据引用 rubric-vX#Dn", example="rubric-v1#D1"),
+            "scenario.status": _s("candidate/active 等，枚举见 enums.scenario_status"),
+            "scenario.task_axis": _s("任务轴 id，如 T1", required=False),
+        },
+    },
+    "append_failure_mode": {
+        "summary": "追加失败模式（低影响，规则内置自动生效）",
+        "approval": "auto（命中 auto_approve_low_impact 即生效）",
+        "required": ["scenario_id", "failure_mode"],
+        "optional": ["evidence_ref", "proposed_by", "reason", "client_ref"],
+        "example": {"op": "append_failure_mode", "scenario_id": "SC-001",
+                    "failure_mode": "保存后刷新丢失草稿", "evidence_ref": "EV-007"},
+        "fields": {
+            "scenario_id": _s("场景编号", example="SC-001"),
+            "failure_mode": _s("新增失败模式文本"),
+            "evidence_ref": _s("证据引用（台账/评估证据编号）", required=False),
+        },
+    },
+    "update_scenario": {
+        "summary": "修改场景卡（仅可改字段，id/status 不可改）",
+        "approval": "human",
+        "required": ["scenario_id", "changes"],
+        "optional": ["proposed_by", "reason", "client_ref"],
+        "example": {"op": "update_scenario", "scenario_id": "SC-001",
+                    "changes": {"expected_outcome": "8 分钟内完成"},
+                    "reason": "验收口径收紧"},
+        "fields": {
+            "scenario_id": _s("场景编号", example="SC-001"),
+            "changes.task": _s("任务描述", required=False),
+            "changes.expected_outcome": _s("预期结果", required=False),
+            "changes.failure_modes": _s("失败模式清单", typ="array", required=False),
+            "changes.acceptance_ref": _s("判据引用", required=False),
+            "changes.persona_anchor": _s("画像编号（改后可重挂网格）", required=False),
+            "changes.task_axis": _s("任务轴 id", required=False),
+        },
+    },
+    "delete_scenario": {
+        "summary": "物理删除场景（被未关闭场景集引用时拒删；id 永不复用）",
+        "approval": "human",
+        "required": ["scenario_id"],
+        "optional": ["proposed_by", "reason", "client_ref"],
+        "example": {"op": "delete_scenario", "scenario_id": "SC-009",
+                    "reason": "与 SC-011 重复"},
+        "fields": {"scenario_id": _s("场景编号", example="SC-009")},
+    },
+    "status_change": {
+        "summary": "改场景状态（取值见 enums.scenario_status）",
+        "approval": "human",
+        "required": ["scenario_id", "new_status"],
+        "optional": ["proposed_by", "reason", "evidence_ref", "client_ref"],
+        "example": {"op": "status_change", "scenario_id": "SC-001",
+                    "new_status": "covered", "evidence_ref": "SUITE-20261221-01"},
+        "fields": {
+            "scenario_id": _s("场景编号", example="SC-001"),
+            "new_status": _s("目标状态", example="covered"),
+            "evidence_ref": _s("证据引用", required=False),
+        },
+    },
+    "merge": {
+        "summary": "合并到目标场景（源场景转 deprecated 并记 merged_into）",
+        "approval": "human",
+        "required": ["scenario_id", "target_scenario_id"],
+        "optional": ["proposed_by", "reason", "evidence_ref", "client_ref"],
+        "example": {"op": "merge", "scenario_id": "SC-009",
+                    "target_scenario_id": "SC-011", "reason": "同义场景合并"},
+        "fields": {
+            "scenario_id": _s("源场景编号", example="SC-009"),
+            "target_scenario_id": _s("目标场景编号（不能与源相同）", example="SC-011"),
+        },
+    },
+    "deprecate": {
+        "summary": "软淘汰（状态置 deprecated，保留可查）",
+        "approval": "human",
+        "required": ["scenario_id"],
+        "optional": ["proposed_by", "reason", "evidence_ref", "client_ref"],
+        "example": {"op": "deprecate", "scenario_id": "SC-003", "reason": "画像下线"},
+        "fields": {"scenario_id": _s("场景编号", example="SC-003")},
+    },
+}
+
+PROPOSAL_ENVELOPE = {
+    "op": _s("提案类型，枚举见 enums.proposal_op"),
+    "proposed_by": _s("提交者标识（智能体名/人）", required=False, example="scenario-agent"),
+    "reason": _s("提案理由（审核可见）", required=False),
+    "client_ref": _s("客户端幂等键：同键重复提交返回已有提案", required=False,
+                     example="run-20261222-01"),
+}
+
+# ---------------------------------------------------------------- 端点/能力
+
+def _q(*names):
+    return {n: {"type": "string", "required": False} for n in names}
+
+
+Q_PROJECT = {"project": {"type": "string", "required": False,
+                         "desc": "项目名，缺省 default"}}
+
+# 三端能力矩阵：capability → (cli 子命令, http method+path, mcp 工具)
+CAPABILITIES = [
+    ("projects", "projects", "GET /api/projects", "sf_projects"),
+    ("stats", "stats", "GET /api/stats", "sf_stats"),
+    ("check", "check", "GET /api/check", "sf_check"),
+    ("list", "list", "GET /api/scenarios", "sf_list_scenarios"),
+    ("scenario-detail", "scenario-detail", "GET /api/scenario-detail", "sf_scenario_detail"),
+    ("personas", "personas", "GET /api/personas", "sf_personas"),
+    ("grid", "grid", "GET /api/grid", "sf_grid"),
+    ("suite-detail", "suite-detail", "GET /api/suite-detail", "sf_suite_detail"),
+    ("ledger", "ledger", "GET /api/ledger", "sf_ledger"),
+    ("pending", "pending", "GET /api/pending", "sf_pending"),
+    ("demands", "demands", "GET /api/demands", "sf_demands"),
+    ("propose", "propose", "POST /api/propose", "sf_propose"),
+    ("approve", "approve", "POST /api/approve", "sf_approve"),
+    ("reject", "reject", "POST /api/reject", "sf_reject"),
+    ("build-suite", "build-suite", "POST /api/build-suite", "sf_build_suite"),
+    ("derive", "derive", "POST /api/derive", "sf_derive"),
+    ("demand-status", "demand-status", "POST /api/demand-status", "sf_demand_status"),
+    ("report", "report", "POST /api/report", "sf_report"),
+    ("close-suite", "close-suite", "POST /api/close-suite", "sf_close_suite"),
+    ("add-persona", "add-persona", "POST /api/add-persona", "sf_add_persona"),
+    ("set-grid", "set-grid", "POST /api/set-grid", "sf_set_grid"),
+    ("init-rubric", "init-rubric", "POST /api/init-rubric", "sf_init_rubric"),
+    ("new-project", "new-project", "POST /api/new-project", "sf_new_project"),
+    ("rename-project", "rename-project", "POST /api/rename-project", "sf_rename_project"),
+    ("delete-project", "delete-project", "POST /api/delete-project", "sf_delete_project"),
+    ("contract", "contract", "GET /openapi.json", "sf_contract"),
+    ("enums", "enums", "GET /api/enums", "sf_enums"),
+]
+
+# 端点明细：params 的 query/body 均给出必填与类型，returns 列关键字段
+ENDPOINTS = [
+    # ---- 自省与健康
+    {"id": "health", "method": "GET", "path": "/health", "capability": "contract",
+     "summary": "服务健康与版本自检（不查项目数据）",
+     "params": {}, "returns": ["status", "name", "version", "contract_version",
+                              "default_project", "projects", "forge"],
+     "errors": []},
+    {"id": "openapi", "method": "GET", "path": "/openapi.json", "capability": "contract",
+     "summary": "OpenAPI 3.1 机器可读契约（含全部端点、枚举、错误码）",
+     "params": {}, "returns": ["openapi", "info", "paths", "components", "x-sf-enums",
+                              "x-sf-error-codes", "x-sf-state-machines", "x-sf-capabilities"],
+     "errors": []},
+    {"id": "capabilities", "method": "GET", "path": "/api/capabilities",
+     "capability": "contract",
+     "summary": "三端能力矩阵与差集（差集为空表示三端对齐）",
+     "params": {}, "returns": ["version", "matrix", "diff"], "errors": []},
+    {"id": "enums", "method": "GET", "path": "/api/enums", "capability": "enums",
+     "summary": "全部枚举字典（状态/op/判据维度/失败等级/错误码）",
+     "params": {}, "returns": ["version", "enums"], "errors": []},
+    {"id": "state-machines", "method": "GET", "path": "/api/state-machines",
+     "capability": "contract",
+     "summary": "场景/需求卡/场景集/提案四套状态机定义（可导出供三端引用）",
+     "params": {}, "returns": ["version", "state_machines"], "errors": []},
+    # ---- 项目
+    {"id": "projects", "method": "GET", "path": "/api/projects", "capability": "projects",
+     "summary": "列出全部项目", "params": {}, "returns": ["projects", "default"],
+     "errors": []},
+    {"id": "stats", "method": "GET", "path": "/api/stats", "capability": "stats",
+     "summary": "库况统计与健康指标", "params": {"query": Q_PROJECT},
+     "returns": ["project", "coverage", "coverage_pct", "status_distribution", "pending",
+                 "suites", "health", "ledger_events"],
+     "errors": ["NOT_FOUND"]},
+    {"id": "check", "method": "GET", "path": "/api/check", "capability": "check",
+     "summary": "数据一致性巡检（孤儿引用/网格不一致/悬空场景集引用）",
+     "params": {"query": Q_PROJECT},
+     "returns": ["project", "ok", "problems", "checked"],
+     "errors": ["NOT_FOUND"], "note": "发现问题时 ok=false 且 HTTP 200（问题在主体），不是 4xx"},
+    # ---- 读
+    {"id": "scenarios", "method": "GET", "path": "/api/scenarios", "capability": "list",
+     "summary": "按状态列场景（含画像名并置）",
+     "params": {"query": {**Q_PROJECT,
+                          "status": {"type": "string", "required": False,
+                                     "enum": ["candidate", "active", "covered", "deprecated"]},
+                          "limit": {"type": "integer", "required": False},
+                          "offset": {"type": "integer", "required": False}}},
+     "returns": ["project", "count", "total", "truncated", "scenarios"],
+     "errors": ["NOT_FOUND"]},
+    {"id": "scenario-detail", "method": "GET", "path": "/api/scenario-detail",
+     "capability": "scenario-detail",
+     "summary": "场景详情：卡片+画像定义+判据维度+台账历史+所属场景集",
+     "params": {"query": {**Q_PROJECT,
+                          "scenario": {"type": "string", "required": True}}},
+     "returns": ["scenario", "persona", "rubric", "history", "suites"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND"]},
+    {"id": "personas", "method": "GET", "path": "/api/personas", "capability": "personas",
+     "summary": "画像清单（编号/名称/锚点/负面属性）", "params": {"query": Q_PROJECT},
+     "returns": ["project", "personas"], "errors": ["NOT_FOUND"]},
+    {"id": "grid", "method": "GET", "path": "/api/grid", "capability": "grid",
+     "summary": "网格：画像轴 + 任务轴 + 格子（空格子是派生任务清单）",
+     "params": {"query": Q_PROJECT},
+     "returns": ["project", "persona_axis", "task_axis", "cells"], "errors": ["NOT_FOUND"]},
+    {"id": "suite-detail", "method": "GET", "path": "/api/suite-detail",
+     "capability": "suite-detail",
+     "summary": "场景集详情（成员/选择理由/关轮结论）",
+     "params": {"query": {**Q_PROJECT,
+                          "suite": {"type": "string", "required": True}}},
+     "returns": ["suite_id", "status", "members", "rules_version", "iteration_ref"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND"]},
+    {"id": "ledger", "method": "GET", "path": "/api/ledger", "capability": "ledger",
+     "summary": "台账（追加写审计链，按时间倒序返回窗口）",
+     "params": {"query": {**Q_PROJECT,
+                          "limit": {"type": "integer", "required": False,
+                                    "desc": "返回条数，缺省 200"},
+                          "offset": {"type": "integer", "required": False,
+                                     "desc": "从最新往回跳过的条数，缺省 0"}}},
+     "returns": ["project", "total", "count", "offset", "limit", "truncated", "entries"],
+     "errors": ["NOT_FOUND"]},
+    {"id": "pending", "method": "GET", "path": "/api/pending", "capability": "pending",
+     "summary": "待审提案（带全量内容供审核判断）", "params": {"query": Q_PROJECT},
+     "returns": ["project", "count", "pending"], "errors": ["NOT_FOUND"]},
+    {"id": "demands", "method": "GET", "path": "/api/demands", "capability": "demands",
+     "summary": "需求卡与状态分布", "params": {"query": Q_PROJECT},
+     "returns": ["project", "count", "by_status", "demands"], "errors": ["NOT_FOUND"]},
+    # ---- 写
+    {"id": "new-project", "method": "POST", "path": "/api/new-project",
+     "capability": "new-project", "summary": "新建项目骨架",
+     "params": {"body": {"name": {"type": "string", "required": True}}},
+     "returns": ["ok", "project", "created"], "errors": ["MISSING_FIELD", "CONFLICT"]},
+    {"id": "rename-project", "method": "POST", "path": "/api/rename-project",
+     "capability": "rename-project", "summary": "重命名项目（default 不可改名）",
+     "params": {"body": {"old": {"type": "string", "required": True},
+                         "new": {"type": "string", "required": True}}},
+     "returns": ["ok", "from", "to"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT", "VALIDATION"]},
+    {"id": "delete-project", "method": "POST", "path": "/api/delete-project",
+     "capability": "delete-project", "summary": "删除项目（需 confirm 与 name 一致）",
+     "params": {"body": {"name": {"type": "string", "required": True},
+                         "confirm": {"type": "string", "required": True}}},
+     "returns": ["ok", "project", "deleted"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT", "VALIDATION"]},
+    {"id": "add-persona", "method": "POST", "path": "/api/add-persona",
+     "capability": "add-persona", "summary": "新建画像并挂网格轴（初始化类，直接写入）",
+     "params": {"body": {**Q_PROJECT,
+                         "name": {"type": "string", "required": True},
+                         "anchor": {"type": "string", "required": True},
+                         "negative": {"type": "string", "required": False}}},
+     "returns": ["ok", "persona_id", "name", "ledger_event"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND"]},
+    {"id": "set-grid", "method": "POST", "path": "/api/set-grid", "capability": "set-grid",
+     "summary": "设置任务轴（初始化类，直接写入）",
+     "params": {"body": {**Q_PROJECT,
+                         "tasks": {"type": "string", "required": True,
+                                   "desc": '格式 "T1:核心:5,T2:周边:3"'}}},
+     "returns": ["ok", "task_axis", "ledger_event"],
+     "errors": ["MISSING_FIELD", "VALIDATION", "NOT_FOUND"]},
+    {"id": "init-rubric", "method": "POST", "path": "/api/init-rubric",
+     "capability": "init-rubric", "summary": "初始化 rubric-v1 判据集（幂等）",
+     "params": {"body": Q_PROJECT},
+     "returns": ["ok", "version", "created", "ledger_event"],
+     "errors": ["NOT_FOUND"]},
+    {"id": "propose", "method": "POST", "path": "/api/propose", "capability": "propose",
+     "summary": "提交提案（op 分七种，见 x-sf-proposal-ops；支持 client_ref 幂等）",
+     "params": {"body": {**Q_PROJECT,
+                         "payload": {"type": "object", "required": True},
+                         "client_ref": {"type": "string", "required": False,
+                                        "desc": "也可写在 payload.client_ref"}}},
+     "returns": ["ok", "pr_id", "op", "status", "duplicate", "auto_approved",
+                 "approval_required"],
+     "errors": ["MISSING_FIELD", "VALIDATION", "NOT_FOUND", "CONFLICT"]},
+    {"id": "approve", "method": "POST", "path": "/api/approve", "capability": "approve",
+     "summary": "【高影响】批准提案入活库", "params": {"body": {**Q_PROJECT,
+                                                              "pr_id": {"type": "string", "required": True}}},
+     "returns": ["ok", "pr_id", "op", "status", "ledger_event"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT"]},
+    {"id": "reject", "method": "POST", "path": "/api/reject", "capability": "reject",
+     "summary": "【高影响】驳回提案（理由必填）",
+     "params": {"body": {**Q_PROJECT, "pr_id": {"type": "string", "required": True},
+                         "reason": {"type": "string", "required": True}}},
+     "returns": ["ok", "pr_id", "status", "ledger_event"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT"]},
+    {"id": "build-suite", "method": "POST", "path": "/api/build-suite",
+     "capability": "build-suite", "summary": "按规则组卷（支持 client_ref 幂等）",
+     "params": {"body": {**Q_PROJECT,
+                         "iteration_ref": {"type": "string", "required": False},
+                         "client_ref": {"type": "string", "required": False}}},
+     "returns": ["ok", "suite_id", "members", "cap", "over_cap", "persona_unmet",
+                 "empty_cells", "duplicate", "ledger_event"],
+     "errors": ["NOT_FOUND", "VALIDATION"]},
+    {"id": "derive", "method": "POST", "path": "/api/derive", "capability": "derive",
+     "summary": "派生需求卡（重复派生返回已有需求卡，不重复建）",
+     "params": {"body": {**Q_PROJECT, "suite_id": {"type": "string", "required": True},
+                         "client_ref": {"type": "string", "required": False}}},
+     "returns": ["ok", "suite_id", "demands", "duplicate", "ledger_event"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT"]},
+    {"id": "demand-status", "method": "POST", "path": "/api/demand-status",
+     "capability": "demand-status", "summary": "需求卡状态流转（actor 必填）",
+     "params": {"body": {**Q_PROJECT, "demand_id": {"type": "string", "required": True},
+                         "to": {"type": "string", "required": False},
+                         "actor": {"type": "string", "required": True}}},
+     "returns": ["ok", "demand", "from", "status", "ledger_event"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT", "VALIDATION"]},
+    {"id": "report", "method": "POST", "path": "/api/report", "capability": "report",
+     "summary": "评估回写（F1/F2 带 new_failure_mode 自动产低影响提案）",
+     "params": {"body": {**Q_PROJECT,
+                         "scenario_id": {"type": "string", "required": True},
+                         "evidence": {"type": "object", "required": True,
+                                      "desc": "{scores:{D1..D5}, total, failure_levels, summary, new_failure_mode}"}}},
+     "returns": ["ok", "scenario_id", "ledgered", "ledger_event", "pr_created", "pr_id"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION"]},
+    {"id": "close-suite", "method": "POST", "path": "/api/close-suite",
+     "capability": "close-suite", "summary": "关轮：suite 置 closed 并回写成员结论",
+     "params": {"body": {**Q_PROJECT, "suite_id": {"type": "string", "required": True},
+                         "note": {"type": "string", "required": False}}},
+     "returns": ["ok", "suite_id", "status", "members", "passed", "ledger_event"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT"]},
+]
+
+# ---------------------------------------------------------------- 汇总输出
+
+def _cap_index():
+    return {c[0]: {"cli": c[1], "http": c[2], "mcp": c[3]} for c in CAPABILITIES}
+
+
+def capabilities():
+    """三端能力矩阵 + 差集（差集恒为空时表示三端完全对齐）。"""
+    rows = []
+    diff = {"cli_missing": [], "http_missing": [], "mcp_missing": []}
+    for name, cli, http, mcp in CAPABILITIES:
+        rows.append({"capability": name, "cli": cli, "http": http, "mcp": mcp})
+        if not cli:
+            diff["cli_missing"].append(name)
+        if not http:
+            diff["http_missing"].append(name)
+        if not mcp:
+            diff["mcp_missing"].append(name)
+    return {"version": VERSION, "contract_version": CONTRACT_VERSION,
+            "matrix": rows, "count": len(rows), "diff": diff,
+            "aligned": not any(diff.values())}
+
+
+def enums():
+    return {"version": VERSION, "enums": ENUMS,
+            "state_machines": STATE_MACHINES,
+            "proposal_ops": {k: v["summary"] for k, v in PROPOSAL_OPS.items()}}
+
+
+def _schema_of(fields):
+    """把简化字段说明转成 JSON Schema（object）。"""
+    if not fields:
+        return {"type": "object", "properties": {}}
+    props, required = {}, []
+    for name, f in fields.items():
+        prop = {"type": f.get("type", "string"), "description": f.get("desc", "")}
+        if "enum" in f:
+            prop["enum"] = f["enum"]
+        if "example" in f:
+            prop["examples"] = [f["example"]]
+        props[name] = prop
+        if f.get("required", True):
+            required.append(name)
+    out = {"type": "object", "properties": props,
+           "additionalProperties": False}
+    if required:
+        out["required"] = required
+    return out
+
+
+def body_schema(endpoint):
+    body = endpoint.get("params", {}).get("body") or {}
+    return _schema_of({k: {"type": v.get("type", "string"),
+                           "required": v.get("required", False),
+                           "desc": v.get("desc", "")} for k, v in body.items()})
+
+
+def proposal_schema():
+    """propose 载荷的 oneOf 变体（每种 op 一分支）。"""
+    branches = []
+    for op, spec in PROPOSAL_OPS.items():
+        fields = dict(PROPOSAL_ENVELOPE)
+        fields["op"] = {"type": "string", "required": True, "desc": f"固定为 {op}",
+                        "example": op}
+        for key in spec["required"] + [k for k in spec["optional"] if k not in fields]:
+            if key in fields:
+                fields[key] = dict(fields[key], required=True if key in spec["required"] else False)
+            elif key in spec["fields"]:
+                fields[key] = dict(spec["fields"][key],
+                                   required=key in spec["required"])
+            else:
+                fields[key] = {"type": "object", "required": key in spec["required"],
+                               "desc": spec["summary"]}
+        schema = _schema_of(fields)
+        # op 用 const 锁定变体
+        schema["properties"]["op"] = {"const": op, "type": "string"}
+        schema["title"] = op
+        schema["description"] = f"{spec['summary']}；审批要求：{spec['approval']}"
+        branches.append(schema)
+    return {"oneOf": branches}
+
+
+def openapi(server_base="http://127.0.0.1:8765"):
+    paths = {}
+    for ep in ENDPOINTS:
+        item = {"operationId": ep["id"].replace("-", "_"),
+                "summary": ep["summary"],
+                "tags": [ep["capability"]],
+                "responses": {
+                    "200": {"description": "成功",
+                            "content": {"application/json": {
+                                "schema": {"type": "object",
+                                           "x-returns": ep.get("returns", [])}}}},
+                    **{str(ERROR_CODES[c]["http"]): {
+                        "description": f"{c}: {'/'.join(x for x in ep['errors'] if ERROR_CODES[x]['http'] == ERROR_CODES[c]['http']) or '错误'}"
+                        } for c in sorted({c for c in ep.get("errors", [])},
+                                         key=lambda x: ERROR_CODES[x]["http"])},
+                    "default": {"description": "结构化错误：见 components.schemas.Error"},
+                }}
+        params = []
+        for name, spec in (ep.get("params", {}).get("query") or {}).items():
+            p = {"name": name, "in": "query", "required": spec.get("required", False),
+                 "schema": {"type": spec.get("type", "string")}}
+            if spec.get("desc"):
+                p["description"] = spec["desc"]
+            if spec.get("enum"):
+                p["schema"]["enum"] = spec["enum"]
+            params.append(p)
+        if params:
+            item["parameters"] = params
+        body = ep.get("params", {}).get("body")
+        if body is not None:
+            item["requestBody"] = {"required": True, "content": {
+                "application/json": {"schema": body_schema(ep)}}}
+        if ep.get("note"):
+            item["description"] = ep["note"]
+        paths[ep["path"]] = {ep["method"].lower(): item}
+    return {
+        "openapi": "3.1.0",
+        "info": {"title": "Scenario Forge API",
+                 "version": VERSION,
+                 "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，"
+                                "HTTP 与 MCP 均转接同一实现。错误统一 "
+                                + ERROR_ENVELOPE
+                                + "。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；"
+                                  "--project（CLI/MCP）。"},
+        "servers": [{"url": server_base, "description": "本地回环（默认无鉴权）"}],
+        "paths": paths,
+        "components": {"schemas": {
+            "Error": {
+                "type": "object",
+                "required": ["error"],
+                "properties": {"error": {
+                    "type": "object",
+                    "required": ["code", "message"],
+                    "properties": {
+                        "code": {"type": "string", "enum": sorted(ERROR_CODES)},
+                        "message": {"type": "string"},
+                        "details": {"type": "object"},
+                    }}},
+            },
+            "Scenario": _schema_of({
+                "id": _s("场景编号 SC-NNN"), "persona_anchor": _s("画像编号 P-NNN"),
+                "task": _s("任务"), "expected_outcome": _s("预期结果"),
+                "failure_modes": _s("失败模式", typ="array"),
+                "acceptance_ref": _s("判据引用"), "status": _s("状态"),
+                "task_axis": _s("任务轴 id", required=False),
+                "persona_name": _s("画像显示名（并置）", required=False),
+            }),
+        }},
+        "x-sf-version": VERSION,
+        "x-sf-contract-version": CONTRACT_VERSION,
+        "x-sf-error-codes": ERROR_CODES,
+        "x-sf-enums": ENUMS,
+        "x-sf-state-machines": STATE_MACHINES,
+        "x-sf-proposal-ops": PROPOSAL_OPS,
+        "x-sf-proposal-schema": proposal_schema(),
+        "x-sf-capabilities": capabilities(),
+    }
+
+
+def describe():
+    """完整契约（不含 openapi 全量 paths，便于智能体一次读完）。"""
+    return {
+        "version": VERSION,
+        "contract_version": CONTRACT_VERSION,
+        "protocol": PROTOCOL,
+        "error_envelope": ERROR_ENVELOPE,
+        "error_codes": ERROR_CODES,
+        "enums": ENUMS,
+        "state_machines": STATE_MACHINES,
+        "proposal_ops": PROPOSAL_OPS,
+        "capabilities": capabilities(),
+        "endpoints": [{k: ep[k] for k in ("id", "method", "path", "capability", "summary")
+                       if k in ep} | {"params": ep.get("params", {}),
+                                      "returns": ep.get("returns", []),
+                                      "errors": ep.get("errors", [])}
+                      for ep in ENDPOINTS],
+        "notes": {
+            "idempotency": "写操作接受 client_ref；同键重复提交返回已有记录（duplicate=true）",
+            "pagination": "list/ledger 支持 limit/offset，响应带 total/count/truncated",
+            "auth": "默认本地回环无鉴权；启动 --token 后须带 X-SF-Token 头，--cors 开放跨源",
+            "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 "
+                     "HTTP 30s / MCP 60s，超时返回 TIMEOUT，建议拆分批量操作",
+        },
+    }

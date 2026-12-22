@@ -182,6 +182,7 @@ def main():
     check("被未关闭场景集引用时拒删（防护）", True)
     r = run(*pa, "close-suite", "--suite", suite_id, "--note", "smoke close")
     check("close-suite 关轮", r.get("status") == "closed")
+    check("close-suite 回传台账事件 id", str(r.get("ledger_event", "")).startswith("LE-"))
     r = run(*pa, "approve", "--pr", del_pr)
     check("关轮后批准删场景", r.get("status") == "approved")
     check("场景文件已删", not pdir.joinpath("scenarios", "SC-902.json").exists())
@@ -220,6 +221,34 @@ def main():
     h = r.get("health", {})
     check("stats 健康指标就绪", "reject_rate" in h and "judging_decidable_pct" in h
           and h.get("rubric_available") is True, f"health={h}")
+
+    # 6c) 智能体接入面（接入友好性整改验收：契约/枚举/错误码/分页/幂等/并置名称）
+    r = run("contract")
+    check("contract 契约可导出（端点≥30）", len(r.get("endpoints", [])) >= 30)
+    check("contract 三端能力对齐", r.get("capabilities", {}).get("aligned") is True)
+    check("contract 含 proposal 七种 op 变体", len(r.get("proposal_ops", {})) == 7)
+    r = run("enums")
+    check("enums 枚举字典齐备", all(k in r.get("enums", {}) for k in
+          ("scenario_status", "proposal_op", "demand_status", "failure_level", "error_code")))
+    r = run(*pa, "ledger", "--limit", "2")
+    check("ledger 分页生效", r.get("count") == 2 and r.get("total", 0) >= 2
+          and r.get("truncated") is True, f"total={r.get('total')}")
+    check("台账事件 id 齐备（LE-xxxxx）", all(
+          str(e.get("event_id", "")).startswith("LE-") for e in r.get("entries", [])))
+    proc = subprocess.run([sys.executable, str(FORGE), "--project", "no-such-proj", "stats"],
+                          capture_output=True, text=True)
+    sferr = [l for l in proc.stderr.splitlines() if l.startswith("[SFERR]")]
+    check("错误带回结构化错误码 NOT_FOUND", bool(sferr) and
+          json.loads(sferr[0][len("[SFERR]"):])["code"] == "NOT_FOUND")
+    idem = {"op": "append_failure_mode", "scenario_id": "SC-901",
+            "failure_mode": "幂等冒烟模式", "client_ref": "smoke-idem-1"}
+    r1 = run(*pa, "propose", "--json", json.dumps(idem, ensure_ascii=False))
+    r2 = run(*pa, "propose", "--json", json.dumps(idem, ensure_ascii=False))
+    check("propose client_ref 幂等", r2.get("duplicate") is True
+          and r2.get("pr_id") == r1.get("pr_id"))
+    r = run(*pa, "list", "--limit", "2")
+    check("list 分页并置画像名", 0 < r.get("count", 0) <= 2
+          and all("persona_name" in x and "task_axis" in x for x in r.get("scenarios", [])))
 
     # 7d) 项目改名与删除 + default 不受影响
     r = run("rename-project", "--old", TMP_PROJECT, "--new", TMP_PROJECT + "2")

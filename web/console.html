@@ -196,7 +196,11 @@ const api = async (path, opts) => {
   }
   const r = await fetch(url, opts);
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) {
+    // 错误体为 {error:{code,message,details}}；兼容旧的纯字符串形态
+    const e = j.error;
+    throw new Error((e && e.message) || e || r.statusText);
+  }
   return j;
 };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c =>

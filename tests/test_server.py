@@ -140,20 +140,79 @@ class TestServerAPI(unittest.TestCase):
     def test_unknown_api_404(self):
         s, d = get("/api/nope")
         self.assertEqual(s, 404)
+        self.assertEqual(d["error"]["code"], "NOT_FOUND")
+
+    # ---- P0：健康/契约/自省与错误码（接入友好性整改）
+    def test_15_health(self):
+        with urllib.request.urlopen(BASE + "/health", timeout=5) as r:
+            d = json.loads(r.read())
+        self.assertEqual(d["status"], "ok")
+
+        self.assertIn("default_project", d)
+
+    def test_16_openapi(self):
+        s, d = get("/openapi.json")
+        self.assertEqual(s, 200)
+        self.assertEqual(d["openapi"], "3.1.0")
+        # 差集端点必须在契约里
+        for p in ("/api/demand-status", "/api/check", "/api/close-suite", "/health"):
+            self.assertIn(p, d["paths"], f"缺少 {p}")
+        self.assertIn("x-sf-enums", d)
+        self.assertIn("x-sf-state-machines", d)
+
+    def test_17_capabilities_enums_state_machines(self):
+        s, d = get("/api/capabilities")
+        self.assertEqual(s, 200)
+        self.assertTrue(d["aligned"])          # 三端能力矩阵无差集
+        self.assertGreaterEqual(d["count"], 27)
+        s, d = get("/api/enums")
+        self.assertEqual(s, 200)
+        for k in ("scenario_status", "proposal_op", "demand_status", "failure_level",
+                  "rubric_dimension", "error_code"):
+            self.assertIn(k, d["enums"])
+        s, d = get("/api/state-machines")
+        self.assertEqual(s, 200)
+        self.assertIn("demand", d["state_machines"])
+
+    def test_18_structured_errors(self):
+        # 不存在项目 → 404 NOT_FOUND
+        s, d = get("/api/stats?project=unittest-none")
+        self.assertEqual(s, 404)
+        self.assertEqual(d["error"]["code"], "NOT_FOUND")
+        # 非法 JSON → 400 VALIDATION
+        req = urllib.request.Request(BASE + "/api/approve", data=b"{bad",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                d = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            self.assertEqual(e.code, 400)
+            d = json.loads(e.read())
+        self.assertEqual(d["error"]["code"], "VALIDATION")
+
+    def test_19_check_endpoint(self):
+        s, d = get(f"/api/check?project={TEST_PROJECT}")
+        self.assertEqual(s, 200)
+        self.assertIn("ok", d)
+        self.assertIn("problems", d)
 
     # ---- 写端点（经 forge）
     def test_20_approve_flow_via_api(self):
         s, d = post("/api/approve", {"project": TEST_PROJECT, "pr_id": "PR-0001"})
         self.assertEqual(s, 200)
         self.assertEqual(d["status"], "approved")
-        # 重复批准 400
+        self.assertIn("ledger_event", d)          # 写响应回传台账事件 id（P1-5）
+        # 重复批准 → CONFLICT 409 + 结构化错误码（P0-3）
         s, d = post("/api/approve", {"project": TEST_PROJECT, "pr_id": "PR-0001"})
-        self.assertEqual(s, 400)
+        self.assertEqual(s, 409)
+        self.assertEqual(d["error"]["code"], "CONFLICT")
 
     def test_21_reject_requires_reason(self):
         s, d = post("/api/reject", {"project": TEST_PROJECT, "pr_id": "PR-0001"})
         self.assertEqual(s, 400)
-        self.assertIn("理由", d["error"])
+        self.assertIn("理由", d["error"]["message"])
+        self.assertEqual(d["error"]["code"], "MISSING_FIELD")
+        self.assertEqual(d["error"]["details"]["missing"], ["reason"])
 
     def test_22_new_rename_delete_project_via_api(self):
         s, d = post("/api/new-project", {"name": "unittest-srv2"})
@@ -182,25 +241,59 @@ class TestServerAPI(unittest.TestCase):
         self.assertEqual(s, 200)
 
     def test_30_build_suite_and_derive_via_api(self):
-        s, d = post("/api/build-suite", {"project": TEST_PROJECT})
+        s, d = post("/api/build-suite", {"project": TEST_PROJECT,
+                                         "client_ref": "srv-run-1"})
         self.assertEqual(s, 200)
         self.assertGreater(d["members"], 0)
         sid = d["suite_id"]
+        # 幂等：同 client_ref 重复组卷返回既有场景集
+        s, d2 = post("/api/build-suite", {"project": TEST_PROJECT,
+                                          "client_ref": "srv-run-1"})
+        self.assertEqual(s, 200)
+        self.assertTrue(d2["duplicate"])
+        self.assertEqual(d2["suite_id"], sid)
         s, d = post("/api/derive", {"project": TEST_PROJECT, "suite_id": sid})
         self.assertEqual(s, 200)
         self.assertGreater(len(d["demands"]), 0)
-        # 关轮
-        rc, out, _ = forge("--project", TEST_PROJECT, "close-suite", "--suite", sid, "--note", "test")
-        self.assertEqual(rc, 0)
+        # 幂等：重复派生返回既有需求卡
+        s, d2 = post("/api/derive", {"project": TEST_PROJECT, "suite_id": sid})
+        self.assertTrue(d2["duplicate"])
+        self.assertEqual(d2["demands"], d["demands"])
+        # HTTP 补齐的 P0 端点：demand-status / close-suite
+        s, d3 = post("/api/demand-status", {"project": TEST_PROJECT,
+                                            "demand_id": d["demands"][0],
+                                            "actor": "dev-agent"})
+        self.assertEqual(s, 200)
+        self.assertEqual(d3["status"], "claimed")
+        s, d4 = post("/api/close-suite", {"project": TEST_PROJECT, "suite_id": sid,
+                                          "note": "api test"})
+        self.assertEqual(s, 200)
+        self.assertEqual(d4["status"], "closed")
+        # 重复关轮 → CONFLICT
+        s, d5 = post("/api/close-suite", {"project": TEST_PROJECT, "suite_id": sid})
+        self.assertEqual(s, 409)
 
     def test_31_report_via_api(self):
         s, d = post("/api/report", {"project": TEST_PROJECT, "scenario_id": "SC-601",
                                     "evidence": {"scores": {"D1": 5, "D2": 4, "D3": 4, "D4": 4, "D5": 4},
                                                  "total": 4.4, "failure_levels": [], "summary": "api 测试"}})
         self.assertEqual(s, 200)
-        # 缺参数 400
+        self.assertTrue(str(d.get("ledger_event", "")).startswith("LE-"))
+        # 缺参数 400 + 结构化错误
         s, d = post("/api/report", {"project": TEST_PROJECT})
         self.assertEqual(s, 400)
+        self.assertEqual(d["error"]["code"], "MISSING_FIELD")
+
+    def test_32_scenario_detail_and_personas_names(self):
+        s, d = get(f"/api/scenarios?project={TEST_PROJECT}")
+        self.assertEqual(s, 200)
+        self.assertTrue(all("persona_name" in s2 for s2 in d["scenarios"]))
+        s, d = get(f"/api/scenario-detail?scenario=SC-601&project={TEST_PROJECT}")
+        self.assertEqual(s, 200)
+        self.assertEqual(d["scenario"]["id"], "SC-601")
+        self.assertTrue(d["history"])
+        self.assertTrue(all(str(e.get("event_id", "")).startswith("LE-")
+                            for e in d["history"]))
 
 
 if __name__ == "__main__":

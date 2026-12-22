@@ -31,6 +31,9 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract as C  # noqa: E402  单点契约（枚举/错误码/状态机/能力矩阵）
+
 ROOT = Path(__file__).resolve().parent.parent
 PROJECTS_DIR = ROOT / "projects"
 DEFAULT_PROJECT = "default"
@@ -82,7 +85,7 @@ def get_project(name):
     if not proj.exists:
         avail = list_projects()
         die(f"项目 {name} 不存在（可用项目：{avail or '无'}；"
-            f"新建项目：mkdir -p projects/{name} 并放入 grid.json/suite-rules.json）")
+            f"新建项目：mkdir -p projects/{name} 并放入 grid.json/suite-rules.json）", "NOT_FOUND")
     return proj
 
 
@@ -135,9 +138,14 @@ def now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def die(msg, code=1):
+def die(msg, code="VALIDATION", details=None):
+    """统一错误出口：stderr 首行人类可读，次行机器可读（[SFERR] 前缀）。
+    三端各自解析 [SFERR] 行得到 {code,message,details}，HTTP 状态按 code 映射。"""
     print(f"[错误] {msg}", file=sys.stderr)
-    sys.exit(code)
+    print("[SFERR]" + json.dumps({"code": code, "message": msg,
+                                  "details": details or {}}, ensure_ascii=False),
+          file=sys.stderr)
+    sys.exit(1)
 
 
 def load_json(path):
@@ -160,23 +168,36 @@ def dump_json(path, obj):
 
 
 def append_ledger(proj, entry):
+    """追加台账（append-only）并为条目分配 event_id（LE-序号），返回该条目。"""
     proj.ledger.parent.mkdir(parents=True, exist_ok=True)
+    seq = 0
+    if proj.ledger.exists():
+        with open(proj.ledger, encoding="utf-8") as f:
+            seq = sum(1 for line in f if line.strip())
+    entry.setdefault("event_id", f"LE-{seq + 1:05d}")
     with open(proj.ledger, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return entry
 
 
 def load_ledger(proj):
+    """读取台账；历史条目（早期无 event_id）按行号回填 LE-xxxxx（只影响返回，不改盘）。"""
     if not proj.ledger.exists():
         return []
     entries = []
+    seq = 0
     for line in proj.ledger.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
+        seq += 1
         try:
-            entries.append(json.loads(line))
+            e = json.loads(line)
         except json.JSONDecodeError:
             print(f"[警告] 台账存在无法解析的行，已跳过：{line[:60]}", file=sys.stderr)
+            continue
+        e.setdefault("event_id", f"LE-{seq:05d}")
+        entries.append(e)
     return entries
 
 
@@ -190,7 +211,7 @@ def read_scenario(proj, sid):
                 return json.loads(text)
             m = re.search(r"```json\s*(\{.*?\})\s*```", text, re.S)
             if not m:
-                die(f"{p.name} 缺少 ```json 代码块，无法解析场景卡")
+                die(f"{p.name} 缺少 ```json 代码块，无法解析场景卡", "VALIDATION")
             return json.loads(m.group(1))
     return None
 
@@ -231,6 +252,37 @@ def anchor_to_name_map(proj):
     return m
 
 
+def load_personas(proj):
+    """画像清单（编号/名称/锚点/负面属性）——CLI/HTTP/MCP 共用同一实现。"""
+    items = []
+    if not proj.personas.is_dir():
+        return items
+    for p in sorted(proj.personas.glob("P-*.md")):
+        lines = p.read_text(encoding="utf-8").splitlines()
+        head = re.match(r"#\s*(P-\d+)\s+(.+)", lines[0].strip() if lines else "")
+        anchor = negative = ""
+        for ln in lines:
+            if ln.startswith("- 画像锚点："):
+                anchor = ln.split("：", 1)[-1].strip()
+            elif ln.startswith("- 负面属性："):
+                negative = ln.split("：", 1)[-1].strip()
+        items.append({"id": head.group(1) if head else p.stem,
+                      "name": head.group(2).strip() if head else "",
+                      "anchor": anchor, "negative": negative})
+    return items
+
+
+def window(items, limit=None, offset=0):
+    """分页窗口（items 已按展示顺序排列）。
+    返回 (选中条目, total, count, offset, limit, truncated)。"""
+    total = len(items)
+    off = max(0, int(offset or 0))
+    lim = None if limit in (None, "") else max(0, int(limit))
+    end = total if lim is None else off + lim
+    sel = items[off:end]
+    return sel, total, len(sel), off, lim, off + len(sel) < total
+
+
 def _task_axis_of(sc):
     """从场景卡取任务轴 id：优先 task_axis，其次 cell_key 末段。"""
     for key in ("task_axis", "cell_key"):
@@ -254,7 +306,21 @@ def cmd_propose(proj, args):
 
     op = payload.get("op", "new_scenario")
     if op not in PR_OPS:
-        die(f"op 必须是 {PR_OPS} 之一，收到：{op}")
+        die(f"op 必须是 {PR_OPS} 之一，收到：{op}", "VALIDATION")
+
+    # 幂等：同一 client_ref 的未决提案直接返回，不重复建（重试/重放安全）
+    client_ref = str(payload.get("client_ref") or "")
+    if client_ref:
+        for p in sorted(proj.pending.glob("PR-*.json")):
+            old = load_json(p)
+            if old.get("client_ref") == client_ref and \
+                    old.get("status") in ("pending", "auto_approved"):
+                print(json.dumps({"ok": True, "duplicate": True, "pr_id": old["pr_id"],
+                                  "op": old.get("op"), "status": old.get("status"),
+                                  "client_ref": client_ref}, ensure_ascii=False))
+                return
+
+    approval = "auto" if op in rules.get("auto_approve_low_impact", []) else "human"
 
     persona_ids = load_persona_ids(proj)
     pr = None
@@ -263,20 +329,21 @@ def cmd_propose(proj, args):
         sc = payload.get("scenario", payload)
         missing = [f for f in REQUIRED_FIELDS if not sc.get(f)]
         if missing:
-            die(f"场景卡缺字段，拒收：{missing}")
+            die(f"场景卡缺字段，拒收：{missing}", "MISSING_FIELD",
+                {"missing": missing})
         if sc["status"] not in SCENARIO_STATUSES:
-            die(f"status 必须是 {SCENARIO_STATUSES} 之一，收到：{sc['status']}")
+            die(f"status 必须是 {SCENARIO_STATUSES} 之一，收到：{sc['status']}", "VALIDATION")
         if sc["persona_anchor"] not in persona_ids:
-            die(f"persona_anchor {sc['persona_anchor']} 不在画像库中（现有：{persona_ids}）")
+            die(f"persona_anchor {sc['persona_anchor']} 不在画像库中（现有：{persona_ids}）", "VALIDATION")
         sid = sc["id"]
         if not re.fullmatch(r"SC-\d{3}", sid):
-            die(f"场景 id 须为 SC-NNN 格式，收到：{sid}")
+            die(f"场景 id 须为 SC-NNN 格式，收到：{sid}", "VALIDATION")
         if read_scenario(proj, sid) is not None:
-            die(f"场景 {sid} 已存在，拒绝重复提案")
+            die(f"场景 {sid} 已存在，拒绝重复提案", "CONFLICT")
         # id 永不复用：已删除的 id 也占用（从台账 deleted 事件查）
         for e in load_ledger(proj):
             if e.get("op") == "deleted" and e.get("scenario_id") == sid:
-                die(f"场景 id {sid} 曾被删除，永不复用（台账可查）")
+                die(f"场景 id {sid} 曾被删除，永不复用（台账可查）", "CONFLICT")
         pr = {
             "pr_id": next_pr_id(proj),
             "op": op,
@@ -291,12 +358,13 @@ def cmd_propose(proj, args):
         fm = payload.get("failure_mode")
         evidence = payload.get("evidence_ref", "")
         if not sid or not fm:
-            die("append_failure_mode 需要 scenario_id 与 failure_mode")
+            die("append_failure_mode 需要 scenario_id 与 failure_mode", "MISSING_FIELD",
+                {"missing": [k for k in ("scenario_id", "failure_mode") if not payload.get(k)]})
         sc = read_scenario(proj, sid)
         if sc is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         if sc.get("status") not in ("active", "candidate"):
-            die(f"仅 active/candidate 场景可追加失败模式，当前 {sid} 状态为 {sc.get('status')}")
+            die(f"仅 active/candidate 场景可追加失败模式，当前 {sid} 状态为 {sc.get('status')}", "CONFLICT")
         pr = {
             "pr_id": next_pr_id(proj),
             "op": op,
@@ -317,20 +385,24 @@ def cmd_propose(proj, args):
             if fm not in sc["failure_modes"]:
                 sc["failure_modes"].append(fm)
             dump_json(proj.scenarios / f"{sid}.json", sc)
-            append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
-                                 "reason": "append_failure_mode(auto)",
-                                 "evidence_ref": evidence, "pr_id": pr["pr_id"]})
+            ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
+                                      "reason": "append_failure_mode(auto)",
+                                      "evidence_ref": evidence, "pr_id": pr["pr_id"]})
+            if client_ref:
+                pr["client_ref"] = client_ref
             dump_json(proj.pending / f"{pr['pr_id']}.json", pr)
             print(json.dumps({"ok": True, "pr_id": pr["pr_id"],
-                              "auto_approved": True, "scenario_id": sid}, ensure_ascii=False))
+                              "auto_approved": True, "scenario_id": sid,
+                              "approval_required": "auto",
+                              "ledger_event": ev["event_id"]}, ensure_ascii=False))
             return
     elif op in ("status_change", "deprecate", "merge"):
         sid = payload.get("scenario_id")
         if not sid:
-            die(f"{op} 需要 scenario_id")
+            die(f"{op} 需要 scenario_id", "MISSING_FIELD", {"missing": ["scenario_id"]})
         sc = read_scenario(proj, sid)
         if sc is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         pr = {
             "pr_id": next_pr_id(proj),
             "op": op,
@@ -344,28 +416,30 @@ def cmd_propose(proj, args):
         if op == "status_change":
             new_status = payload.get("new_status")
             if new_status not in SCENARIO_STATUSES:
-                die(f"status_change 的 new_status 必须是 {SCENARIO_STATUSES} 之一")
+                die(f"status_change 的 new_status 必须是 {SCENARIO_STATUSES} 之一", "VALIDATION")
             pr["new_status"] = new_status
         elif op == "merge":
             target = payload.get("target_scenario_id")
             if not target or target == sid or read_scenario(proj, target) is None:
-                die("merge 需要有效的 target_scenario_id（且不能与源相同）")
+                die("merge 需要有效的 target_scenario_id（且不能与源相同）", "VALIDATION")
             pr["target_scenario_id"] = target
     elif op == "update_scenario":
         sid = payload.get("scenario_id")
         changes = payload.get("changes", {}) or {}
         if not sid:
-            die("update_scenario 需要 scenario_id")
+            die("update_scenario 需要 scenario_id", "MISSING_FIELD", {"missing": ["scenario_id"]})
         if not isinstance(changes, dict) or not changes:
-            die("update_scenario 需要非空 changes 对象")
+            die("update_scenario 需要非空 changes 对象", "MISSING_FIELD",
+                {"missing": ["changes"]})
         bad = [k for k in changes if k not in UPDATABLE_FIELDS]
         if bad:
-            die(f"不可修改字段（仅允许 {UPDATABLE_FIELDS}）：{bad}")
+            die(f"不可修改字段（仅允许 {UPDATABLE_FIELDS}）：{bad}", "VALIDATION",
+                {"field": bad})
         sc = read_scenario(proj, sid)
         if sc is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         if "persona_anchor" in changes and changes["persona_anchor"] not in load_persona_ids(proj):
-            die(f"persona_anchor {changes['persona_anchor']} 不在画像库中")
+            die(f"persona_anchor {changes['persona_anchor']} 不在画像库中", "VALIDATION")
         pr = {
             "pr_id": next_pr_id(proj),
             "op": op,
@@ -379,9 +453,9 @@ def cmd_propose(proj, args):
     elif op == "delete_scenario":
         sid = payload.get("scenario_id")
         if not sid:
-            die("delete_scenario 需要 scenario_id")
+            die("delete_scenario 需要 scenario_id", "MISSING_FIELD", {"missing": ["scenario_id"]})
         if read_scenario(proj, sid) is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         pr = {
             "pr_id": next_pr_id(proj),
             "op": op,
@@ -392,11 +466,17 @@ def cmd_propose(proj, args):
             "reason": payload.get("reason", ""),
         }
     else:
-        die(f"不支持的 op：{op}")
+        die(f"不支持的 op：{op}", "VALIDATION")
 
+    if client_ref:
+        pr["client_ref"] = client_ref
     dump_json(proj.pending / f"{pr['pr_id']}.json", pr)
     print(json.dumps({"ok": True, "pr_id": pr["pr_id"], "op": op,
-                      "status": pr["status"]}, ensure_ascii=False))
+                      "status": pr["status"], "duplicate": False,
+                      "approval_required": approval,
+                      "next": ("等待人批准：approve --pr %s" % pr["pr_id"])
+                               if pr["status"] == "pending" else "已自动生效"},
+                     ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- pending / list
@@ -443,18 +523,101 @@ def cmd_pending(proj, _args):
 
 
 def cmd_list(proj, args):
+    """按状态列场景（编号并置画像名与任务轴名），支持 limit/offset 分页。"""
+    name_map = anchor_to_name_map(proj)
+    axis_name = {t["id"]: t.get("name", "") for t in load_json(proj.grid).get("task_axis", [])}
     items = []
     for sid in list_scenario_ids(proj):
         sc = read_scenario(proj, sid)
         if args.status and sc.get("status") != args.status:
             continue
+        tid = _task_axis_of(sc)
         items.append({"id": sid, "status": sc.get("status"),
                       "persona_anchor": sc.get("persona_anchor"),
+                      "persona_name": name_map.get(sc.get("persona_anchor", ""), ""),
+                      "task_axis": tid,
+                      "task_axis_name": axis_name.get(tid, ""),
                       "task": (sc.get("task") or "")[:80],
                       "expected_outcome": (sc.get("expected_outcome") or "")[:120],
                       "failure_modes": sc.get("failure_modes", []),
                       "acceptance_ref": sc.get("acceptance_ref")})
-    print(json.dumps({"project": proj.name, "count": len(items), "scenarios": items},
+    sel, total, count, off, lim, truncated = window(items, getattr(args, "limit", None),
+                                                   getattr(args, "offset", 0))
+    print(json.dumps({"project": proj.name, "count": count, "total": total,
+                      "offset": off, "limit": lim, "truncated": truncated,
+                      "scenarios": sel}, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------- 读能力（三端共用）
+
+def cmd_personas(proj, _args):
+    """画像清单：编号/名称/锚点/负面属性（场景派生要画像定义，不必手翻文件）。"""
+    items = load_personas(proj)
+    print(json.dumps({"project": proj.name, "count": len(items), "personas": items},
+                     ensure_ascii=False, indent=2))
+
+
+def cmd_grid(proj, _args):
+    """网格原文：画像轴/任务轴/格子（空格子是派生任务清单）。"""
+    grid = load_json(proj.grid)
+    print(json.dumps({"project": proj.name, **grid}, ensure_ascii=False, indent=2))
+
+
+def cmd_ledger(proj, args):
+    """台账窗口：默认最近 200 条（时间升序），limit/offset 按“从最新往回”翻页。"""
+    entries = load_ledger(proj)
+    tail = entries[::-1]                      # 最新在前
+    lim = args.limit if args.limit is not None else 200
+    sel, total, count, off, lim_used, truncated = window(tail, lim, args.offset)
+    sel = sel[::-1]                           # 还原时间升序
+    print(json.dumps({"project": proj.name, "total": total, "count": count,
+                      "offset": off, "limit": lim_used, "truncated": truncated,
+                      "entries": sel}, ensure_ascii=False, indent=2))
+
+
+def cmd_suite_detail(proj, args):
+    if not args.suite:
+        die("suite-detail 需要 --suite", "MISSING_FIELD", {"missing": ["suite"]})
+    p = proj.suites / f"{args.suite}.json"
+    if not p.exists():
+        die(f"场景集 {args.suite} 不存在", "NOT_FOUND")
+    print(json.dumps(load_json(p), ensure_ascii=False, indent=2))
+
+
+def cmd_scenario_detail(proj, args):
+    """场景详情：卡片 + 画像定义 + 判据维度全文 + 台账历史 + 所属场景集。"""
+    sid = args.scenario
+    if not sid:
+        die("scenario-detail 需要 --scenario", "MISSING_FIELD", {"missing": ["scenario"]})
+    sc = read_scenario(proj, sid)
+    if sc is None:
+        die(f"场景 {sid} 不存在", "NOT_FOUND")
+    name_map = anchor_to_name_map(proj)
+    persona = None
+    pm = proj.personas / f"{sc.get('persona_anchor', '')}.md"
+    if pm.exists():
+        persona = {"file": pm.read_text(encoding="utf-8"),
+                   "id": sc.get("persona_anchor"),
+                   "name": name_map.get(sc.get("persona_anchor", ""), "")}
+    rubric = None
+    ref = sc.get("acceptance_ref", "")
+    if "#" in ref:
+        ver, dim = ref.split("#", 1)
+        r = load_rubric(proj, ver)
+        if r:
+            rubric = {"version": ver, "dimension": r.get("dimensions", {}).get(dim, {}),
+                      "dimension_id": dim}
+    history = [e for e in load_ledger(proj) if e.get("scenario_id") == sid]
+    in_suites = []
+    for p in sorted(proj.suites.glob("SUITE-*.json")):
+        s = load_json(p)
+        members = [m.get("scenario_id") for m in s.get("members", [])]
+        if sid in members:
+            in_suites.append({"suite_id": s["suite_id"], "status": s.get("status"),
+                              "reason": next((m.get("selection_reason") for m in s["members"]
+                                              if m.get("scenario_id") == sid), "")})
+    print(json.dumps({"scenario": sc, "persona": persona, "rubric": rubric,
+                      "history": history[::-1], "suites": in_suites},
                      ensure_ascii=False, indent=2))
 
 
@@ -478,6 +641,17 @@ def recent_failures(proj, rounds=2, levels=None):
 
 def cmd_build_suite(proj, args):
     rules = load_json(proj.rules)
+    # 幂等：同一 client_ref 重试直接回既有场景集
+    cref = getattr(args, "client_ref", "") or ""
+    if cref:
+        for p in sorted(proj.suites.glob("SUITE-*.json")):
+            s = load_json(p)
+            if s.get("client_ref") == cref:
+                print(json.dumps({"ok": True, "duplicate": True, "suite_id": s["suite_id"],
+                                  "status": s.get("status"),
+                                  "members": len(s.get("members", [])),
+                                  "client_ref": cref}, ensure_ascii=False))
+                return
     grid = load_json(proj.grid)
     personas = grid["persona_axis"]
     tasks = grid["task_axis"]
@@ -491,8 +665,8 @@ def cmd_build_suite(proj, args):
         if sc.get("status") == "active":
             pool.append(sc)
 
-    fails = recent_failures(proj, rules.get("failure_priority_rounds", 2),
-                            tuple(rules.get("failure_priority_levels", ("F1", "F2"))))
+    pri_levels = tuple(rules.get("failure_priority_levels", ("F1", "F2")))
+    fails = recent_failures(proj, rules.get("failure_priority_rounds", 2), pri_levels)
     selected, reasons = [], {}
     name_map = anchor_to_name_map(proj)
 
@@ -509,7 +683,7 @@ def cmd_build_suite(proj, args):
     # 1) 失败优先：近 K 轮 F1/F2 的 active 场景必入
     for sc in pool:
         if sc["id"] in fails:
-            add(sc, f"failure_priority:{priority_levels}", force=True)
+            add(sc, f"failure_priority:{pri_levels}", force=True)
 
     # 2) 画像覆盖：每画像至少 persona_min 条（保底优先，先于cap截断）
     for persona in personas:
@@ -573,7 +747,7 @@ def cmd_build_suite(proj, args):
                 "selection_reason": reasons[sc["id"]]} for sc in selected]
 
     if not members:
-        die("活库没有 active 场景，无可组之卷（先提场景并批准入库）")
+        die("活库没有 active 场景，无可组之卷（先提场景并批准入库）", "CONFLICT")
 
     date = datetime.now().strftime("%Y%m%d")
     existing = [p.name for p in proj.suites.glob(f"SUITE-{date}-*.json")]
@@ -588,15 +762,21 @@ def cmd_build_suite(proj, args):
         "iteration_ref": args.iteration_ref or "",
         "empty_cells_hint": empty_cells[:10],
     }
+    if cref:
+        suite["client_ref"] = cref
     dump_json(proj.suites / f"{suite_id}.json", suite)
+    last_ev = None
     for sc in selected:
-        append_ledger(proj, {"ts": now_iso(), "op": "suite_built",
-                             "scenario_id": sc["id"], "reason": reasons[sc["id"]],
-                             "evidence_ref": suite_id, "suite_id": suite_id})
+        last_ev = append_ledger(proj, {"ts": now_iso(), "op": "suite_built",
+                                       "scenario_id": sc["id"],
+                                       "reason": reasons[sc["id"]],
+                                       "evidence_ref": suite_id, "suite_id": suite_id})
     print(json.dumps({"ok": True, "project": proj.name, "suite_id": suite_id,
                       "members": len(members), "cap": cap,
                       "over_cap": len(selected) > cap,
                       "persona_unmet": unmet,
+                      "duplicate": False,
+                      "ledger_event": last_ev["event_id"] if last_ev else "",
                       "empty_cells": len(empty_cells)}, ensure_ascii=False))
 
 
@@ -605,10 +785,20 @@ def cmd_build_suite(proj, args):
 def cmd_derive(proj, args):
     suite_path = proj.suites / f"{args.suite}.json"
     if not suite_path.exists():
-        die(f"场景集 {args.suite} 不存在")
+        die(f"场景集 {args.suite} 不存在", "NOT_FOUND")
     suite = load_json(suite_path)
     if suite.get("status") not in ("built", "consumed"):
-        die(f"场景集 {args.suite} 状态为 {suite.get('status')}，不可派生")
+        die(f"场景集 {args.suite} 状态为 {suite.get('status')}，不可派生", "CONFLICT")
+    # 幂等：已派生的场景集不重复建需求卡，返回既有清单
+    if suite.get("status") == "consumed":
+        existing = [load_json(p)["demand_id"]
+                    for p in sorted(proj.tasks.glob(f"DM-{suite['suite_id']}-*.json"))]
+        if existing:
+            print(json.dumps({"ok": True, "duplicate": True, "suite_id": suite["suite_id"],
+                              "demands": existing,
+                              "note": "该场景集已派生，返回既有需求卡（不重复创建）"},
+                             ensure_ascii=False, indent=2))
+            return
     proj.tasks.mkdir(parents=True, exist_ok=True)
     tasks = []
     for m in suite.get("members", []):
@@ -633,11 +823,12 @@ def cmd_derive(proj, args):
         tasks.append(demand["demand_id"])
     suite["status"] = "consumed"
     dump_json(suite_path, suite)
-    append_ledger(proj, {"ts": now_iso(), "op": "derived_demand", "scenario_id": "",
-                         "reason": f"derive {suite['suite_id']}",
-                         "evidence_ref": ",".join(tasks)})
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "derived_demand", "scenario_id": "",
+                              "reason": f"derive {suite['suite_id']}",
+                              "evidence_ref": ",".join(tasks)})
     print(json.dumps({"ok": True, "project": proj.name, "suite_id": suite["suite_id"],
-                      "demands": tasks}, ensure_ascii=False, indent=2))
+                      "demands": tasks, "duplicate": False,
+                      "ledger_event": ev["event_id"]}, ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------- close-suite
@@ -646,10 +837,10 @@ def cmd_close_suite(proj, args):
     """关轮：suite 状态置 closed，回写各成员评估结论摘要到 suite 文件，记台账。"""
     suite_path = proj.suites / f"{args.suite}.json"
     if not suite_path.exists():
-        die(f"场景集 {args.suite} 不存在")
+        die(f"场景集 {args.suite} 不存在", "NOT_FOUND")
     suite = load_json(suite_path)
     if suite.get("status") not in ("built", "consumed"):
-        die(f"场景集 {args.suite} 状态为 {suite.get('status')}，仅 built/consumed 状态可关轮")
+        die(f"场景集 {args.suite} 状态为 {suite.get('status')}，仅 built/consumed 状态可关轮", "CONFLICT")
     suite["status"] = "closed"
     suite["closed_at"] = now_iso()
     if args.note:
@@ -666,14 +857,14 @@ def cmd_close_suite(proj, args):
                 "failure_levels": ev.get("failure_levels", []),
             }
     dump_json(suite_path, suite)
-    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
-                         "reason": f"close suite {args.suite}",
-                         "evidence_ref": args.suite})
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                              "reason": f"close suite {args.suite}",
+                              "evidence_ref": args.suite})
     passed = sum(1 for m in suite.get("members", [])
                  if (m.get("last_eval", {}).get("total") or 0) >= 4.0)
     print(json.dumps({"ok": True, "project": proj.name, "suite_id": args.suite,
                       "status": "closed", "members": len(suite.get("members", [])),
-                      "passed": passed}, ensure_ascii=False))
+                      "passed": passed, "ledger_event": ev["event_id"]}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- report
@@ -682,30 +873,31 @@ def cmd_report(proj, args):
     sid = args.scenario
     sc = read_scenario(proj, sid)
     if sc is None:
-        die(f"场景 {sid} 不存在")
+        die(f"场景 {sid} 不存在", "NOT_FOUND")
     try:
         evidence = json.loads(args.evidence)
     except json.JSONDecodeError as e:
-        die(f"--evidence 必须是合法 JSON：{e}")
+        die(f"--evidence 必须是合法 JSON：{e}", "VALIDATION")
     levels = evidence.get("failure_levels", [])
     if not isinstance(levels, list) or not all(isinstance(x, str) for x in levels):
-        die("evidence.failure_levels 必须是字符串数组，如 [\"F1\"]")
+        die("evidence.failure_levels 必须是字符串数组，如 [\"F1\"]", "VALIDATION")
     # 判据可判定校验（缺口 3 配套）：acceptance_ref 指向的 rubric 必须在仓库里
     ref = (read_scenario(proj, sid) or {}).get("acceptance_ref", "")
     if "#" in ref:
         ver, dim = ref.split("#", 1)
         if not rubric_exists(proj, ver):
-            die(f"判据集 {ver} 不在仓库（先 init-rubric），评估无据可依")
+            die(f"判据集 {ver} 不在仓库（先 init-rubric），评估无据可依", "NOT_FOUND")
         else:
             r = load_rubric(proj, ver)
             if dim not in (r or {}).get("dimensions", {}):
-                die(f"判据引用 {ref} 的维度 {dim} 不存在（rubric 里没有 {dim}）")
-    append_ledger(proj, {
+                die(f"判据引用 {ref} 的维度 {dim} 不存在（rubric 里没有 {dim}）", "VALIDATION")
+    ev = append_ledger(proj, {
         "ts": now_iso(), "op": "report", "scenario_id": sid,
         "reason": evidence.get("summary", ""), "evidence_ref": evidence,
         "failure_level": levels[0] if levels else "",
     })
-    out = {"ok": True, "scenario_id": sid, "ledgered": True}
+    out = {"ok": True, "scenario_id": sid, "ledgered": True,
+           "ledger_event": ev["event_id"]}
     # F1/F2 且带 new_failure_mode：自动产 append_failure_mode 提案（低影响）
     if levels and levels[0] in ("F1", "F2"):
         fm = evidence.get("new_failure_mode")
@@ -728,17 +920,18 @@ def cmd_report(proj, args):
 def cmd_approve(proj, args):
     pr_path = proj.pending / f"{args.pr}.json"
     if not pr_path.exists():
-        die(f"提案 {args.pr} 不存在")
+        die(f"提案 {args.pr} 不存在", "NOT_FOUND")
     pr = load_json(pr_path)
     if pr.get("status") != "pending":
-        die(f"提案 {args.pr} 状态为 {pr.get('status')}，不是 pending，拒绝重复批准")
+        die(f"提案 {args.pr} 状态为 {pr.get('status')}，不是 pending，拒绝重复批准", "CONFLICT")
 
     op = pr["op"]
+    ev = None
     if op == "new_scenario":
         sc = pr["scenario"]
         sid = sc["id"]
         if read_scenario(proj, sid) is not None:
-            die(f"场景 {sid} 已存在，拒绝重复批准")
+            die(f"场景 {sid} 已存在，拒绝重复批准", "CONFLICT")
         # 生命周期：candidate →（判据齐全 + 人批准）→ active；批准动作即升格闸门
         if sc.get("status") == "candidate":
             sc["status"] = "active"
@@ -753,19 +946,19 @@ def cmd_approve(proj, args):
         if sid not in grid["cells"][cell_key]:
             grid["cells"][cell_key].append(sid)
         dump_json(proj.grid, grid)
-        append_ledger(proj, {"ts": now_iso(), "op": "created", "scenario_id": sid,
+        ev = append_ledger(proj, {"ts": now_iso(), "op": "created", "scenario_id": sid,
                              "reason": pr.get("reason", ""), "evidence_ref": pr["pr_id"],
                              "pr_id": pr["pr_id"]})
     elif op == "append_failure_mode":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
         if sc is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         if pr["failure_mode"] not in sc.get("failure_modes", []):
             sc.setdefault("failure_modes", []).append(pr["failure_mode"])
             dump_json(proj.scenarios / f"{sid}.json", sc)
-        append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
-                             "reason": "append_failure_mode",
+        ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
+                                 "reason": "append_failure_mode",
                              "evidence_ref": pr.get("evidence_ref", ""),
                              "pr_id": pr["pr_id"]})
     elif op == "update_scenario":
@@ -773,7 +966,7 @@ def cmd_approve(proj, args):
         changes = pr.get("changes", {})
         sc = read_scenario(proj, sid)
         if sc is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         # 网格重挂：画像/任务轴变更时从旧格移除、挂到新格
         grid = load_json(proj.grid)
         name_map = anchor_to_name_map(proj)
@@ -795,20 +988,21 @@ def cmd_approve(proj, args):
                 cells[new_cell].append(sid)
         dump_json(proj.grid, grid)
         dump_json(proj.scenarios / f"{sid}.json", sc)
-        append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
-                             "reason": f"update_scenario: {sorted(changes)}",
+        ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
+                                 "reason": f"update_scenario: {sorted(changes)}",
                              "evidence_ref": changes, "pr_id": pr["pr_id"]})
     elif op == "delete_scenario":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
         if sc is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         # 已消费/未关闭的场景集若引用此场景，拒绝物理删除（迭代输入不可变）
         for p in sorted(proj.suites.glob("SUITE-*.json")):
             s = load_json(p)
             if s.get("status") != "closed" and sid in \
                     [m.get("scenario_id") for m in s.get("members", [])]:
-                die(f"场景 {sid} 被未关闭场景集 {s['suite_id']} 引用，先消费并关轮，或用 deprecate 软淘汰")
+                die(f"场景 {sid} 被未关闭场景集 {s['suite_id']} 引用，先消费并关轮，或用 deprecate 软淘汰",
+                    "CONFLICT", {"suite_id": s["suite_id"]})
         # 物理删除文件 + 网格除名；完整卡快照存台账供审计；id 永不复用
         (proj.scenarios / f"{sid}.json").unlink(missing_ok=True)
         (proj.scenarios / f"{sid}.md").unlink(missing_ok=True)
@@ -817,39 +1011,39 @@ def cmd_approve(proj, args):
             if sid in ids:
                 ids.remove(sid)
         dump_json(proj.grid, grid)
-        append_ledger(proj, {"ts": now_iso(), "op": "deleted", "scenario_id": sid,
-                             "reason": pr.get("reason", ""),
-                             "evidence_ref": {"card_snapshot": sc},
-                             "pr_id": pr["pr_id"]})
+        ev = append_ledger(proj, {"ts": now_iso(), "op": "deleted", "scenario_id": sid,
+                                  "reason": pr.get("reason", ""),
+                                  "evidence_ref": {"card_snapshot": sc},
+                                  "pr_id": pr["pr_id"]})
     elif op == "status_change":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
         if sc is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         sc["status"] = pr["new_status"]
         dump_json(proj.scenarios / f"{sid}.json", sc)
-        append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
-                             "reason": f"status_change -> {pr['new_status']}",
-                             "evidence_ref": pr.get("evidence_ref", ""),
-                             "pr_id": pr["pr_id"]})
+        ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
+                                  "reason": f"status_change -> {pr['new_status']}",
+                                  "evidence_ref": pr.get("evidence_ref", ""),
+                                  "pr_id": pr["pr_id"]})
     elif op == "deprecate":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
         if sc is None:
-            die(f"场景 {sid} 不存在")
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
         sc["status"] = "deprecated"
         dump_json(proj.scenarios / f"{sid}.json", sc)
-        append_ledger(proj, {"ts": now_iso(), "op": "deprecated", "scenario_id": sid,
-                             "reason": pr.get("reason", ""),
-                             "evidence_ref": pr.get("evidence_ref", ""),
-                             "pr_id": pr["pr_id"]})
+        ev = append_ledger(proj, {"ts": now_iso(), "op": "deprecated", "scenario_id": sid,
+                                  "reason": pr.get("reason", ""),
+                                  "evidence_ref": pr.get("evidence_ref", ""),
+                                  "pr_id": pr["pr_id"]})
     elif op == "merge":
         sid = pr["scenario_id"]
         target = pr["target_scenario_id"]
         sc = read_scenario(proj, sid)
         tsc = read_scenario(proj, target)
         if sc is None or tsc is None:
-            die("merge 的源或目标场景不存在")
+            die("merge 的源或目标场景不存在", "NOT_FOUND")
         for fm in sc.get("failure_modes", []):
             if fm not in tsc.setdefault("failure_modes", []):
                 tsc["failure_modes"].append(fm)
@@ -857,41 +1051,43 @@ def cmd_approve(proj, args):
         sc["status"] = "deprecated"
         sc["merged_into"] = target
         dump_json(proj.scenarios / f"{sid}.json", sc)
-        append_ledger(proj, {"ts": now_iso(), "op": "merged", "scenario_id": sid,
-                             "reason": f"merged into {target}",
-                             "evidence_ref": pr.get("evidence_ref", ""),
-                             "pr_id": pr["pr_id"]})
+        ev = append_ledger(proj, {"ts": now_iso(), "op": "merged", "scenario_id": sid,
+                                  "reason": f"merged into {target}",
+                                  "evidence_ref": pr.get("evidence_ref", ""),
+                                  "pr_id": pr["pr_id"]})
     else:
-        die(f"未知 op：{op}")
+        die(f"未知 op：{op}", "VALIDATION")
 
     pr["status"] = "approved"
     pr["approved_at"] = now_iso()
     pr["approved_by"] = "human"
     dump_json(pr_path, pr)
     print(json.dumps({"ok": True, "project": proj.name, "pr_id": args.pr,
-                      "op": op, "status": "approved"}, ensure_ascii=False))
+                      "op": op, "status": "approved",
+                      "ledger_event": ev["event_id"] if ev else ""}, ensure_ascii=False))
 
 
 def cmd_reject(proj, args):
     pr_path = proj.pending / f"{args.pr}.json"
     if not pr_path.exists():
-        die(f"提案 {args.pr} 不存在")
+        die(f"提案 {args.pr} 不存在", "NOT_FOUND")
     pr = load_json(pr_path)
     if pr.get("status") != "pending":
-        die(f"提案 {args.pr} 状态为 {pr.get('status')}，不是 pending")
+        die(f"提案 {args.pr} 状态为 {pr.get('status')}，不是 pending", "CONFLICT")
     if not args.reason:
-        die("驳回必须填写理由（--reason）")
+        die("驳回必须填写理由（--reason）", "MISSING_FIELD", {"missing": ["reason"]})
     pr["status"] = "rejected"
     pr["rejected_at"] = now_iso()
     pr["rejected_by"] = "human"
     pr["reject_reason"] = args.reason
     dump_json(pr_path, pr)
     sid = pr.get("scenario_id") or pr.get("scenario", {}).get("id", "")
-    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
-                         "reason": f"reject: {args.reason}",
-                         "evidence_ref": pr["pr_id"], "pr_id": pr["pr_id"]})
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
+                              "reason": f"reject: {args.reason}",
+                              "evidence_ref": pr["pr_id"], "pr_id": pr["pr_id"]})
     print(json.dumps({"ok": True, "project": proj.name, "pr_id": args.pr,
-                      "status": "rejected"}, ensure_ascii=False))
+                      "status": "rejected", "ledger_event": ev["event_id"]},
+                     ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- rubric（缺口3）
@@ -954,10 +1150,10 @@ def cmd_init_rubric(proj, _args):
                           "note": "已存在，不覆盖；改版请新建 rubric-vX"}, ensure_ascii=False))
         return
     dump_json(p, DEFAULT_RUBRIC_V1)
-    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
-                         "reason": "init rubric-v1", "evidence_ref": "rubrics/rubric-v1.json"})
-    print(json.dumps({"ok": True, "version": "rubric-v1", "created": True},
-                     ensure_ascii=False))
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                              "reason": "init rubric-v1", "evidence_ref": "rubrics/rubric-v1.json"})
+    print(json.dumps({"ok": True, "version": "rubric-v1", "created": True,
+                      "ledger_event": ev["event_id"]}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- 需求卡状态机（缺口4）
@@ -967,25 +1163,28 @@ def cmd_demand_status(proj, args):
       → evaluated(评估完成)。 --actor 记录谁动的。"""
     path = proj.tasks / f"{args.demand}.json"
     if not path.exists():
-        die(f"需求卡 {args.demand} 不存在")
+        die(f"需求卡 {args.demand} 不存在", "NOT_FOUND")
     card = load_json(path)
-    FLOW = {"derived": "claimed", "claimed": "delivered", "delivered": "evaluated"}
+    FLOW = {t["from"]: t["to"] for t in C.STATE_MACHINES["demand"]["transitions"]}
     cur = card.get("status", "derived")
     if cur not in FLOW:
-        die(f"需求卡 {args.demand} 已终态（{cur}），不可再流转")
+        die(f"需求卡 {args.demand} 已终态（{cur}），不可再流转", "CONFLICT")
     if args.to and args.to != FLOW[cur]:
-        die(f"状态流转非法：{cur} → {args.to}（合法的下一站是 {FLOW[cur]}）")
+        die(f"状态流转非法：{cur} → {args.to}（合法的下一站是 {FLOW[cur]}）", "VALIDATION",
+            {"from": cur, "to": args.to, "allowed_next": FLOW[cur]})
     if not args.actor:
-        die("demand-status 需要 --actor（谁在流转：开发/评估智能体名或人）")
+        die("demand-status 需要 --actor（谁在流转：开发/评估智能体名或人）", "MISSING_FIELD",
+            {"missing": ["actor"]})
     card["status"] = FLOW[cur]
     card.setdefault("history", []).append(
         {"ts": now_iso(), "from": cur, "to": FLOW[cur], "actor": args.actor})
     dump_json(path, card)
-    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
-                         "reason": f"demand {args.demand}: {cur} -> {FLOW[cur]} ({args.actor})",
-                         "evidence_ref": args.demand})
-    print(json.dumps({"ok": True, "demand": args.demand,
-                      "status": FLOW[cur]}, ensure_ascii=False))
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                              "reason": f"demand {args.demand}: {cur} -> {FLOW[cur]} ({args.actor})",
+                              "evidence_ref": args.demand})
+    print(json.dumps({"ok": True, "demand": args.demand, "from": cur,
+                      "status": FLOW[cur], "ledger_event": ev["event_id"]},
+                     ensure_ascii=False))
 
 
 def cmd_list_demands(proj, _args):
@@ -1131,17 +1330,17 @@ def cmd_new_project(args):
 
 def _safe_project_name(name):
     if not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff]+", name):
-        die(f"项目名只能含字母/数字/下划线/连字符/中文：{name}")
+        die(f"项目名只能含字母/数字/下划线/连字符/中文：{name}", "VALIDATION")
 
 
 def cmd_delete_project(args):
     """删除项目（不可恢复）；拒绝删除 default，拒绝存在未关闭场景集的项目。"""
     name = args.name
     if name == DEFAULT_PROJECT:
-        die("default 项目不可删除（它是缺省项目）")
+        die("default 项目不可删除（它是缺省项目）", "CONFLICT")
     proj = Project(name)
     if not proj.root.is_dir():
-        die(f"项目 {name} 不存在")
+        die(f"项目 {name} 不存在", "NOT_FOUND")
     active_suites = []
     for p in proj.root.joinpath("suites").glob("SUITE-*.json"):
         try:
@@ -1151,9 +1350,11 @@ def cmd_delete_project(args):
         if s.get("status") != "closed":
             active_suites.append(s["suite_id"])
     if active_suites:
-        die(f"项目 {name} 存在未关闭场景集 {active_suites}，先消费/关轮后再删除")
+        die(f"项目 {name} 存在未关闭场景集 {active_suites}，先消费/关轮后再删除",
+            "CONFLICT", {"unclosed_suites": active_suites})
     if args.confirm != name:
-        die(f"删除项目不可恢复，需用 --confirm {name} 二次确认")
+        die(f"删除项目不可恢复，需用 --confirm {name} 二次确认", "MISSING_FIELD",
+            {"missing": ["confirm"]})
     shutil.rmtree(proj.root)
     append_project_event("project_deleted", name, f"confirm={args.confirm}")
     print(json.dumps({"ok": True, "project": name, "deleted": True},
@@ -1164,14 +1365,14 @@ def cmd_rename_project(args):
     """重命名项目（目录改名）；新名不得与现有项目冲突，default 不可改名。"""
     old, new = args.old, args.new
     if old == DEFAULT_PROJECT:
-        die("default 项目不可改名（它是缺省项目）")
+        die("default 项目不可改名（它是缺省项目）", "CONFLICT")
     proj = Project(old)
     if not proj.exists:
-        die(f"项目 {old} 不存在")
+        die(f"项目 {old} 不存在", "NOT_FOUND")
     _safe_project_name(new)
     target = PROJECTS_DIR / new
     if target.exists():
-        die(f"项目名 {new} 已被占用")
+        die(f"项目名 {new} 已被占用", "CONFLICT")
     proj.root.rename(target)
     append_project_event("project_renamed", new, f"from={old}")
     print(json.dumps({"ok": True, "from": old, "to": new}, ensure_ascii=False))
@@ -1189,7 +1390,8 @@ def next_persona_id(proj):
 def cmd_add_persona(proj, args):
     """新建画像（免手编 MD）：名称 + 锚点 + 负面属性，自动编号入画像库并挂网格轴。"""
     if not args.name or not args.anchor:
-        die("add-persona 需要 --name 与 --anchor")
+        die("add-persona 需要 --name 与 --anchor", "MISSING_FIELD",
+            {"missing": [k for k in ("name", "anchor") if not getattr(args, k, "")]})
     pid = next_persona_id(proj)
     negatives = "、".join(a.strip() for a in (args.negative or "").split(",") if a.strip())
     lines = [f"# {pid} {args.name}", "",
@@ -1206,24 +1408,26 @@ def cmd_add_persona(proj, args):
         for tid in [t["id"] for t in grid.get("task_axis", [])]:
             grid.setdefault("cells", {}).setdefault(f"{args.name}|{tid}", [])
     dump_json(proj.grid, grid)
-    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
-                         "reason": f"add_persona {pid} {args.name}",
-                         "evidence_ref": pid})
-    print(json.dumps({"ok": True, "persona_id": pid, "name": args.name},
-                     ensure_ascii=False))
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                              "reason": f"add_persona {pid} {args.name}",
+                              "evidence_ref": pid})
+    print(json.dumps({"ok": True, "persona_id": pid, "name": args.name,
+                      "ledger_event": ev["event_id"]}, ensure_ascii=False))
 
 
 def cmd_set_grid(proj, args):
     """设置任务轴与网格（免手编 JSON）：--tasks "T1:核心:5,T2:周边:3,T3:边缘:2"。"""
     if not args.tasks:
-        die('set-grid 需要 --tasks，格式 "T1:核心:5,T2:周边:3,T3:边缘:2"')
+        die('set-grid 需要 --tasks，格式 "T1:核心:5,T2:周边:3,T3:边缘:2"', "MISSING_FIELD",
+            {"missing": ["tasks"]})
     grid = load_json(proj.grid)
     new_axis = []
     for chunk in args.tasks.split(","):
         parts = [x.strip() for x in chunk.split(":")]
         if len(parts) != 3 or not re.fullmatch(r"T\d+", parts[0]) \
                 or not parts[2].isdigit():
-            die(f'任务轴条目格式错误："{chunk}"，应为 id:名称:权重')
+            die(f'任务轴条目格式错误："{chunk}"，应为 id:名称:权重', "VALIDATION",
+                {"field": "tasks", "bad_item": chunk})
         new_axis.append({"id": parts[0], "name": parts[1], "weight": int(parts[2])})
     old_ids = {t["id"] for t in grid.get("task_axis", [])}
     grid["task_axis"] = new_axis
@@ -1240,10 +1444,32 @@ def cmd_set_grid(proj, args):
     if not rules.get("task_axis_ratio"):
         rules["task_axis_ratio"] = {t["id"]: t["weight"] for t in new_axis}
         dump_json(proj.rules, rules)
-    append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
-                         "reason": f"set_grid tasks={[t['id'] for t in new_axis]}",
-                         "evidence_ref": "grid"})
-    print(json.dumps({"ok": True, "task_axis": new_axis}, ensure_ascii=False))
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                              "reason": f"set_grid tasks={[t['id'] for t in new_axis]}",
+                              "evidence_ref": "grid"})
+    print(json.dumps({"ok": True, "task_axis": new_axis,
+                      "ledger_event": ev["event_id"]}, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------- 契约自省
+
+def cmd_contract(args):
+    """输出机器可读接入契约（OpenAPI + 枚举 + 状态机 + 能力矩阵），可落盘。"""
+    data = C.describe()
+    data["openapi"] = C.openapi()
+    if args.out:
+        p = Path(args.out)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"ok": True, "out": str(p), "endpoints": len(C.ENDPOINTS),
+                          "version": C.VERSION}, ensure_ascii=False))
+    else:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def cmd_enums(_args):
+    """输出枚举字典（状态/op/判据维度/失败等级/错误码）。"""
+    print(json.dumps(C.enums(), ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------- main
@@ -1284,6 +1510,32 @@ def main():
     p = sub.add_parser("init-rubric", help="初始化 rubric-v1 判据集入项目")
     p.set_defaults(func=cmd_init_rubric)
 
+    p = sub.add_parser("personas", help="画像清单（编号/名称/锚点/负面属性）")
+    p.set_defaults(func=cmd_personas)
+
+    p = sub.add_parser("grid", help="网格原文（画像轴/任务轴/格子）")
+    p.set_defaults(func=cmd_grid)
+
+    p = sub.add_parser("ledger", help="台账窗口（默认最近 200 条，支持分页）")
+    p.add_argument("--limit", type=int, default=None, help="返回条数（从最新往回）")
+    p.add_argument("--offset", type=int, default=0, help="从最新往回跳过的条数")
+    p.set_defaults(func=cmd_ledger)
+
+    p = sub.add_parser("suite-detail", help="场景集详情")
+    p.add_argument("--suite", required=True)
+    p.set_defaults(func=cmd_suite_detail)
+
+    p = sub.add_parser("scenario-detail", help="场景详情（卡/画像/判据/台账/场景集）")
+    p.add_argument("--scenario", required=True)
+    p.set_defaults(func=cmd_scenario_detail)
+
+    p = sub.add_parser("contract", help="输出接入契约（OpenAPI+枚举+状态机+能力矩阵）")
+    p.add_argument("--out", default="", help="写入文件，如 docs/api-schema.json")
+    p.set_defaults(func=cmd_contract)
+
+    p = sub.add_parser("enums", help="输出枚举字典")
+    p.set_defaults(func=cmd_enums)
+
     p = sub.add_parser("demand-status", help="需求卡状态流转（开发/评估领取交付）")
     p.add_argument("--demand", required=True)
     p.add_argument("--to", default="", help="目标状态（缺省自动流转下一站）")
@@ -1305,14 +1557,18 @@ def main():
 
     p = sub.add_parser("list", help="按状态过滤活库")
     p.add_argument("--status", help="candidate/active/covered/deprecated")
+    p.add_argument("--limit", type=int, default=None, help="返回条数上限")
+    p.add_argument("--offset", type=int, default=0, help="跳过的条数")
     p.set_defaults(func=cmd_list)
 
     p = sub.add_parser("build-suite", help="按规则组卷生成场景集")
     p.add_argument("--iteration-ref", default="")
+    p.add_argument("--client-ref", default="", help="幂等键：同键重试返回既有场景集")
     p.set_defaults(func=cmd_build_suite)
 
     p = sub.add_parser("derive", help="从场景集派生需求卡")
     p.add_argument("--suite", required=True)
+    p.add_argument("--client-ref", default="", help="幂等键（已派生时直接返回既有需求卡）")
     p.set_defaults(func=cmd_derive)
 
     p = sub.add_parser("report", help="挂评估证据并产出提案")
@@ -1339,7 +1595,8 @@ def main():
 
     args = ap.parse_args()
     # 全局命令（不针对单个项目）不需要项目存在
-    if args.cmd in ("projects", "new-project", "delete-project", "rename-project"):
+    if args.cmd in ("projects", "new-project", "delete-project", "rename-project",
+                    "contract", "enums"):
         args.func(args)
         return
     proj = get_project(args.project)

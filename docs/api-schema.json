@@ -1,0 +1,4244 @@
+{
+  "version": "0.7.0",
+  "contract_version": "1.0",
+  "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0",
+  "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
+  "error_codes": {
+    "MISSING_FIELD": {
+      "http": 400,
+      "desc": "缺少必填参数/字段，details.missing 给出缺失项"
+    },
+    "VALIDATION": {
+      "http": 400,
+      "desc": "参数格式或业务规则校验未通过，details 给出修正提示"
+    },
+    "NOT_FOUND": {
+      "http": 404,
+      "desc": "项目/场景/提案/需求卡/场景集/路径不存在"
+    },
+    "CONFLICT": {
+      "http": 409,
+      "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删"
+    },
+    "TIMEOUT": {
+      "http": 504,
+      "desc": "forge 子进程超时（批量操作建议拆小）"
+    },
+    "UNKNOWN": {
+      "http": 500,
+      "desc": "未分类内部错误"
+    }
+  },
+  "enums": {
+    "scenario_status": {
+      "candidate": "候选：已提出待验证",
+      "active": "活跃：已批准在库，可被组卷",
+      "covered": "已覆盖：当前轮已通过评估",
+      "deprecated": "已淘汰：软删除，仍可查不可组卷"
+    },
+    "proposal_op": {
+      "new_scenario": "新建场景卡（需人批准）",
+      "append_failure_mode": "追加失败模式（低影响，规则内置自动生效）",
+      "update_scenario": "修改场景卡可改字段（需人批准）",
+      "delete_scenario": "物理删除场景（需人批准，id 永不复用）",
+      "status_change": "改场景状态（需人批准）",
+      "merge": "合并到目标场景（需人批准）",
+      "deprecate": "软淘汰（需人批准）"
+    },
+    "demand_status": {
+      "derived": "已派生：场景集取出等待领取",
+      "claimed": "已领取：开发智能体认领",
+      "delivered": "已交付：等待评估",
+      "evaluated": "已评估：终态"
+    },
+    "suite_status": {
+      "built": "已组卷：成员冻结，等待派生",
+      "consumed": "已派生：需求卡已生成",
+      "closed": "已关轮：评估结论已回写"
+    },
+    "proposal_status": {
+      "pending": "待审：等人批准",
+      "auto_approved": "自动生效：命中 auto_approve_low_impact",
+      "approved": "已批准",
+      "rejected": "已驳回"
+    },
+    "failure_level": {
+      "F1": "阻断：立即打回开发",
+      "F2": "显著受损：打回开发",
+      "F3": "体验瑕疵：累积 2 次以上才打回",
+      "F4": "潜在风险：只回写 failure_modes"
+    },
+    "rubric_dimension": {
+      "D1": "可完成性（权重 0.3）",
+      "D2": "完成效率（0.2）",
+      "D3": "容错与恢复（0.2）",
+      "D4": "结果可信（0.2）",
+      "D5": "心智负担（0.1）"
+    },
+    "error_code": {
+      "MISSING_FIELD": "缺少必填参数/字段，details.missing 给出缺失项",
+      "VALIDATION": "参数格式或业务规则校验未通过，details 给出修正提示",
+      "NOT_FOUND": "项目/场景/提案/需求卡/场景集/路径不存在",
+      "CONFLICT": "状态冲突：重复提交、重复批准、已终态、被引用不可删",
+      "TIMEOUT": "forge 子进程超时（批量操作建议拆小）",
+      "UNKNOWN": "未分类内部错误"
+    }
+  },
+  "state_machines": {
+    "scenario": {
+      "description": "场景卡生命周期。批准动作即升格闸门：candidate → active。",
+      "initial": "candidate",
+      "terminal": [
+        "deprecated"
+      ],
+      "transitions": [
+        {
+          "from": "candidate",
+          "to": "active",
+          "trigger": "approve(new_scenario)",
+          "note": "人批准即升格，无需额外 status_change"
+        },
+        {
+          "from": "active",
+          "to": "covered",
+          "trigger": "status_change 提案",
+          "note": "当前轮评估通过后标记"
+        },
+        {
+          "from": "covered",
+          "to": "active",
+          "trigger": "status_change 提案"
+        },
+        {
+          "from": "active",
+          "to": "deprecated",
+          "trigger": "deprecate / merge 提案"
+        },
+        {
+          "from": "covered",
+          "to": "deprecated",
+          "trigger": "deprecate / merge 提案"
+        }
+      ]
+    },
+    "demand": {
+      "description": "需求卡流转：一次只能前进一站，不可回退；actor 必填。",
+      "initial": "derived",
+      "terminal": [
+        "evaluated"
+      ],
+      "transitions": [
+        {
+          "from": "derived",
+          "to": "claimed",
+          "trigger": "demand-status --actor"
+        },
+        {
+          "from": "claimed",
+          "to": "delivered",
+          "trigger": "demand-status --actor"
+        },
+        {
+          "from": "delivered",
+          "to": "evaluated",
+          "trigger": "demand-status --actor"
+        }
+      ]
+    },
+    "suite": {
+      "description": "场景集：组卷后成员冻结；built 与 consumed 均可关轮。",
+      "initial": "built",
+      "terminal": [
+        "closed"
+      ],
+      "transitions": [
+        {
+          "from": "built",
+          "to": "consumed",
+          "trigger": "derive"
+        },
+        {
+          "from": "built",
+          "to": "closed",
+          "trigger": "close-suite"
+        },
+        {
+          "from": "consumed",
+          "to": "closed",
+          "trigger": "close-suite"
+        }
+      ]
+    },
+    "proposal": {
+      "description": "提案：append_failure_mode 命中规则时 pending 立即转 auto_approved。",
+      "initial": "pending",
+      "terminal": [
+        "approved",
+        "rejected",
+        "auto_approved"
+      ],
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "approved",
+          "trigger": "approve（人）"
+        },
+        {
+          "from": "pending",
+          "to": "rejected",
+          "trigger": "reject（人，理由必填）"
+        },
+        {
+          "from": "pending",
+          "to": "auto_approved",
+          "trigger": "propose 命中 suite-rules.auto_approve_low_impact"
+        }
+      ]
+    }
+  },
+  "proposal_ops": {
+    "new_scenario": {
+      "summary": "新建场景卡（七字段齐备才收）",
+      "approval": "human",
+      "required": [
+        "scenario"
+      ],
+      "optional": [
+        "proposed_by",
+        "reason",
+        "client_ref"
+      ],
+      "example": {
+        "op": "new_scenario",
+        "proposed_by": "scenario-agent",
+        "reason": "覆盖画像 P-001 的核心任务",
+        "scenario": {
+          "id": "SC-018",
+          "persona_anchor": "P-001",
+          "task": "首次配置数据源",
+          "expected_outcome": "10 分钟内完成且无需查文档",
+          "failure_modes": [
+            "术语不解释导致卡住"
+          ],
+          "acceptance_ref": "rubric-v1#D1",
+          "status": "candidate",
+          "task_axis": "T1"
+        }
+      },
+      "fields": {
+        "scenario.id": {
+          "type": "string",
+          "required": true,
+          "desc": "场景编号，SC-NNN，永不复用",
+          "example": "SC-018"
+        },
+        "scenario.persona_anchor": {
+          "type": "string",
+          "required": true,
+          "desc": "画像编号，须在画像库中",
+          "example": "P-001"
+        },
+        "scenario.task": {
+          "type": "string",
+          "required": true,
+          "desc": "任务描述"
+        },
+        "scenario.expected_outcome": {
+          "type": "string",
+          "required": true,
+          "desc": "预期结果（可判定的验收口径）"
+        },
+        "scenario.failure_modes": {
+          "type": "array",
+          "required": true,
+          "desc": "失败模式清单"
+        },
+        "scenario.acceptance_ref": {
+          "type": "string",
+          "required": true,
+          "desc": "判据引用 rubric-vX#Dn",
+          "example": "rubric-v1#D1"
+        },
+        "scenario.status": {
+          "type": "string",
+          "required": true,
+          "desc": "candidate/active 等，枚举见 enums.scenario_status"
+        },
+        "scenario.task_axis": {
+          "type": "string",
+          "required": false,
+          "desc": "任务轴 id，如 T1"
+        }
+      }
+    },
+    "append_failure_mode": {
+      "summary": "追加失败模式（低影响，规则内置自动生效）",
+      "approval": "auto（命中 auto_approve_low_impact 即生效）",
+      "required": [
+        "scenario_id",
+        "failure_mode"
+      ],
+      "optional": [
+        "evidence_ref",
+        "proposed_by",
+        "reason",
+        "client_ref"
+      ],
+      "example": {
+        "op": "append_failure_mode",
+        "scenario_id": "SC-001",
+        "failure_mode": "保存后刷新丢失草稿",
+        "evidence_ref": "EV-007"
+      },
+      "fields": {
+        "scenario_id": {
+          "type": "string",
+          "required": true,
+          "desc": "场景编号",
+          "example": "SC-001"
+        },
+        "failure_mode": {
+          "type": "string",
+          "required": true,
+          "desc": "新增失败模式文本"
+        },
+        "evidence_ref": {
+          "type": "string",
+          "required": false,
+          "desc": "证据引用（台账/评估证据编号）"
+        }
+      }
+    },
+    "update_scenario": {
+      "summary": "修改场景卡（仅可改字段，id/status 不可改）",
+      "approval": "human",
+      "required": [
+        "scenario_id",
+        "changes"
+      ],
+      "optional": [
+        "proposed_by",
+        "reason",
+        "client_ref"
+      ],
+      "example": {
+        "op": "update_scenario",
+        "scenario_id": "SC-001",
+        "changes": {
+          "expected_outcome": "8 分钟内完成"
+        },
+        "reason": "验收口径收紧"
+      },
+      "fields": {
+        "scenario_id": {
+          "type": "string",
+          "required": true,
+          "desc": "场景编号",
+          "example": "SC-001"
+        },
+        "changes.task": {
+          "type": "string",
+          "required": false,
+          "desc": "任务描述"
+        },
+        "changes.expected_outcome": {
+          "type": "string",
+          "required": false,
+          "desc": "预期结果"
+        },
+        "changes.failure_modes": {
+          "type": "array",
+          "required": false,
+          "desc": "失败模式清单"
+        },
+        "changes.acceptance_ref": {
+          "type": "string",
+          "required": false,
+          "desc": "判据引用"
+        },
+        "changes.persona_anchor": {
+          "type": "string",
+          "required": false,
+          "desc": "画像编号（改后可重挂网格）"
+        },
+        "changes.task_axis": {
+          "type": "string",
+          "required": false,
+          "desc": "任务轴 id"
+        }
+      }
+    },
+    "delete_scenario": {
+      "summary": "物理删除场景（被未关闭场景集引用时拒删；id 永不复用）",
+      "approval": "human",
+      "required": [
+        "scenario_id"
+      ],
+      "optional": [
+        "proposed_by",
+        "reason",
+        "client_ref"
+      ],
+      "example": {
+        "op": "delete_scenario",
+        "scenario_id": "SC-009",
+        "reason": "与 SC-011 重复"
+      },
+      "fields": {
+        "scenario_id": {
+          "type": "string",
+          "required": true,
+          "desc": "场景编号",
+          "example": "SC-009"
+        }
+      }
+    },
+    "status_change": {
+      "summary": "改场景状态（取值见 enums.scenario_status）",
+      "approval": "human",
+      "required": [
+        "scenario_id",
+        "new_status"
+      ],
+      "optional": [
+        "proposed_by",
+        "reason",
+        "evidence_ref",
+        "client_ref"
+      ],
+      "example": {
+        "op": "status_change",
+        "scenario_id": "SC-001",
+        "new_status": "covered",
+        "evidence_ref": "SUITE-20261221-01"
+      },
+      "fields": {
+        "scenario_id": {
+          "type": "string",
+          "required": true,
+          "desc": "场景编号",
+          "example": "SC-001"
+        },
+        "new_status": {
+          "type": "string",
+          "required": true,
+          "desc": "目标状态",
+          "example": "covered"
+        },
+        "evidence_ref": {
+          "type": "string",
+          "required": false,
+          "desc": "证据引用"
+        }
+      }
+    },
+    "merge": {
+      "summary": "合并到目标场景（源场景转 deprecated 并记 merged_into）",
+      "approval": "human",
+      "required": [
+        "scenario_id",
+        "target_scenario_id"
+      ],
+      "optional": [
+        "proposed_by",
+        "reason",
+        "evidence_ref",
+        "client_ref"
+      ],
+      "example": {
+        "op": "merge",
+        "scenario_id": "SC-009",
+        "target_scenario_id": "SC-011",
+        "reason": "同义场景合并"
+      },
+      "fields": {
+        "scenario_id": {
+          "type": "string",
+          "required": true,
+          "desc": "源场景编号",
+          "example": "SC-009"
+        },
+        "target_scenario_id": {
+          "type": "string",
+          "required": true,
+          "desc": "目标场景编号（不能与源相同）",
+          "example": "SC-011"
+        }
+      }
+    },
+    "deprecate": {
+      "summary": "软淘汰（状态置 deprecated，保留可查）",
+      "approval": "human",
+      "required": [
+        "scenario_id"
+      ],
+      "optional": [
+        "proposed_by",
+        "reason",
+        "evidence_ref",
+        "client_ref"
+      ],
+      "example": {
+        "op": "deprecate",
+        "scenario_id": "SC-003",
+        "reason": "画像下线"
+      },
+      "fields": {
+        "scenario_id": {
+          "type": "string",
+          "required": true,
+          "desc": "场景编号",
+          "example": "SC-003"
+        }
+      }
+    }
+  },
+  "capabilities": {
+    "version": "0.7.0",
+    "contract_version": "1.0",
+    "matrix": [
+      {
+        "capability": "projects",
+        "cli": "projects",
+        "http": "GET /api/projects",
+        "mcp": "sf_projects"
+      },
+      {
+        "capability": "stats",
+        "cli": "stats",
+        "http": "GET /api/stats",
+        "mcp": "sf_stats"
+      },
+      {
+        "capability": "check",
+        "cli": "check",
+        "http": "GET /api/check",
+        "mcp": "sf_check"
+      },
+      {
+        "capability": "list",
+        "cli": "list",
+        "http": "GET /api/scenarios",
+        "mcp": "sf_list_scenarios"
+      },
+      {
+        "capability": "scenario-detail",
+        "cli": "scenario-detail",
+        "http": "GET /api/scenario-detail",
+        "mcp": "sf_scenario_detail"
+      },
+      {
+        "capability": "personas",
+        "cli": "personas",
+        "http": "GET /api/personas",
+        "mcp": "sf_personas"
+      },
+      {
+        "capability": "grid",
+        "cli": "grid",
+        "http": "GET /api/grid",
+        "mcp": "sf_grid"
+      },
+      {
+        "capability": "suite-detail",
+        "cli": "suite-detail",
+        "http": "GET /api/suite-detail",
+        "mcp": "sf_suite_detail"
+      },
+      {
+        "capability": "ledger",
+        "cli": "ledger",
+        "http": "GET /api/ledger",
+        "mcp": "sf_ledger"
+      },
+      {
+        "capability": "pending",
+        "cli": "pending",
+        "http": "GET /api/pending",
+        "mcp": "sf_pending"
+      },
+      {
+        "capability": "demands",
+        "cli": "demands",
+        "http": "GET /api/demands",
+        "mcp": "sf_demands"
+      },
+      {
+        "capability": "propose",
+        "cli": "propose",
+        "http": "POST /api/propose",
+        "mcp": "sf_propose"
+      },
+      {
+        "capability": "approve",
+        "cli": "approve",
+        "http": "POST /api/approve",
+        "mcp": "sf_approve"
+      },
+      {
+        "capability": "reject",
+        "cli": "reject",
+        "http": "POST /api/reject",
+        "mcp": "sf_reject"
+      },
+      {
+        "capability": "build-suite",
+        "cli": "build-suite",
+        "http": "POST /api/build-suite",
+        "mcp": "sf_build_suite"
+      },
+      {
+        "capability": "derive",
+        "cli": "derive",
+        "http": "POST /api/derive",
+        "mcp": "sf_derive"
+      },
+      {
+        "capability": "demand-status",
+        "cli": "demand-status",
+        "http": "POST /api/demand-status",
+        "mcp": "sf_demand_status"
+      },
+      {
+        "capability": "report",
+        "cli": "report",
+        "http": "POST /api/report",
+        "mcp": "sf_report"
+      },
+      {
+        "capability": "close-suite",
+        "cli": "close-suite",
+        "http": "POST /api/close-suite",
+        "mcp": "sf_close_suite"
+      },
+      {
+        "capability": "add-persona",
+        "cli": "add-persona",
+        "http": "POST /api/add-persona",
+        "mcp": "sf_add_persona"
+      },
+      {
+        "capability": "set-grid",
+        "cli": "set-grid",
+        "http": "POST /api/set-grid",
+        "mcp": "sf_set_grid"
+      },
+      {
+        "capability": "init-rubric",
+        "cli": "init-rubric",
+        "http": "POST /api/init-rubric",
+        "mcp": "sf_init_rubric"
+      },
+      {
+        "capability": "new-project",
+        "cli": "new-project",
+        "http": "POST /api/new-project",
+        "mcp": "sf_new_project"
+      },
+      {
+        "capability": "rename-project",
+        "cli": "rename-project",
+        "http": "POST /api/rename-project",
+        "mcp": "sf_rename_project"
+      },
+      {
+        "capability": "delete-project",
+        "cli": "delete-project",
+        "http": "POST /api/delete-project",
+        "mcp": "sf_delete_project"
+      },
+      {
+        "capability": "contract",
+        "cli": "contract",
+        "http": "GET /openapi.json",
+        "mcp": "sf_contract"
+      },
+      {
+        "capability": "enums",
+        "cli": "enums",
+        "http": "GET /api/enums",
+        "mcp": "sf_enums"
+      }
+    ],
+    "count": 27,
+    "diff": {
+      "cli_missing": [],
+      "http_missing": [],
+      "mcp_missing": []
+    },
+    "aligned": true
+  },
+  "endpoints": [
+    {
+      "id": "health",
+      "method": "GET",
+      "path": "/health",
+      "capability": "contract",
+      "summary": "服务健康与版本自检（不查项目数据）",
+      "params": {},
+      "returns": [
+        "status",
+        "name",
+        "version",
+        "contract_version",
+        "default_project",
+        "projects",
+        "forge"
+      ],
+      "errors": []
+    },
+    {
+      "id": "openapi",
+      "method": "GET",
+      "path": "/openapi.json",
+      "capability": "contract",
+      "summary": "OpenAPI 3.1 机器可读契约（含全部端点、枚举、错误码）",
+      "params": {},
+      "returns": [
+        "openapi",
+        "info",
+        "paths",
+        "components",
+        "x-sf-enums",
+        "x-sf-error-codes",
+        "x-sf-state-machines",
+        "x-sf-capabilities"
+      ],
+      "errors": []
+    },
+    {
+      "id": "capabilities",
+      "method": "GET",
+      "path": "/api/capabilities",
+      "capability": "contract",
+      "summary": "三端能力矩阵与差集（差集为空表示三端对齐）",
+      "params": {},
+      "returns": [
+        "version",
+        "matrix",
+        "diff"
+      ],
+      "errors": []
+    },
+    {
+      "id": "enums",
+      "method": "GET",
+      "path": "/api/enums",
+      "capability": "enums",
+      "summary": "全部枚举字典（状态/op/判据维度/失败等级/错误码）",
+      "params": {},
+      "returns": [
+        "version",
+        "enums"
+      ],
+      "errors": []
+    },
+    {
+      "id": "state-machines",
+      "method": "GET",
+      "path": "/api/state-machines",
+      "capability": "contract",
+      "summary": "场景/需求卡/场景集/提案四套状态机定义（可导出供三端引用）",
+      "params": {},
+      "returns": [
+        "version",
+        "state_machines"
+      ],
+      "errors": []
+    },
+    {
+      "id": "projects",
+      "method": "GET",
+      "path": "/api/projects",
+      "capability": "projects",
+      "summary": "列出全部项目",
+      "params": {},
+      "returns": [
+        "projects",
+        "default"
+      ],
+      "errors": []
+    },
+    {
+      "id": "stats",
+      "method": "GET",
+      "path": "/api/stats",
+      "capability": "stats",
+      "summary": "库况统计与健康指标",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "coverage",
+        "coverage_pct",
+        "status_distribution",
+        "pending",
+        "suites",
+        "health",
+        "ledger_events"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "check",
+      "method": "GET",
+      "path": "/api/check",
+      "capability": "check",
+      "summary": "数据一致性巡检（孤儿引用/网格不一致/悬空场景集引用）",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "ok",
+        "problems",
+        "checked"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "scenarios",
+      "method": "GET",
+      "path": "/api/scenarios",
+      "capability": "list",
+      "summary": "按状态列场景（含画像名并置）",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "status": {
+            "type": "string",
+            "required": false,
+            "enum": [
+              "candidate",
+              "active",
+              "covered",
+              "deprecated"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "required": false
+          },
+          "offset": {
+            "type": "integer",
+            "required": false
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "count",
+        "total",
+        "truncated",
+        "scenarios"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "scenario-detail",
+      "method": "GET",
+      "path": "/api/scenario-detail",
+      "capability": "scenario-detail",
+      "summary": "场景详情：卡片+画像定义+判据维度+台账历史+所属场景集",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "scenario": {
+            "type": "string",
+            "required": true
+          }
+        }
+      },
+      "returns": [
+        "scenario",
+        "persona",
+        "rubric",
+        "history",
+        "suites"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "personas",
+      "method": "GET",
+      "path": "/api/personas",
+      "capability": "personas",
+      "summary": "画像清单（编号/名称/锚点/负面属性）",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "personas"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "grid",
+      "method": "GET",
+      "path": "/api/grid",
+      "capability": "grid",
+      "summary": "网格：画像轴 + 任务轴 + 格子（空格子是派生任务清单）",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "persona_axis",
+        "task_axis",
+        "cells"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "suite-detail",
+      "method": "GET",
+      "path": "/api/suite-detail",
+      "capability": "suite-detail",
+      "summary": "场景集详情（成员/选择理由/关轮结论）",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "suite": {
+            "type": "string",
+            "required": true
+          }
+        }
+      },
+      "returns": [
+        "suite_id",
+        "status",
+        "members",
+        "rules_version",
+        "iteration_ref"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "ledger",
+      "method": "GET",
+      "path": "/api/ledger",
+      "capability": "ledger",
+      "summary": "台账（追加写审计链，按时间倒序返回窗口）",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "limit": {
+            "type": "integer",
+            "required": false,
+            "desc": "返回条数，缺省 200"
+          },
+          "offset": {
+            "type": "integer",
+            "required": false,
+            "desc": "从最新往回跳过的条数，缺省 0"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "total",
+        "count",
+        "offset",
+        "limit",
+        "truncated",
+        "entries"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "pending",
+      "method": "GET",
+      "path": "/api/pending",
+      "capability": "pending",
+      "summary": "待审提案（带全量内容供审核判断）",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "count",
+        "pending"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "demands",
+      "method": "GET",
+      "path": "/api/demands",
+      "capability": "demands",
+      "summary": "需求卡与状态分布",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "count",
+        "by_status",
+        "demands"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "new-project",
+      "method": "POST",
+      "path": "/api/new-project",
+      "capability": "new-project",
+      "summary": "新建项目骨架",
+      "params": {
+        "body": {
+          "name": {
+            "type": "string",
+            "required": true
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "project",
+        "created"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "CONFLICT"
+      ]
+    },
+    {
+      "id": "rename-project",
+      "method": "POST",
+      "path": "/api/rename-project",
+      "capability": "rename-project",
+      "summary": "重命名项目（default 不可改名）",
+      "params": {
+        "body": {
+          "old": {
+            "type": "string",
+            "required": true
+          },
+          "new": {
+            "type": "string",
+            "required": true
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "from",
+        "to"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "CONFLICT",
+        "VALIDATION"
+      ]
+    },
+    {
+      "id": "delete-project",
+      "method": "POST",
+      "path": "/api/delete-project",
+      "capability": "delete-project",
+      "summary": "删除项目（需 confirm 与 name 一致）",
+      "params": {
+        "body": {
+          "name": {
+            "type": "string",
+            "required": true
+          },
+          "confirm": {
+            "type": "string",
+            "required": true
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "project",
+        "deleted"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "CONFLICT",
+        "VALIDATION"
+      ]
+    },
+    {
+      "id": "add-persona",
+      "method": "POST",
+      "path": "/api/add-persona",
+      "capability": "add-persona",
+      "summary": "新建画像并挂网格轴（初始化类，直接写入）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "name": {
+            "type": "string",
+            "required": true
+          },
+          "anchor": {
+            "type": "string",
+            "required": true
+          },
+          "negative": {
+            "type": "string",
+            "required": false
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "persona_id",
+        "name",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "set-grid",
+      "method": "POST",
+      "path": "/api/set-grid",
+      "capability": "set-grid",
+      "summary": "设置任务轴（初始化类，直接写入）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "tasks": {
+            "type": "string",
+            "required": true,
+            "desc": "格式 \"T1:核心:5,T2:周边:3\""
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "task_axis",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "VALIDATION",
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "init-rubric",
+      "method": "POST",
+      "path": "/api/init-rubric",
+      "capability": "init-rubric",
+      "summary": "初始化 rubric-v1 判据集（幂等）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "version",
+        "created",
+        "ledger_event"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "propose",
+      "method": "POST",
+      "path": "/api/propose",
+      "capability": "propose",
+      "summary": "提交提案（op 分七种，见 x-sf-proposal-ops；支持 client_ref 幂等）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "payload": {
+            "type": "object",
+            "required": true
+          },
+          "client_ref": {
+            "type": "string",
+            "required": false,
+            "desc": "也可写在 payload.client_ref"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "pr_id",
+        "op",
+        "status",
+        "duplicate",
+        "auto_approved",
+        "approval_required"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "VALIDATION",
+        "NOT_FOUND",
+        "CONFLICT"
+      ]
+    },
+    {
+      "id": "approve",
+      "method": "POST",
+      "path": "/api/approve",
+      "capability": "approve",
+      "summary": "【高影响】批准提案入活库",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "pr_id": {
+            "type": "string",
+            "required": true
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "pr_id",
+        "op",
+        "status",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "CONFLICT"
+      ]
+    },
+    {
+      "id": "reject",
+      "method": "POST",
+      "path": "/api/reject",
+      "capability": "reject",
+      "summary": "【高影响】驳回提案（理由必填）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "pr_id": {
+            "type": "string",
+            "required": true
+          },
+          "reason": {
+            "type": "string",
+            "required": true
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "pr_id",
+        "status",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "CONFLICT"
+      ]
+    },
+    {
+      "id": "build-suite",
+      "method": "POST",
+      "path": "/api/build-suite",
+      "capability": "build-suite",
+      "summary": "按规则组卷（支持 client_ref 幂等）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "iteration_ref": {
+            "type": "string",
+            "required": false
+          },
+          "client_ref": {
+            "type": "string",
+            "required": false
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "suite_id",
+        "members",
+        "cap",
+        "over_cap",
+        "persona_unmet",
+        "empty_cells",
+        "duplicate",
+        "ledger_event"
+      ],
+      "errors": [
+        "NOT_FOUND",
+        "VALIDATION"
+      ]
+    },
+    {
+      "id": "derive",
+      "method": "POST",
+      "path": "/api/derive",
+      "capability": "derive",
+      "summary": "派生需求卡（重复派生返回已有需求卡，不重复建）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "suite_id": {
+            "type": "string",
+            "required": true
+          },
+          "client_ref": {
+            "type": "string",
+            "required": false
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "suite_id",
+        "demands",
+        "duplicate",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "CONFLICT"
+      ]
+    },
+    {
+      "id": "demand-status",
+      "method": "POST",
+      "path": "/api/demand-status",
+      "capability": "demand-status",
+      "summary": "需求卡状态流转（actor 必填）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "demand_id": {
+            "type": "string",
+            "required": true
+          },
+          "to": {
+            "type": "string",
+            "required": false
+          },
+          "actor": {
+            "type": "string",
+            "required": true
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "demand",
+        "from",
+        "status",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "CONFLICT",
+        "VALIDATION"
+      ]
+    },
+    {
+      "id": "report",
+      "method": "POST",
+      "path": "/api/report",
+      "capability": "report",
+      "summary": "评估回写（F1/F2 带 new_failure_mode 自动产低影响提案）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "scenario_id": {
+            "type": "string",
+            "required": true
+          },
+          "evidence": {
+            "type": "object",
+            "required": true,
+            "desc": "{scores:{D1..D5}, total, failure_levels, summary, new_failure_mode}"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "scenario_id",
+        "ledgered",
+        "ledger_event",
+        "pr_created",
+        "pr_id"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "VALIDATION"
+      ]
+    },
+    {
+      "id": "close-suite",
+      "method": "POST",
+      "path": "/api/close-suite",
+      "capability": "close-suite",
+      "summary": "关轮：suite 置 closed 并回写成员结论",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "suite_id": {
+            "type": "string",
+            "required": true
+          },
+          "note": {
+            "type": "string",
+            "required": false
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "suite_id",
+        "status",
+        "members",
+        "passed",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "CONFLICT"
+      ]
+    }
+  ],
+  "notes": {
+    "idempotency": "写操作接受 client_ref；同键重复提交返回已有记录（duplicate=true）",
+    "pagination": "list/ledger 支持 limit/offset，响应带 total/count/truncated",
+    "auth": "默认本地回环无鉴权；启动 --token 后须带 X-SF-Token 头，--cors 开放跨源",
+    "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 HTTP 30s / MCP 60s，超时返回 TIMEOUT，建议拆分批量操作"
+  },
+  "openapi": {
+    "openapi": "3.1.0",
+    "info": {
+      "title": "Scenario Forge API",
+      "version": "0.7.0",
+      "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
+    },
+    "servers": [
+      {
+        "url": "http://127.0.0.1:8765",
+        "description": "本地回环（默认无鉴权）"
+      }
+    ],
+    "paths": {
+      "/health": {
+        "get": {
+          "operationId": "health",
+          "summary": "服务健康与版本自检（不查项目数据）",
+          "tags": [
+            "contract"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "status",
+                      "name",
+                      "version",
+                      "contract_version",
+                      "default_project",
+                      "projects",
+                      "forge"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          }
+        }
+      },
+      "/openapi.json": {
+        "get": {
+          "operationId": "openapi",
+          "summary": "OpenAPI 3.1 机器可读契约（含全部端点、枚举、错误码）",
+          "tags": [
+            "contract"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "openapi",
+                      "info",
+                      "paths",
+                      "components",
+                      "x-sf-enums",
+                      "x-sf-error-codes",
+                      "x-sf-state-machines",
+                      "x-sf-capabilities"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          }
+        }
+      },
+      "/api/capabilities": {
+        "get": {
+          "operationId": "capabilities",
+          "summary": "三端能力矩阵与差集（差集为空表示三端对齐）",
+          "tags": [
+            "contract"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "version",
+                      "matrix",
+                      "diff"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          }
+        }
+      },
+      "/api/enums": {
+        "get": {
+          "operationId": "enums",
+          "summary": "全部枚举字典（状态/op/判据维度/失败等级/错误码）",
+          "tags": [
+            "enums"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "version",
+                      "enums"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          }
+        }
+      },
+      "/api/state-machines": {
+        "get": {
+          "operationId": "state_machines",
+          "summary": "场景/需求卡/场景集/提案四套状态机定义（可导出供三端引用）",
+          "tags": [
+            "contract"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "version",
+                      "state_machines"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          }
+        }
+      },
+      "/api/projects": {
+        "get": {
+          "operationId": "projects",
+          "summary": "列出全部项目",
+          "tags": [
+            "projects"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "projects",
+                      "default"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          }
+        }
+      },
+      "/api/stats": {
+        "get": {
+          "operationId": "stats",
+          "summary": "库况统计与健康指标",
+          "tags": [
+            "stats"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "coverage",
+                      "coverage_pct",
+                      "status_distribution",
+                      "pending",
+                      "suites",
+                      "health",
+                      "ledger_events"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ]
+        }
+      },
+      "/api/check": {
+        "get": {
+          "operationId": "check",
+          "summary": "数据一致性巡检（孤儿引用/网格不一致/悬空场景集引用）",
+          "tags": [
+            "check"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "ok",
+                      "problems",
+                      "checked"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ],
+          "description": "发现问题时 ok=false 且 HTTP 200（问题在主体），不是 4xx"
+        }
+      },
+      "/api/scenarios": {
+        "get": {
+          "operationId": "scenarios",
+          "summary": "按状态列场景（含画像名并置）",
+          "tags": [
+            "list"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "count",
+                      "total",
+                      "truncated",
+                      "scenarios"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            },
+            {
+              "name": "status",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "candidate",
+                  "active",
+                  "covered",
+                  "deprecated"
+                ]
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ]
+        }
+      },
+      "/api/scenario-detail": {
+        "get": {
+          "operationId": "scenario_detail",
+          "summary": "场景详情：卡片+画像定义+判据维度+台账历史+所属场景集",
+          "tags": [
+            "scenario-detail"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "scenario",
+                      "persona",
+                      "rubric",
+                      "history",
+                      "suites"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            },
+            {
+              "name": "scenario",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "/api/personas": {
+        "get": {
+          "operationId": "personas",
+          "summary": "画像清单（编号/名称/锚点/负面属性）",
+          "tags": [
+            "personas"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "personas"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ]
+        }
+      },
+      "/api/grid": {
+        "get": {
+          "operationId": "grid",
+          "summary": "网格：画像轴 + 任务轴 + 格子（空格子是派生任务清单）",
+          "tags": [
+            "grid"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "persona_axis",
+                      "task_axis",
+                      "cells"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ]
+        }
+      },
+      "/api/suite-detail": {
+        "get": {
+          "operationId": "suite_detail",
+          "summary": "场景集详情（成员/选择理由/关轮结论）",
+          "tags": [
+            "suite-detail"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "suite_id",
+                      "status",
+                      "members",
+                      "rules_version",
+                      "iteration_ref"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            },
+            {
+              "name": "suite",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "/api/ledger": {
+        "get": {
+          "operationId": "ledger",
+          "summary": "台账（追加写审计链，按时间倒序返回窗口）",
+          "tags": [
+            "ledger"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "total",
+                      "count",
+                      "offset",
+                      "limit",
+                      "truncated",
+                      "entries"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "返回条数，缺省 200"
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "从最新往回跳过的条数，缺省 0"
+            }
+          ]
+        }
+      },
+      "/api/pending": {
+        "get": {
+          "operationId": "pending",
+          "summary": "待审提案（带全量内容供审核判断）",
+          "tags": [
+            "pending"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "count",
+                      "pending"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ]
+        }
+      },
+      "/api/demands": {
+        "get": {
+          "operationId": "demands",
+          "summary": "需求卡与状态分布",
+          "tags": [
+            "demands"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "count",
+                      "by_status",
+                      "demands"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ]
+        }
+      },
+      "/api/new-project": {
+        "post": {
+          "operationId": "new_project",
+          "summary": "新建项目骨架",
+          "tags": [
+            "new-project"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "project",
+                      "created"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "name"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/rename-project": {
+        "post": {
+          "operationId": "rename_project",
+          "summary": "重命名项目（default 不可改名）",
+          "tags": [
+            "rename-project"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "from",
+                      "to"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "old": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "new": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "old",
+                    "new"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/delete-project": {
+        "post": {
+          "operationId": "delete_project",
+          "summary": "删除项目（需 confirm 与 name 一致）",
+          "tags": [
+            "delete-project"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "project",
+                      "deleted"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "confirm": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "confirm"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/add-persona": {
+        "post": {
+          "operationId": "add_persona",
+          "summary": "新建画像并挂网格轴（初始化类，直接写入）",
+          "tags": [
+            "add-persona"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "persona_id",
+                      "name",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "anchor": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "negative": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "anchor"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/set-grid": {
+        "post": {
+          "operationId": "set_grid",
+          "summary": "设置任务轴（初始化类，直接写入）",
+          "tags": [
+            "set-grid"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "task_axis",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "tasks": {
+                      "type": "string",
+                      "description": "格式 \"T1:核心:5,T2:周边:3\""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "tasks"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/init-rubric": {
+        "post": {
+          "operationId": "init_rubric",
+          "summary": "初始化 rubric-v1 判据集（幂等）",
+          "tags": [
+            "init-rubric"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "version",
+                      "created",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/propose": {
+        "post": {
+          "operationId": "propose",
+          "summary": "提交提案（op 分七种，见 x-sf-proposal-ops；支持 client_ref 幂等）",
+          "tags": [
+            "propose"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "pr_id",
+                      "op",
+                      "status",
+                      "duplicate",
+                      "auto_approved",
+                      "approval_required"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "payload": {
+                      "type": "object",
+                      "description": ""
+                    },
+                    "client_ref": {
+                      "type": "string",
+                      "description": "也可写在 payload.client_ref"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "payload"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/approve": {
+        "post": {
+          "operationId": "approve",
+          "summary": "【高影响】批准提案入活库",
+          "tags": [
+            "approve"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "pr_id",
+                      "op",
+                      "status",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "pr_id": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "pr_id"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/reject": {
+        "post": {
+          "operationId": "reject",
+          "summary": "【高影响】驳回提案（理由必填）",
+          "tags": [
+            "reject"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "pr_id",
+                      "status",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "pr_id": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "pr_id",
+                    "reason"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/build-suite": {
+        "post": {
+          "operationId": "build_suite",
+          "summary": "按规则组卷（支持 client_ref 幂等）",
+          "tags": [
+            "build-suite"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "suite_id",
+                      "members",
+                      "cap",
+                      "over_cap",
+                      "persona_unmet",
+                      "empty_cells",
+                      "duplicate",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "iteration_ref": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "client_ref": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/derive": {
+        "post": {
+          "operationId": "derive",
+          "summary": "派生需求卡（重复派生返回已有需求卡，不重复建）",
+          "tags": [
+            "derive"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "suite_id",
+                      "demands",
+                      "duplicate",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "suite_id": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "client_ref": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "suite_id"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/demand-status": {
+        "post": {
+          "operationId": "demand_status",
+          "summary": "需求卡状态流转（actor 必填）",
+          "tags": [
+            "demand-status"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "demand",
+                      "from",
+                      "status",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "demand_id": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "to": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "actor": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "demand_id",
+                    "actor"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/report": {
+        "post": {
+          "operationId": "report",
+          "summary": "评估回写（F1/F2 带 new_failure_mode 自动产低影响提案）",
+          "tags": [
+            "report"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "scenario_id",
+                      "ledgered",
+                      "ledger_event",
+                      "pr_created",
+                      "pr_id"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "scenario_id": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "evidence": {
+                      "type": "object",
+                      "description": "{scores:{D1..D5}, total, failure_levels, summary, new_failure_mode}"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "scenario_id",
+                    "evidence"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/close-suite": {
+        "post": {
+          "operationId": "close_suite",
+          "summary": "关轮：suite 置 closed 并回写成员结论",
+          "tags": [
+            "close-suite"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "suite_id",
+                      "status",
+                      "members",
+                      "passed",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "suite_id": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "suite_id"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "Error": {
+          "type": "object",
+          "required": [
+            "error"
+          ],
+          "properties": {
+            "error": {
+              "type": "object",
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "CONFLICT",
+                    "MISSING_FIELD",
+                    "NOT_FOUND",
+                    "TIMEOUT",
+                    "UNKNOWN",
+                    "VALIDATION"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "Scenario": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "场景编号 SC-NNN"
+            },
+            "persona_anchor": {
+              "type": "string",
+              "description": "画像编号 P-NNN"
+            },
+            "task": {
+              "type": "string",
+              "description": "任务"
+            },
+            "expected_outcome": {
+              "type": "string",
+              "description": "预期结果"
+            },
+            "failure_modes": {
+              "type": "array",
+              "description": "失败模式"
+            },
+            "acceptance_ref": {
+              "type": "string",
+              "description": "判据引用"
+            },
+            "status": {
+              "type": "string",
+              "description": "状态"
+            },
+            "task_axis": {
+              "type": "string",
+              "description": "任务轴 id"
+            },
+            "persona_name": {
+              "type": "string",
+              "description": "画像显示名（并置）"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "persona_anchor",
+            "task",
+            "expected_outcome",
+            "failure_modes",
+            "acceptance_ref",
+            "status"
+          ]
+        }
+      }
+    },
+    "x-sf-version": "0.7.0",
+    "x-sf-contract-version": "1.0",
+    "x-sf-error-codes": {
+      "MISSING_FIELD": {
+        "http": 400,
+        "desc": "缺少必填参数/字段，details.missing 给出缺失项"
+      },
+      "VALIDATION": {
+        "http": 400,
+        "desc": "参数格式或业务规则校验未通过，details 给出修正提示"
+      },
+      "NOT_FOUND": {
+        "http": 404,
+        "desc": "项目/场景/提案/需求卡/场景集/路径不存在"
+      },
+      "CONFLICT": {
+        "http": 409,
+        "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删"
+      },
+      "TIMEOUT": {
+        "http": 504,
+        "desc": "forge 子进程超时（批量操作建议拆小）"
+      },
+      "UNKNOWN": {
+        "http": 500,
+        "desc": "未分类内部错误"
+      }
+    },
+    "x-sf-enums": {
+      "scenario_status": {
+        "candidate": "候选：已提出待验证",
+        "active": "活跃：已批准在库，可被组卷",
+        "covered": "已覆盖：当前轮已通过评估",
+        "deprecated": "已淘汰：软删除，仍可查不可组卷"
+      },
+      "proposal_op": {
+        "new_scenario": "新建场景卡（需人批准）",
+        "append_failure_mode": "追加失败模式（低影响，规则内置自动生效）",
+        "update_scenario": "修改场景卡可改字段（需人批准）",
+        "delete_scenario": "物理删除场景（需人批准，id 永不复用）",
+        "status_change": "改场景状态（需人批准）",
+        "merge": "合并到目标场景（需人批准）",
+        "deprecate": "软淘汰（需人批准）"
+      },
+      "demand_status": {
+        "derived": "已派生：场景集取出等待领取",
+        "claimed": "已领取：开发智能体认领",
+        "delivered": "已交付：等待评估",
+        "evaluated": "已评估：终态"
+      },
+      "suite_status": {
+        "built": "已组卷：成员冻结，等待派生",
+        "consumed": "已派生：需求卡已生成",
+        "closed": "已关轮：评估结论已回写"
+      },
+      "proposal_status": {
+        "pending": "待审：等人批准",
+        "auto_approved": "自动生效：命中 auto_approve_low_impact",
+        "approved": "已批准",
+        "rejected": "已驳回"
+      },
+      "failure_level": {
+        "F1": "阻断：立即打回开发",
+        "F2": "显著受损：打回开发",
+        "F3": "体验瑕疵：累积 2 次以上才打回",
+        "F4": "潜在风险：只回写 failure_modes"
+      },
+      "rubric_dimension": {
+        "D1": "可完成性（权重 0.3）",
+        "D2": "完成效率（0.2）",
+        "D3": "容错与恢复（0.2）",
+        "D4": "结果可信（0.2）",
+        "D5": "心智负担（0.1）"
+      },
+      "error_code": {
+        "MISSING_FIELD": "缺少必填参数/字段，details.missing 给出缺失项",
+        "VALIDATION": "参数格式或业务规则校验未通过，details 给出修正提示",
+        "NOT_FOUND": "项目/场景/提案/需求卡/场景集/路径不存在",
+        "CONFLICT": "状态冲突：重复提交、重复批准、已终态、被引用不可删",
+        "TIMEOUT": "forge 子进程超时（批量操作建议拆小）",
+        "UNKNOWN": "未分类内部错误"
+      }
+    },
+    "x-sf-state-machines": {
+      "scenario": {
+        "description": "场景卡生命周期。批准动作即升格闸门：candidate → active。",
+        "initial": "candidate",
+        "terminal": [
+          "deprecated"
+        ],
+        "transitions": [
+          {
+            "from": "candidate",
+            "to": "active",
+            "trigger": "approve(new_scenario)",
+            "note": "人批准即升格，无需额外 status_change"
+          },
+          {
+            "from": "active",
+            "to": "covered",
+            "trigger": "status_change 提案",
+            "note": "当前轮评估通过后标记"
+          },
+          {
+            "from": "covered",
+            "to": "active",
+            "trigger": "status_change 提案"
+          },
+          {
+            "from": "active",
+            "to": "deprecated",
+            "trigger": "deprecate / merge 提案"
+          },
+          {
+            "from": "covered",
+            "to": "deprecated",
+            "trigger": "deprecate / merge 提案"
+          }
+        ]
+      },
+      "demand": {
+        "description": "需求卡流转：一次只能前进一站，不可回退；actor 必填。",
+        "initial": "derived",
+        "terminal": [
+          "evaluated"
+        ],
+        "transitions": [
+          {
+            "from": "derived",
+            "to": "claimed",
+            "trigger": "demand-status --actor"
+          },
+          {
+            "from": "claimed",
+            "to": "delivered",
+            "trigger": "demand-status --actor"
+          },
+          {
+            "from": "delivered",
+            "to": "evaluated",
+            "trigger": "demand-status --actor"
+          }
+        ]
+      },
+      "suite": {
+        "description": "场景集：组卷后成员冻结；built 与 consumed 均可关轮。",
+        "initial": "built",
+        "terminal": [
+          "closed"
+        ],
+        "transitions": [
+          {
+            "from": "built",
+            "to": "consumed",
+            "trigger": "derive"
+          },
+          {
+            "from": "built",
+            "to": "closed",
+            "trigger": "close-suite"
+          },
+          {
+            "from": "consumed",
+            "to": "closed",
+            "trigger": "close-suite"
+          }
+        ]
+      },
+      "proposal": {
+        "description": "提案：append_failure_mode 命中规则时 pending 立即转 auto_approved。",
+        "initial": "pending",
+        "terminal": [
+          "approved",
+          "rejected",
+          "auto_approved"
+        ],
+        "transitions": [
+          {
+            "from": "pending",
+            "to": "approved",
+            "trigger": "approve（人）"
+          },
+          {
+            "from": "pending",
+            "to": "rejected",
+            "trigger": "reject（人，理由必填）"
+          },
+          {
+            "from": "pending",
+            "to": "auto_approved",
+            "trigger": "propose 命中 suite-rules.auto_approve_low_impact"
+          }
+        ]
+      }
+    },
+    "x-sf-proposal-ops": {
+      "new_scenario": {
+        "summary": "新建场景卡（七字段齐备才收）",
+        "approval": "human",
+        "required": [
+          "scenario"
+        ],
+        "optional": [
+          "proposed_by",
+          "reason",
+          "client_ref"
+        ],
+        "example": {
+          "op": "new_scenario",
+          "proposed_by": "scenario-agent",
+          "reason": "覆盖画像 P-001 的核心任务",
+          "scenario": {
+            "id": "SC-018",
+            "persona_anchor": "P-001",
+            "task": "首次配置数据源",
+            "expected_outcome": "10 分钟内完成且无需查文档",
+            "failure_modes": [
+              "术语不解释导致卡住"
+            ],
+            "acceptance_ref": "rubric-v1#D1",
+            "status": "candidate",
+            "task_axis": "T1"
+          }
+        },
+        "fields": {
+          "scenario.id": {
+            "type": "string",
+            "required": true,
+            "desc": "场景编号，SC-NNN，永不复用",
+            "example": "SC-018"
+          },
+          "scenario.persona_anchor": {
+            "type": "string",
+            "required": true,
+            "desc": "画像编号，须在画像库中",
+            "example": "P-001"
+          },
+          "scenario.task": {
+            "type": "string",
+            "required": true,
+            "desc": "任务描述"
+          },
+          "scenario.expected_outcome": {
+            "type": "string",
+            "required": true,
+            "desc": "预期结果（可判定的验收口径）"
+          },
+          "scenario.failure_modes": {
+            "type": "array",
+            "required": true,
+            "desc": "失败模式清单"
+          },
+          "scenario.acceptance_ref": {
+            "type": "string",
+            "required": true,
+            "desc": "判据引用 rubric-vX#Dn",
+            "example": "rubric-v1#D1"
+          },
+          "scenario.status": {
+            "type": "string",
+            "required": true,
+            "desc": "candidate/active 等，枚举见 enums.scenario_status"
+          },
+          "scenario.task_axis": {
+            "type": "string",
+            "required": false,
+            "desc": "任务轴 id，如 T1"
+          }
+        }
+      },
+      "append_failure_mode": {
+        "summary": "追加失败模式（低影响，规则内置自动生效）",
+        "approval": "auto（命中 auto_approve_low_impact 即生效）",
+        "required": [
+          "scenario_id",
+          "failure_mode"
+        ],
+        "optional": [
+          "evidence_ref",
+          "proposed_by",
+          "reason",
+          "client_ref"
+        ],
+        "example": {
+          "op": "append_failure_mode",
+          "scenario_id": "SC-001",
+          "failure_mode": "保存后刷新丢失草稿",
+          "evidence_ref": "EV-007"
+        },
+        "fields": {
+          "scenario_id": {
+            "type": "string",
+            "required": true,
+            "desc": "场景编号",
+            "example": "SC-001"
+          },
+          "failure_mode": {
+            "type": "string",
+            "required": true,
+            "desc": "新增失败模式文本"
+          },
+          "evidence_ref": {
+            "type": "string",
+            "required": false,
+            "desc": "证据引用（台账/评估证据编号）"
+          }
+        }
+      },
+      "update_scenario": {
+        "summary": "修改场景卡（仅可改字段，id/status 不可改）",
+        "approval": "human",
+        "required": [
+          "scenario_id",
+          "changes"
+        ],
+        "optional": [
+          "proposed_by",
+          "reason",
+          "client_ref"
+        ],
+        "example": {
+          "op": "update_scenario",
+          "scenario_id": "SC-001",
+          "changes": {
+            "expected_outcome": "8 分钟内完成"
+          },
+          "reason": "验收口径收紧"
+        },
+        "fields": {
+          "scenario_id": {
+            "type": "string",
+            "required": true,
+            "desc": "场景编号",
+            "example": "SC-001"
+          },
+          "changes.task": {
+            "type": "string",
+            "required": false,
+            "desc": "任务描述"
+          },
+          "changes.expected_outcome": {
+            "type": "string",
+            "required": false,
+            "desc": "预期结果"
+          },
+          "changes.failure_modes": {
+            "type": "array",
+            "required": false,
+            "desc": "失败模式清单"
+          },
+          "changes.acceptance_ref": {
+            "type": "string",
+            "required": false,
+            "desc": "判据引用"
+          },
+          "changes.persona_anchor": {
+            "type": "string",
+            "required": false,
+            "desc": "画像编号（改后可重挂网格）"
+          },
+          "changes.task_axis": {
+            "type": "string",
+            "required": false,
+            "desc": "任务轴 id"
+          }
+        }
+      },
+      "delete_scenario": {
+        "summary": "物理删除场景（被未关闭场景集引用时拒删；id 永不复用）",
+        "approval": "human",
+        "required": [
+          "scenario_id"
+        ],
+        "optional": [
+          "proposed_by",
+          "reason",
+          "client_ref"
+        ],
+        "example": {
+          "op": "delete_scenario",
+          "scenario_id": "SC-009",
+          "reason": "与 SC-011 重复"
+        },
+        "fields": {
+          "scenario_id": {
+            "type": "string",
+            "required": true,
+            "desc": "场景编号",
+            "example": "SC-009"
+          }
+        }
+      },
+      "status_change": {
+        "summary": "改场景状态（取值见 enums.scenario_status）",
+        "approval": "human",
+        "required": [
+          "scenario_id",
+          "new_status"
+        ],
+        "optional": [
+          "proposed_by",
+          "reason",
+          "evidence_ref",
+          "client_ref"
+        ],
+        "example": {
+          "op": "status_change",
+          "scenario_id": "SC-001",
+          "new_status": "covered",
+          "evidence_ref": "SUITE-20261221-01"
+        },
+        "fields": {
+          "scenario_id": {
+            "type": "string",
+            "required": true,
+            "desc": "场景编号",
+            "example": "SC-001"
+          },
+          "new_status": {
+            "type": "string",
+            "required": true,
+            "desc": "目标状态",
+            "example": "covered"
+          },
+          "evidence_ref": {
+            "type": "string",
+            "required": false,
+            "desc": "证据引用"
+          }
+        }
+      },
+      "merge": {
+        "summary": "合并到目标场景（源场景转 deprecated 并记 merged_into）",
+        "approval": "human",
+        "required": [
+          "scenario_id",
+          "target_scenario_id"
+        ],
+        "optional": [
+          "proposed_by",
+          "reason",
+          "evidence_ref",
+          "client_ref"
+        ],
+        "example": {
+          "op": "merge",
+          "scenario_id": "SC-009",
+          "target_scenario_id": "SC-011",
+          "reason": "同义场景合并"
+        },
+        "fields": {
+          "scenario_id": {
+            "type": "string",
+            "required": true,
+            "desc": "源场景编号",
+            "example": "SC-009"
+          },
+          "target_scenario_id": {
+            "type": "string",
+            "required": true,
+            "desc": "目标场景编号（不能与源相同）",
+            "example": "SC-011"
+          }
+        }
+      },
+      "deprecate": {
+        "summary": "软淘汰（状态置 deprecated，保留可查）",
+        "approval": "human",
+        "required": [
+          "scenario_id"
+        ],
+        "optional": [
+          "proposed_by",
+          "reason",
+          "evidence_ref",
+          "client_ref"
+        ],
+        "example": {
+          "op": "deprecate",
+          "scenario_id": "SC-003",
+          "reason": "画像下线"
+        },
+        "fields": {
+          "scenario_id": {
+            "type": "string",
+            "required": true,
+            "desc": "场景编号",
+            "example": "SC-003"
+          }
+        }
+      }
+    },
+    "x-sf-proposal-schema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "new_scenario",
+              "type": "string"
+            },
+            "proposed_by": {
+              "type": "string",
+              "description": "提交者标识（智能体名/人）",
+              "examples": [
+                "scenario-agent"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "description": "提案理由（审核可见）"
+            },
+            "client_ref": {
+              "type": "string",
+              "description": "客户端幂等键：同键重复提交返回已有提案",
+              "examples": [
+                "run-20261222-01"
+              ]
+            },
+            "scenario": {
+              "type": "object",
+              "description": "新建场景卡（七字段齐备才收）"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "scenario"
+          ],
+          "title": "new_scenario",
+          "description": "新建场景卡（七字段齐备才收）；审批要求：human"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "append_failure_mode",
+              "type": "string"
+            },
+            "proposed_by": {
+              "type": "string",
+              "description": "提交者标识（智能体名/人）",
+              "examples": [
+                "scenario-agent"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "description": "提案理由（审核可见）"
+            },
+            "client_ref": {
+              "type": "string",
+              "description": "客户端幂等键：同键重复提交返回已有提案",
+              "examples": [
+                "run-20261222-01"
+              ]
+            },
+            "scenario_id": {
+              "type": "string",
+              "description": "场景编号",
+              "examples": [
+                "SC-001"
+              ]
+            },
+            "failure_mode": {
+              "type": "string",
+              "description": "新增失败模式文本"
+            },
+            "evidence_ref": {
+              "type": "string",
+              "description": "证据引用（台账/评估证据编号）"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "scenario_id",
+            "failure_mode"
+          ],
+          "title": "append_failure_mode",
+          "description": "追加失败模式（低影响，规则内置自动生效）；审批要求：auto（命中 auto_approve_low_impact 即生效）"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "update_scenario",
+              "type": "string"
+            },
+            "proposed_by": {
+              "type": "string",
+              "description": "提交者标识（智能体名/人）",
+              "examples": [
+                "scenario-agent"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "description": "提案理由（审核可见）"
+            },
+            "client_ref": {
+              "type": "string",
+              "description": "客户端幂等键：同键重复提交返回已有提案",
+              "examples": [
+                "run-20261222-01"
+              ]
+            },
+            "scenario_id": {
+              "type": "string",
+              "description": "场景编号",
+              "examples": [
+                "SC-001"
+              ]
+            },
+            "changes": {
+              "type": "object",
+              "description": "修改场景卡（仅可改字段，id/status 不可改）"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "scenario_id",
+            "changes"
+          ],
+          "title": "update_scenario",
+          "description": "修改场景卡（仅可改字段，id/status 不可改）；审批要求：human"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "delete_scenario",
+              "type": "string"
+            },
+            "proposed_by": {
+              "type": "string",
+              "description": "提交者标识（智能体名/人）",
+              "examples": [
+                "scenario-agent"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "description": "提案理由（审核可见）"
+            },
+            "client_ref": {
+              "type": "string",
+              "description": "客户端幂等键：同键重复提交返回已有提案",
+              "examples": [
+                "run-20261222-01"
+              ]
+            },
+            "scenario_id": {
+              "type": "string",
+              "description": "场景编号",
+              "examples": [
+                "SC-009"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "scenario_id"
+          ],
+          "title": "delete_scenario",
+          "description": "物理删除场景（被未关闭场景集引用时拒删；id 永不复用）；审批要求：human"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "status_change",
+              "type": "string"
+            },
+            "proposed_by": {
+              "type": "string",
+              "description": "提交者标识（智能体名/人）",
+              "examples": [
+                "scenario-agent"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "description": "提案理由（审核可见）"
+            },
+            "client_ref": {
+              "type": "string",
+              "description": "客户端幂等键：同键重复提交返回已有提案",
+              "examples": [
+                "run-20261222-01"
+              ]
+            },
+            "scenario_id": {
+              "type": "string",
+              "description": "场景编号",
+              "examples": [
+                "SC-001"
+              ]
+            },
+            "new_status": {
+              "type": "string",
+              "description": "目标状态",
+              "examples": [
+                "covered"
+              ]
+            },
+            "evidence_ref": {
+              "type": "string",
+              "description": "证据引用"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "scenario_id",
+            "new_status"
+          ],
+          "title": "status_change",
+          "description": "改场景状态（取值见 enums.scenario_status）；审批要求：human"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "merge",
+              "type": "string"
+            },
+            "proposed_by": {
+              "type": "string",
+              "description": "提交者标识（智能体名/人）",
+              "examples": [
+                "scenario-agent"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "description": "提案理由（审核可见）"
+            },
+            "client_ref": {
+              "type": "string",
+              "description": "客户端幂等键：同键重复提交返回已有提案",
+              "examples": [
+                "run-20261222-01"
+              ]
+            },
+            "scenario_id": {
+              "type": "string",
+              "description": "源场景编号",
+              "examples": [
+                "SC-009"
+              ]
+            },
+            "target_scenario_id": {
+              "type": "string",
+              "description": "目标场景编号（不能与源相同）",
+              "examples": [
+                "SC-011"
+              ]
+            },
+            "evidence_ref": {
+              "type": "object",
+              "description": "合并到目标场景（源场景转 deprecated 并记 merged_into）"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "scenario_id",
+            "target_scenario_id"
+          ],
+          "title": "merge",
+          "description": "合并到目标场景（源场景转 deprecated 并记 merged_into）；审批要求：human"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "deprecate",
+              "type": "string"
+            },
+            "proposed_by": {
+              "type": "string",
+              "description": "提交者标识（智能体名/人）",
+              "examples": [
+                "scenario-agent"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "description": "提案理由（审核可见）"
+            },
+            "client_ref": {
+              "type": "string",
+              "description": "客户端幂等键：同键重复提交返回已有提案",
+              "examples": [
+                "run-20261222-01"
+              ]
+            },
+            "scenario_id": {
+              "type": "string",
+              "description": "场景编号",
+              "examples": [
+                "SC-003"
+              ]
+            },
+            "evidence_ref": {
+              "type": "object",
+              "description": "软淘汰（状态置 deprecated，保留可查）"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "scenario_id"
+          ],
+          "title": "deprecate",
+          "description": "软淘汰（状态置 deprecated，保留可查）；审批要求：human"
+        }
+      ]
+    },
+    "x-sf-capabilities": {
+      "version": "0.7.0",
+      "contract_version": "1.0",
+      "matrix": [
+        {
+          "capability": "projects",
+          "cli": "projects",
+          "http": "GET /api/projects",
+          "mcp": "sf_projects"
+        },
+        {
+          "capability": "stats",
+          "cli": "stats",
+          "http": "GET /api/stats",
+          "mcp": "sf_stats"
+        },
+        {
+          "capability": "check",
+          "cli": "check",
+          "http": "GET /api/check",
+          "mcp": "sf_check"
+        },
+        {
+          "capability": "list",
+          "cli": "list",
+          "http": "GET /api/scenarios",
+          "mcp": "sf_list_scenarios"
+        },
+        {
+          "capability": "scenario-detail",
+          "cli": "scenario-detail",
+          "http": "GET /api/scenario-detail",
+          "mcp": "sf_scenario_detail"
+        },
+        {
+          "capability": "personas",
+          "cli": "personas",
+          "http": "GET /api/personas",
+          "mcp": "sf_personas"
+        },
+        {
+          "capability": "grid",
+          "cli": "grid",
+          "http": "GET /api/grid",
+          "mcp": "sf_grid"
+        },
+        {
+          "capability": "suite-detail",
+          "cli": "suite-detail",
+          "http": "GET /api/suite-detail",
+          "mcp": "sf_suite_detail"
+        },
+        {
+          "capability": "ledger",
+          "cli": "ledger",
+          "http": "GET /api/ledger",
+          "mcp": "sf_ledger"
+        },
+        {
+          "capability": "pending",
+          "cli": "pending",
+          "http": "GET /api/pending",
+          "mcp": "sf_pending"
+        },
+        {
+          "capability": "demands",
+          "cli": "demands",
+          "http": "GET /api/demands",
+          "mcp": "sf_demands"
+        },
+        {
+          "capability": "propose",
+          "cli": "propose",
+          "http": "POST /api/propose",
+          "mcp": "sf_propose"
+        },
+        {
+          "capability": "approve",
+          "cli": "approve",
+          "http": "POST /api/approve",
+          "mcp": "sf_approve"
+        },
+        {
+          "capability": "reject",
+          "cli": "reject",
+          "http": "POST /api/reject",
+          "mcp": "sf_reject"
+        },
+        {
+          "capability": "build-suite",
+          "cli": "build-suite",
+          "http": "POST /api/build-suite",
+          "mcp": "sf_build_suite"
+        },
+        {
+          "capability": "derive",
+          "cli": "derive",
+          "http": "POST /api/derive",
+          "mcp": "sf_derive"
+        },
+        {
+          "capability": "demand-status",
+          "cli": "demand-status",
+          "http": "POST /api/demand-status",
+          "mcp": "sf_demand_status"
+        },
+        {
+          "capability": "report",
+          "cli": "report",
+          "http": "POST /api/report",
+          "mcp": "sf_report"
+        },
+        {
+          "capability": "close-suite",
+          "cli": "close-suite",
+          "http": "POST /api/close-suite",
+          "mcp": "sf_close_suite"
+        },
+        {
+          "capability": "add-persona",
+          "cli": "add-persona",
+          "http": "POST /api/add-persona",
+          "mcp": "sf_add_persona"
+        },
+        {
+          "capability": "set-grid",
+          "cli": "set-grid",
+          "http": "POST /api/set-grid",
+          "mcp": "sf_set_grid"
+        },
+        {
+          "capability": "init-rubric",
+          "cli": "init-rubric",
+          "http": "POST /api/init-rubric",
+          "mcp": "sf_init_rubric"
+        },
+        {
+          "capability": "new-project",
+          "cli": "new-project",
+          "http": "POST /api/new-project",
+          "mcp": "sf_new_project"
+        },
+        {
+          "capability": "rename-project",
+          "cli": "rename-project",
+          "http": "POST /api/rename-project",
+          "mcp": "sf_rename_project"
+        },
+        {
+          "capability": "delete-project",
+          "cli": "delete-project",
+          "http": "POST /api/delete-project",
+          "mcp": "sf_delete_project"
+        },
+        {
+          "capability": "contract",
+          "cli": "contract",
+          "http": "GET /openapi.json",
+          "mcp": "sf_contract"
+        },
+        {
+          "capability": "enums",
+          "cli": "enums",
+          "http": "GET /api/enums",
+          "mcp": "sf_enums"
+        }
+      ],
+      "count": 27,
+      "diff": {
+        "cli_missing": [],
+        "http_missing": [],
+        "mcp_missing": []
+      },
+      "aligned": true
+    }
+  }
+}

@@ -3,18 +3,22 @@
 """mcp-server.py — Scenario Forge 的 MCP (Model Context Protocol) stdio 服务。
 
 把 forge.py 的全部能力映射为 MCP 工具，供外部智能体（如 TeleAgent）
-以标准 MCP 协议接入场景库，替代「记命令行然后 shell 调用」的旧方式。
+以标准 MCP 协议接入场景库。契约单点在 scripts/contract.py
+（枚举/状态机/能力矩阵/proposal op 变体），本文件不重复定义业务口径。
 
-零第三方依赖：MCP 用 JSON-RPC 2.0 over stdio 手写实现（MCP 是薄协议，
-initialize / tools/list / tools/call 三个方法足够稳定支撑工具面）。
+零第三方依赖：MCP 用 JSON-RPC 2.0 over stdio 手写实现。
 
-接入示例（TeleAgent / Claude Desktop 等标准 MCP 客户端）：
-  command: python3
-  args: ["/path/to/scenario-forge/scripts/mcp-server.py"]
+返回结构：
+  tools/call 的 result = {content:[{type:"text", text:JSON字符串}],
+                          structuredContent: <解析后的结构>,
+                          isError: bool}
+  客户端可直接读 structuredContent（无需二次 parse）；
+  兼容旧客户端读 content[0].text 再 JSON.parse。
+  forge 失败时 structuredContent = {"ok":false,"error":{"code","message","details"}},
+  错误码枚举与 HTTP 一致（见 contract.ERROR_CODES）。
 
-权限模型：与 CLI 一致——approve/reject/delete-project 三个高影响操作
-在工具描述里标注「需人在 Web 控制台或明确授权后执行」；其余命令按
-forge.py 自身的校验与防护工作。
+权限模型：approve/reject/delete-project 三个高影响操作在工具描述标注
+「需人在 Web 控制台或明确授权后执行」；其余按 forge.py 自身校验工作。
 """
 
 import json
@@ -22,14 +26,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract as C  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 FORGE = ROOT / "scripts" / "forge.py"
 PROTOCOL_VERSION = "2024-11-05"
 
-# ---------------------------------------------------------------- 工具面定义
-# 每项：name / description / input_schema / cli_args(参数→命令行) / annotate
-# annotate: "read" 只读；"write" 写入（含提案）；"human" 高影响，须人批准/确认
+ERR_PREFIX = "[SFERR]"
 
+
+# ---------------------------------------------------------------- 工具面定义
+# 每项：name / description / input_schema / args(参数→命令行) / annotate
+# annotate: "read" 只读；"write" 写入（含提案）；"human" 高影响，须人批准/确认
 
 
 def _cli_args(fixed, mapping, kwargs):
@@ -49,143 +58,265 @@ def _cli_args(fixed, mapping, kwargs):
     return pre + post
 
 
-def _cli(mapping):
-    """生成 [固定参数...] + [动态参数] 的构造器。mapping: {参数名: [flag,...] 或 None(位置)}"""
-    def build(fixed, kwargs):
-        args = list(fixed)
-        for key, flags in mapping.items():
-            if kwargs.get(key) is not None and kwargs.get(key) != "":
-                if flags is None:
-                    args.append(str(kwargs[key]))
-                else:
-                    if isinstance(kwargs[key], bool):
-                        if kwargs[key]:
-                            args.extend(flags)
-                    else:
-                        args.extend(list(flags) + [str(kwargs[key])])
-        return args
-    return build
+def _p(name, desc):
+    """参数简写：字符串型。"""
+    return {"type": "string", "description": desc}
 
+
+def _intp(name, desc):
+    return {"type": "integer", "description": desc}
+
+
+RETOPTS = "（返回：本项目数据 JSON；错误时 structuredContent.error 带 code/message/details）"
 
 TOOLS = [
+    # ---------- 自省（智能体接入第一步）
+    {
+        "name": "sf_contract",
+        "description": "获取本服务完整接入契约：全部端点/参数/返回/错误码、枚举字典、"
+                       "四套状态机、proposal 七种 op 的必填字段与示例、三端能力矩阵。"
+                       "接入前先看这个，不必读源码。" + RETOPTS,
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotate": "read",
+        "args": lambda kw: ["contract"],
+    },
+    {
+        "name": "sf_enums",
+        "description": "枚举字典：场景状态/提案 op/需求卡状态/场景集状态/失败等级 F1-F4/"
+                       "判据维度 D1-D5/错误码。含四套状态机的转移规则。" + RETOPTS,
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotate": "read",
+        "args": lambda kw: ["enums"],
+    },
+    # ---------- 项目
     {
         "name": "sf_projects",
-        "description": "列出全部项目。只读。",
+        "description": "列出全部项目（返回 {projects:[...], default:'default'}）。只读。",
         "inputSchema": {"type": "object", "properties": {}},
         "annotate": "read",
         "args": lambda kw: ["projects"],
     },
     {
         "name": "sf_new_project",
-        "description": "新建项目骨架（空 grid + 默认组卷规则）。建项目后需先加画像与设任务轴才能提场景。",
+        "description": "新建项目骨架（空 grid + 默认组卷规则）。建项目后需先加画像与设任务轴才能提场景。"
+                       "返回 {ok,project,created}。",
         "inputSchema": {"type": "object", "properties": {
-            "name": {"type": "string", "description": "项目名"},
+            "name": _p("name", "项目名"),
         }, "required": ["name"]},
         "annotate": "write",
         "args": lambda kw: ["new-project", "--name", kw["name"]],
     },
     {
-        "name": "sf_stats",
-        "description": "项目库况：覆盖率/状态分布/待审数/场景集/健康指标（驳回率、判据可判定率等）。只读。",
+        "name": "sf_rename_project",
+        "description": "重命名项目目录（default 不可改名）。返回 {ok,from,to}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string", "description": "项目名，缺省 default"},
+            "old": _p("old", "现名"), "new": _p("new", "新名"),
+        }, "required": ["old", "new"]},
+        "annotate": "write",
+        "args": lambda kw: ["rename-project", "--old", kw["old"], "--new", kw["new"]],
+    },
+    {
+        "name": "sf_delete_project",
+        "description": "【高影响·需人确认】删除项目（不可恢复）。需 confirm 与 name 一致二次确认；"
+                       "default 与含未关闭场景集的项目拒删。返回 {ok,project,deleted}。",
+        "inputSchema": {"type": "object", "properties": {
+            "name": _p("name", "项目名"), "confirm": _p("confirm", "必须与 name 完全一致"),
+        }, "required": ["name", "confirm"]},
+        "annotate": "human",
+        "args": lambda kw: ["delete-project", "--name", kw["name"], "--confirm", kw["confirm"]],
+    },
+    # ---------- 只读查询
+    {
+        "name": "sf_stats",
+        "description": "项目库况：覆盖率/状态分布/待审数/场景集/健康指标（驳回率、判据可判定率等）。只读。"
+                       "返回 {project,coverage,status_distribution,pending,suites,health}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名，缺省 default"),
         }},
-        "args": lambda kw: ["--project", kw.get("project", "default"), "stats"],
+        "args": lambda kw: ["--project", kw.get("project") or "default", "stats"],
         "annotate": "read",
     },
     {
         "name": "sf_check",
-        "description": "数据一致性巡检：孤儿引用/网格不一致/悬空场景集引用。只读（发现问题退出码非 0，问题在输出 JSON 里）。",
+        "description": "数据一致性巡检：孤儿引用/网格不一致/悬空场景集引用。只读。"
+                       "返回 {project,ok,problems,checked}；发现问题 ok=false 但仍返回报告。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"},
+            "project": _p("project", "项目名"),
         }},
-        "args": lambda kw: ["--project", kw.get("project", "default"), "check"],
+        "args": lambda kw: ["--project", kw.get("project") or "default", "check"],
         "annotate": "read",
     },
     {
         "name": "sf_list_scenarios",
-        "description": "按状态过滤列场景（只读）。status 取值 candidate/active/covered/deprecated，缺省全部。",
+        "description": "按状态过滤列场景（只读，编号并置画像名/任务轴名，支持 limit/offset 分页）。"
+                       "status 取值 candidate/active/covered/deprecated，缺省全部。"
+                       "返回 {count,total,truncated,scenarios:[{id,status,persona_anchor,"
+                       "persona_name,task_axis,task,expected_outcome,failure_modes,acceptance_ref}]}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"},
+            "project": _p("project", "项目名"),
             "status": {"type": "string", "enum": ["candidate", "active", "covered", "deprecated"]},
+            "limit": _intp("limit", "返回条数上限"),
+            "offset": _intp("offset", "跳过的条数"),
         }},
-        "args": lambda kw: _cli_args(["list"], {"project": ["--project"], "status": ["--status"]}, kw),
+        "args": lambda kw: _cli_args(["list"], {"project": ["--project"], "status": ["--status"],
+                                                "limit": ["--limit"], "offset": ["--offset"]}, kw),
         "annotate": "read",
     },
     {
-        "name": "sf_propose",
-        "description": "提交提案到待审区（智能体或人提交均走此入口，人批准后才生效）。"
-                       "op 取值：new_scenario（scenario 七字段）、append_failure_mode、update_scenario（changes 只含可改字段）、"
-                       "delete_scenario、status_change（new_status）、merge（target_scenario_id）、deprecate。",
+        "name": "sf_scenario_detail",
+        "description": "场景详情：场景卡七字段 + 画像定义（锚点/负面属性）+ 判据维度全文 + "
+                       "该场景台账历史 + 所属场景集。派生决策要它。"
+                       "返回 {scenario,persona,rubric,history,suites}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"},
-            "payload": {"type": "object", "description": "提案载荷 JSON：{op, proposed_by, reason, ...}；"
-                           "new_scenario 时含 scenario:{id,persona_anchor,task,expected_outcome,failure_modes,acceptance_ref,status,task_axis}"},
-        }, "required": ["payload"]},
-        "annotate": "write",
-        "args": lambda kw: ["--project", kw.get("project", "default"),
-                            "propose", "--json", json.dumps(kw["payload"], ensure_ascii=False)],
+            "project": _p("project", "项目名"), "scenario_id": _p("scenario_id", "场景编号 SC-NNN"),
+        }, "required": ["scenario_id"]},
+        "args": lambda kw: _cli_args(["scenario-detail"], {"project": ["--project"],
+                       "scenario_id": ["--scenario"]}, kw),
+        "annotate": "read",
+    },
+    {
+        "name": "sf_personas",
+        "description": "画像清单：编号/显示名/锚点/负面属性（提场景前先看，persona_anchor 必须存在）。"
+                       "返回 {project,personas:[{id,name,anchor,negative}]}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+        }},
+        "args": lambda kw: ["--project", kw.get("project") or "default", "personas"],
+        "annotate": "read",
+    },
+    {
+        "name": "sf_grid",
+        "description": "网格：画像轴 persona_axis + 任务轴 task_axis + cells（空格子=派生任务清单）。"
+                       "返回 {project,persona_axis,task_axis,cells}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+        }},
+        "args": lambda kw: ["--project", kw.get("project") or "default", "grid"],
+        "annotate": "read",
+    },
+    {
+        "name": "sf_suite_detail",
+        "description": "场景集详情：成员/选择理由/关轮结论。"
+                       "返回 {suite_id,status,members,rules_version,iteration_ref}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"), "suite_id": _p("suite_id", "场景集编号 SUITE-xxxxxx-nn"),
+        }, "required": ["suite_id"]},
+        "args": lambda kw: _cli_args(["suite-detail"], {"project": ["--project"],
+                       "suite_id": ["--suite"]}, kw),
+        "annotate": "read",
+    },
+    {
+        "name": "sf_ledger",
+        "description": "台账（追加写审计链）：默认最近 200 条，limit/offset 从最新往回翻页。"
+                       "每条含 event_id（LE-xxxxx）/ts/op/scenario_id/reason。"
+                       "返回 {total,count,offset,limit,truncated,entries}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "limit": _intp("limit", "返回条数（从最新往回），缺省 200"),
+            "offset": _intp("offset", "从最新往回跳过的条数，缺省 0"),
+        }},
+        "args": lambda kw: _cli_args(["ledger"], {"project": ["--project"],
+                       "limit": ["--limit"], "offset": ["--offset"]}, kw),
+        "annotate": "read",
     },
     {
         "name": "sf_pending",
-        "description": "列出待审提案（含全量内容：场景卡字段/修改对照等，供审核判断）。只读。",
+        "description": "列出待审提案（含全量内容：场景卡字段/修改对照等，供审核判断，不盲批）。只读。"
+                       "返回 {project,count,pending}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"},
+            "project": _p("project", "项目名"),
         }},
-        "args": lambda kw: ["--project", kw.get("project", "default"), "pending"],
+        "args": lambda kw: ["--project", kw.get("project") or "default", "pending"],
         "annotate": "read",
     },
     {
-        "name": "sf_approve",
-        "description": "【高影响·需人明确授权】批准提案：提交入活库并记台账。Web 控制台批准与 CLI/MCP 批准等效。",
+        "name": "sf_demands",
+        "description": "列出需求卡与状态分布（derived/claimed/delivered/evaluated）。只读。"
+                       "返回 {project,count,by_status,demands}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "pr_id": {"type": "string"},
+            "project": _p("project", "项目名"),
+        }},
+        "args": lambda kw: ["--project", kw.get("project") or "default", "demands"],
+        "annotate": "read",
+    },
+    # ---------- 提案线
+    {
+        "name": "sf_propose",
+        "description": "提交提案到待审区（智能体或人提交均走此入口）。"
+                       "op 七种（详见 sf_contract 的 proposal ops，均带示例）："
+                       "new_scenario{scenario 七字段} / append_failure_mode{scenario_id,failure_mode}"
+                       " / update_scenario{scenario_id,changes} / delete_scenario{scenario_id}"
+                       " / status_change{scenario_id,new_status} / merge{scenario_id,target_scenario_id}"
+                       " / deprecate{scenario_id}。"
+                       "payload 可带 client_ref（幂等键：同键重试返回已有提案，不重复建）。"
+                       "返回 {ok,pr_id,op,status,approval_required,duplicate,next}；"
+                       "approval_required=auto 的低影响 op 直接生效。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "payload": {"type": "object", "description":
+                        "提案载荷 JSON：{op, proposed_by, reason, client_ref?, ...op 专属字段}"},
+        }, "required": ["payload"]},
+        "annotate": "write",
+        "args": lambda kw: ["--project", kw.get("project") or "default",
+                            "propose", "--json", json.dumps(kw["payload"], ensure_ascii=False)],
+    },
+    {
+        "name": "sf_approve",
+        "description": "【高影响·需人明确授权】批准提案：提交入活库并记台账。Web 控制台批准与 CLI/MCP 批准等效。"
+                       "返回 {ok,pr_id,op,status,ledger_event}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"), "pr_id": _p("pr_id", "提案编号 PR-NNNN"),
         }, "required": ["pr_id"]},
         "annotate": "human",
         "args": lambda kw: _cli_args(["approve"], {"project": ["--project"], "pr_id": ["--pr"]}, kw),
     },
     {
         "name": "sf_reject",
-        "description": "【高影响·需人明确授权】驳回提案，理由必填并记台账。",
+        "description": "【高影响·需人明确授权】驳回提案，理由必填并记台账。"
+                       "返回 {ok,pr_id,status,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "pr_id": {"type": "string"}, "reason": {"type": "string"},
+            "project": _p("project", "项目名"), "pr_id": _p("pr_id", "提案编号"),
+            "reason": _p("reason", "驳回理由（必填）"),
         }, "required": ["pr_id", "reason"]},
         "annotate": "human",
-        "args": lambda kw: _cli_args(["reject"], {"project": ["--project"], "pr_id": ["--pr"], "reason": ["--reason"]}, kw),
+        "args": lambda kw: _cli_args(["reject"], {"project": ["--project"], "pr_id": ["--pr"],
+                       "reason": ["--reason"]}, kw),
     },
+    # ---------- 循环驱动
     {
         "name": "sf_build_suite",
-        "description": "按组卷规则生成场景集（失败优先→画像保底→轴配比）。场景管理智能体调用。",
+        "description": "按组卷规则生成场景集（失败优先→画像保底→轴配比）。场景管理智能体调用。"
+                       "可带 client_ref 幂等键：同键重试返回既有场景集。"
+                       "返回 {ok,suite_id,members,cap,over_cap,persona_unmet,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "iteration_ref": {"type": "string"},
+            "project": _p("project", "项目名"), "iteration_ref": _p("iteration_ref", "迭代引用说明"),
+            "client_ref": _p("client_ref", "幂等键"),
         }},
         "annotate": "write",
-        "args": lambda kw: _cli_args(["build-suite"], {"project": ["--project"], "iteration_ref": ["--iteration-ref"]}, kw),
+        "args": lambda kw: _cli_args(["build-suite"], {"project": ["--project"],
+                       "iteration_ref": ["--iteration-ref"], "client_ref": ["--client-ref"]}, kw),
     },
     {
         "name": "sf_derive",
-        "description": "从场景集派生需求卡（需求发生智能体领取场景集）。suite 状态 built→consumed。",
+        "description": "从场景集派生需求卡（suite 状态 built→consumed）。已派生的场景集重复调用"
+                       "返回既有需求卡（duplicate=true），不重复创建。"
+                       "返回 {ok,suite_id,demands,duplicate,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "suite_id": {"type": "string"},
+            "project": _p("project", "项目名"), "suite_id": _p("suite_id", "场景集编号"),
+            "client_ref": _p("client_ref", "幂等键"),
         }, "required": ["suite_id"]},
         "annotate": "write",
-        "args": lambda kw: _cli_args(["derive"], {"project": ["--project"], "suite_id": ["--suite"]}, kw),
-    },
-    {
-        "name": "sf_demands",
-        "description": "列出需求卡与状态分布（derived/claimed/delivered/evaluated）。只读。",
-        "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"},
-        }},
-        "args": lambda kw: ["--project", kw.get("project", "default"), "demands"],
-        "annotate": "read",
+        "args": lambda kw: _cli_args(["derive"], {"project": ["--project"], "suite_id": ["--suite"],
+                       "client_ref": ["--client-ref"]}, kw),
     },
     {
         "name": "sf_demand_status",
-        "description": "需求卡状态流转（dev/eval 领取交付）：derived→claimed→delivered→evaluated，actor 必填。",
+        "description": "需求卡状态流转（dev/eval 领取交付）：derived→claimed→delivered→evaluated，"
+                       "actor 必填，缺省自动前进一站，传 to 校验目标。"
+                       "返回 {ok,demand,from,status,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "demand_id": {"type": "string"},
-            "to": {"type": "string"}, "actor": {"type": "string"},
+            "project": _p("project", "项目名"), "demand_id": _p("demand_id", "需求卡编号 DM-..."),
+            "to": _p("to", "目标状态（缺省自动流转下一站）"), "actor": _p("actor", "谁在流转"),
         }, "required": ["demand_id", "actor"]},
         "annotate": "write",
         "args": lambda kw: _cli_args(["demand-status"],
@@ -194,32 +325,39 @@ TOOLS = [
     },
     {
         "name": "sf_report",
-        "description": "评估智能体回写评分证据：{scores:{D1..D5}, total, failure_levels:[F1..F4], summary, new_failure_mode}。"
-                       "F1/F2 带 new_failure_mode 时自动产失败模式回流提案。",
+        "description": "评估智能体回写评分证据：evidence={scores:{D1..D5}, total, failure_levels:[F1..F4], "
+                       "summary, new_failure_mode?}。F1/F2 带 new_failure_mode 时自动产失败模式回流提案（低影响即生效）。"
+                       "返回 {ok,scenario_id,ledgered,ledger_event,pr_created,pr_id?}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "scenario_id": {"type": "string"},
+            "project": _p("project", "项目名"), "scenario_id": _p("scenario_id", "场景编号"),
             "evidence": {"type": "object", "description": "评分证据 JSON"},
         }, "required": ["scenario_id", "evidence"]},
         "annotate": "write",
-        "args": lambda kw: ["--project", kw.get("project", "default"),
+        "args": lambda kw: ["--project", kw.get("project") or "default",
                             "report", "--scenario", kw["scenario_id"],
                             "--evidence", json.dumps(kw["evidence"], ensure_ascii=False)],
     },
     {
         "name": "sf_close_suite",
-        "description": "关轮：suite 置 closed，回写各成员评估结论。迭代完成后执行。",
+        "description": "关轮：suite 置 closed，回写各成员评估结论。迭代完成后执行。"
+                       "返回 {ok,suite_id,status,members,passed,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "suite_id": {"type": "string"}, "note": {"type": "string"},
+            "project": _p("project", "项目名"), "suite_id": _p("suite_id", "场景集编号"),
+            "note": _p("note", "关轮说明"),
         }, "required": ["suite_id"]},
         "annotate": "write",
-        "args": lambda kw: _cli_args(["close-suite"], {"project": ["--project"], "suite_id": ["--suite"], "note": ["--note"]}, kw),
+        "args": lambda kw: _cli_args(["close-suite"], {"project": ["--project"],
+                       "suite_id": ["--suite"], "note": ["--note"]}, kw),
     },
+    # ---------- 项目初始化类
     {
         "name": "sf_add_persona",
-        "description": "新建画像并挂网格轴（初始化类，直接写入）。自动编号。",
+        "description": "新建画像并挂网格轴（初始化类，直接写入）。自动编号。"
+                       "返回 {ok,persona_id,name,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "name": {"type": "string"},
-            "anchor": {"type": "string"}, "negative": {"type": "string", "description": "负面属性，逗号分隔"},
+            "project": _p("project", "项目名"), "name": _p("name", "画像显示名"),
+            "anchor": _p("anchor", "画像锚点描述"),
+            "negative": _p("negative", "负面属性，逗号分隔"),
         }, "required": ["name", "anchor"]},
         "annotate": "write",
         "args": lambda kw: _cli_args(["add-persona"], {"project": ["--project"], "name": ["--name"],
@@ -227,53 +365,76 @@ TOOLS = [
     },
     {
         "name": "sf_set_grid",
-        "description": "设置任务轴（初始化类，直接写入）。tasks 格式 'T1:核心:5,T2:周边:3'。",
+        "description": "设置任务轴（初始化类，直接写入）。tasks 格式 'T1:核心:5,T2:周边:3'。"
+                       "返回 {ok,task_axis,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"}, "tasks": {"type": "string"},
+            "project": _p("project", "项目名"), "tasks": _p("tasks", "任务轴定义串"),
         }, "required": ["tasks"]},
         "annotate": "write",
         "args": lambda kw: _cli_args(["set-grid"], {"project": ["--project"], "tasks": ["--tasks"]}, kw),
     },
     {
         "name": "sf_init_rubric",
-        "description": "初始化 rubric-v1 判据集入项目（幂等，不覆盖已有版本）。",
+        "description": "初始化 rubric-v1 判据集入项目（幂等，不覆盖已有版本）。"
+                       "返回 {ok,version,created,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
-            "project": {"type": "string"},
+            "project": _p("project", "项目名"),
         }},
         "annotate": "write",
-        "args": lambda kw: ["--project", kw.get("project", "default"), "init-rubric"],
-    },
-    {
-        "name": "sf_delete_project",
-        "description": "【高影响·需人确认】删除项目（不可恢复）。需 confirm 与 name 一致二次确认；default 与含未关闭场景集的项目拒删。",
-        "inputSchema": {"type": "object", "properties": {
-            "name": {"type": "string"}, "confirm": {"type": "string"},
-        }, "required": ["name", "confirm"]},
-        "annotate": "human",
-        "args": lambda kw: ["delete-project", "--name", kw["name"], "--confirm", kw["confirm"]],
+        "args": lambda kw: ["--project", kw.get("project") or "default", "init-rubric"],
     },
 ]
 
 
 # ---------------------------------------------------------------- MCP 执行层
 
+def parse_sferr(stderr):
+    """forge stderr 里的 [SFERR] 机器行 → error dict；没有则 None。"""
+    for line in reversed(stderr.splitlines()):
+        if line.startswith(ERR_PREFIX):
+            try:
+                e = json.loads(line[len(ERR_PREFIX):])
+                return {"code": e.get("code", "UNKNOWN"), "message": e.get("message", ""),
+                        "details": e.get("details", {})}
+            except json.JSONDecodeError:
+                continue
+    return None
+
 
 def run_forge(args_list):
-    """调 forge.py，返回结构化输出。"""
-    proc = subprocess.run([sys.executable, str(FORGE)] + args_list,
-                          capture_output=True, text=True, timeout=60)
+    """调 forge.py，返回结构化输出（ok/result 或 ok/error{code,message,details}）。"""
+    try:
+        proc = subprocess.run([sys.executable, str(FORGE)] + args_list,
+                              capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": {"code": "TIMEOUT",
+                                       "message": "forge.py 超时（60s），批量操作建议拆小",
+                                       "details": {}}}
     out = proc.stdout.strip()
     if proc.returncode == 0:
         try:
             return {"ok": True, "result": json.loads(out)}
         except json.JSONDecodeError:
             return {"ok": True, "result": out}
-    return {"ok": False, "error": (proc.stderr.strip() or out or "forge.py 执行失败")[:800]}
+    parsed = parse_sferr(proc.stderr)
+    if parsed:
+        return {"ok": False, "error": parsed}
+    try:  # 无 SFERR 但 stdout 是 JSON（如 check 发现问题仍出完整报告）：透传
+        return {"ok": True, "result": json.loads(out)}
+    except (json.JSONDecodeError, ValueError):
+        msg = (proc.stderr.strip().replace(ERR_PREFIX, "") or out or "forge.py 执行失败")[:800]
+        return {"ok": False, "error": {"code": "UNKNOWN", "message": msg, "details": {}}}
 
 
 def tool_result(payload):
-    return {"content": [{"type": "text",
-                         "text": json.dumps(payload, ensure_ascii=False, indent=2)}]}
+    """MCP 工具结果：content（文本 JSON，向后兼容）+ structuredContent（结构化）+ isError。"""
+    is_error = isinstance(payload, dict) and payload.get("ok") is False
+    return {
+        "content": [{"type": "text",
+                     "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
+        "structuredContent": payload,
+        "isError": is_error,
+    }
 
 
 def tool_for(name):
@@ -281,6 +442,16 @@ def tool_for(name):
         if t["name"] == name:
             return t
     return None
+
+
+def _validate_int(kwargs, key, errors):
+    v = kwargs.get(key)
+    if v is None or v == "":
+        return
+    try:
+        int(v)
+    except (TypeError, ValueError):
+        errors.append(f"{key} 须为整数，收到 {v!r}")
 
 
 def handle_tools_call(params):
@@ -301,6 +472,14 @@ def handle_tools_call(params):
     if unknown:
         return {"jsonrpc": "2.0", "id": params.get("_id"),
                 "error": {"code": -32602, "message": f"未知参数 {unknown}（允许：{sorted(allowed)}）"}}
+    # 整型参数的类型校验（CLI 只收整数字符串）
+    type_errors = []
+    for key, spec in (tool["inputSchema"].get("properties") or {}).items():
+        if spec.get("type") == "integer":
+            _validate_int(kwargs, key, type_errors)
+    if type_errors:
+        return {"jsonrpc": "2.0", "id": params.get("_id"),
+                "error": {"code": -32602, "message": "；".join(type_errors)}}
     try:
         args = tool["args"](kwargs)
     except KeyError as e:
@@ -317,7 +496,7 @@ def handle_request(req):
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "scenario-forge", "version": "0.1.0"},
+            "serverInfo": {"name": "scenario-forge", "version": C.VERSION},
         }}
     if method == "notifications/initialized":
         return None  # 通知不回包
@@ -329,7 +508,10 @@ def handle_request(req):
                   # MCP annotations：只读标注，帮助客户端做权限提示
                   "annotations": {"readOnlyHint": t["annotate"] == "read"}}
                   for t in TOOLS]
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
+        return {"jsonrpc": "2.0", "id": rid, "result": {
+            "tools": tools,
+            "nextCursor": None,
+            "x-sf-tool-count": len(tools)}}
     if method == "tools/call":
         params = dict(req.get("params", {}))
         params["_id"] = rid

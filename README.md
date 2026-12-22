@@ -18,22 +18,64 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 38 + server 14 + mcp 10，含防护与错误分支）
+# 4. 全量单元测试（forge 47 + server 20 + mcp 13 + contract 9 = 89）
 python3 tests/run_tests.py          # 加 -v 看每个用例
+
+# 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
+python3 scripts/forge.py contract --out docs/api-schema.json
 ```
 
-零第三方依赖：forge.py / server.py / mcp-server.py / smoke.py / tests 全部只用 Python 3 标准库。
+零第三方依赖：forge.py / contract.py / server.py / mcp-server.py / smoke.py / tests 全部只用 Python 3 标准库。
 
 ## 测试体系
 
 | 层 | 文件 | 覆盖 |
 |---|---|---|
-| 端到端链路 | scripts/smoke.py | 13 步业务全链 + 防护断言，验证「能跑通」 |
-| CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op（new/update/delete/status_change/merge/append）、组卷规则（cap/画像保底/无重复）、需求卡状态机、评估回写、stats/check、错误分支 |
-| HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、页面下发完整性、错误码、审批/提案/组卷/派生经 API 的全链 |
-| MCP 协议 | tests/test_mcp.py | 握手/ping、工具列举 schema 与注解、只读+写工具调用链、必填/白名单校验、协议错误码 |
+| 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（59 项），验证「能跑通」 |
+| CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op、组卷规则、需求卡状态机、评估回写、stats/check、结构化错误码、幂等/分页、错误分支 |
+| HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、台账分页 |
+| MCP 协议 | tests/test_mcp.py | 握手/ping、27 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
+| 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具、落盘 api-schema.json 与代码同源（防漂移） |
 
-统一入口 `python3 tests/run_tests.py`，结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（89 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单）都有对应断言。
+
+## 接入契约（给智能体看的面）
+
+业务逻辑、枚举、错误码、状态机都单点定义在 `scripts/contract.py`，三端与测试共用，避免多处漂移。
+
+**获取契约**：
+
+```bash
+python3 scripts/forge.py contract            # 完整契约 JSON（端点/参数/返回/错误码/op 变体）
+python3 scripts/forge.py enums               # 仅枚举与状态机
+curl localhost:8765/openapi.json             # OpenAPI 3.1
+curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true 表示无差集）
+```
+
+**统一错误模型**（HTTP / MCP / CLI 同一套码）：
+
+```json
+{"error": {"code": "NOT_FOUND", "message": "项目 x 不存在（可用项目：...）", "details": {}}}
+```
+
+| code | HTTP | 语义 |
+|---|---|---|
+| MISSING_FIELD | 400 | 缺必填，`details.missing` 列缺失项 |
+| VALIDATION | 400 | 格式或业务规则不通过 |
+| NOT_FOUND | 404 | 项目/场景/提案/需求卡/场景集不存在 |
+| CONFLICT | 409 | 重复提交/重复批准/已终态/被引用不可删 |
+| TIMEOUT | 504 | forge 超时 |
+| UNKNOWN | 500 | 未分类 |
+
+**幂等**：`propose` 带 `client_ref`、`build-suite` 带 `client_ref`，同键重试返回已有记录（`duplicate:true`）；`derive` 对已消费场景集重复调用返回既有需求卡。
+
+**分页**：`list` / `ledger` 支持 `limit` / `offset`，响应带 `total` / `count` / `truncated`；台账每条带 `event_id`（LE-xxxxx）。
+
+**写响应可回溯**：所有写命令回传 `ledger_event`（台账事件 id），`propose` 回传 `pr_id` 与 `approval_required`（auto/human）及 `next` 提示。
+
+**部署边界**：默认仅本地回环、无鉴权。跨进程/容器接入：`--token T`（须带 `X-SF-Token`，此模式控制台不可直连）、`--cors`（开放跨源）。响应带 `X-Request-Id` 与 `X-SF-Version`。
+
+**长操作**：不提供异步任务接口——本地回环 + 单项目数据量小，同步超时 HTTP 30s / MCP 60s，超时返回 `TIMEOUT`，批量操作请拆分。
 
 ## MCP 接入
 
@@ -50,12 +92,15 @@ python3 tests/run_tests.py          # 加 -v 看每个用例
 }
 ```
 
-19 个工具（`sf_` 前缀），协议为 stdio JSON-RPC（零依赖手写）：
+27 个工具（`sf_` 前缀），协议为 stdio JSON-RPC（零依赖手写）。返回结构：
+`result.content[0].text`（JSON 字符串，兼容旧客户端）+ `result.structuredContent`（解析后结构）
++ `result.isError`（forge 失败时为 true）。
 
 | 分组 | 工具 |
 |---|---|
-| 只读浏览（6） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_pending / sf_demands |
-| 初始化写入 | sf_new_project / sf_add_persona / sf_set_grid / sf_init_rubric |
+| 自省（接入第一步） | sf_contract（完整契约）/ sf_enums（枚举+状态机） |
+| 只读（11） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_personas / sf_grid / sf_suite_detail / sf_ledger / sf_pending / sf_demands |
+| 初始化写入 | sf_new_project / sf_rename_project / sf_add_persona / sf_set_grid / sf_init_rubric |
 | 提案线 | sf_propose（七种 op）/ sf_approve / sf_reject |
 | 循环驱动 | sf_build_suite / sf_derive / sf_demand_status / sf_report / sf_close_suite |
 | 高影响（标注需人授权） | sf_approve / sf_reject / sf_delete_project |
@@ -80,8 +125,13 @@ scenario-forge/
       ledger.jsonl         # 台账：审计事实源（追加写，不改历史）
   scripts/
     forge.py               # 确定性操作脚本——提案提交与活库写入唯一入口
+    contract.py            # 接入契约单点：端点/枚举/错误码/状态机/能力矩阵
     server.py              # 本地薄服务：托管控制台 + JSON API（subprocess 调 forge）
+    mcp-server.py          # MCP stdio 服务（27 工具，subprocess 调 forge）
     smoke.py               # 一键端到端冒烟
+  tests/                   # 89 用例：forge / server / mcp / contract
+  docs/
+    api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
   web/
     console.html           # Web 控制台（单文件，原生 JS）
 ```
@@ -132,10 +182,18 @@ merge / deprecate）必须经人批准。哪些自动，规则文件说了算，
 | `delete-project --name X --confirm X` | 删除项目（不可恢复，default 不可删，未关闭场景集拒删） | 维护者 |
 | `propose --json '{...}'` | 新建提案（七字段校验，缺字段拒收） | 场景管理智能体 |
 | `pending` | 列出待审提案 | 人 / Web |
-| `list --status active` | 按状态过滤活库 | 只读 |
-| `build-suite` | 按规则组卷（失败优先→画像保底→轴配比） | 场景管理智能体 |
-| `derive --suite SUITE-x` | 从场景集派生需求卡 | 需求发生智能体 |
+| `list --status active [--limit N --offset M]` | 按状态过滤活库（并置画像名/任务轴名，支持分页） | 只读 |
+| `personas` / `grid` | 画像清单 / 网格原文 | 只读 |
+| `scenario-detail --scenario SC-x` | 场景详情（卡+画像+判据+台账+场景集） | 只读 |
+| `suite-detail --suite SUITE-x` | 场景集详情 | 只读 |
+| `ledger [--limit N --offset M]` | 台账窗口（默认最近 200 条，带 event_id） | 只读 |
+| `contract [--out 路径]` / `enums` | 导出契约 / 枚举字典 | 接入前自省 |
+| `build-suite [--client-ref K]` | 按规则组卷（失败优先→画像保底→轴配比） | 场景管理智能体 |
+| `derive --suite SUITE-x` | 从场景集派生需求卡（已派生则返回既有） | 需求发生智能体 |
+| `demand-status --demand DM-x --actor A` | 需求卡流转（derived→claimed→delivered→evaluated） | 开发/评估智能体 |
 | `report --scenario SC-x --evidence '{...}'` | 挂评估证据，F1/F2 自动产回写提案 | 评估智能体 |
+| `close-suite --suite SUITE-x [--note ...]` | 关轮：回写成员评估结论 | 场景管理智能体 |
+| `check` | 一致性巡检（孤儿引用/网格不一致/悬空场景集） | 只读 |
 | `approve --pr PR-xxxx` | 人批准，提案提交入活库并记台账 | **人（经 Web）** |
 | `reject --pr PR-xxxx --reason ...` | 人驳回，理由记台账 | **人（经 Web）** |
 | `stats` | 覆盖率/状态分布/待审数/场景集 | 所有角色 |
@@ -190,5 +248,8 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
 - v0.1（8dd4dc1）：MVP——forge.py 全子命令 + 薄服务 + 控制台
 - v0.2（f143129）：多项目支持
 - v0.3（68025d8）：default 项目建库（15 场景 100% 覆盖），修复组卷画像保底被 cap 截断
+- v0.7：智能体接入友好性整改——契约单点（contract.py + OpenAPI + docs/api-schema.json）、
+  三端能力对齐（HTTP 补 check/demand-status/close-suite；MCP 补 6 读/管理 + 2 自省）、
+  结构化错误码、幂等键、分页、写响应回传台账事件 id、健康/能力自省端点、token/CORS 边界
 
 > AI生成

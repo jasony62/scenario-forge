@@ -95,18 +95,63 @@ class TestMCPProtocol(unittest.TestCase):
         r = self.client.rpc("tools/list")
         tools = r["result"]["tools"]
         names = {t["name"] for t in tools}
-        # 全部工具在列
+        # 全部工具在列（含接入友好性整改新增的读/自省工具）
         expected = {"sf_projects", "sf_new_project", "sf_stats", "sf_check",
                     "sf_list_scenarios", "sf_propose", "sf_pending", "sf_approve",
                     "sf_reject", "sf_build_suite", "sf_derive", "sf_demands",
                     "sf_demand_status", "sf_report", "sf_close_suite",
                     "sf_add_persona", "sf_set_grid", "sf_init_rubric",
-                    "sf_delete_project"}
+                    "sf_delete_project", "sf_rename_project",
+                    "sf_scenario_detail", "sf_personas", "sf_grid", "sf_ledger",
+                    "sf_suite_detail", "sf_contract", "sf_enums"}
         self.assertTrue(expected <= names, f"缺工具: {expected - names}")
         for t in tools:
             self.assertIn("inputSchema", t)
             self.assertIn("description", t)
             self.assertIn("readOnlyHint", t["annotations"])  # 注解齐全
+
+    def test_structured_content_and_is_error(self):
+        # P1-4：structuredContent 直接给结构化对象，isError 标志可用
+        r = self.client.call("sf_stats", {"project": TEST_PROJECT})
+        sc = r["result"]["structuredContent"]
+        self.assertTrue(r["result"]["isError"] is False)
+        self.assertEqual(sc["result"]["project"], TEST_PROJECT)
+        # 失败：isError=true + 结构化错误码
+        r = self.client.call("sf_approve", {"project": TEST_PROJECT,
+                                            "pr_id": "PR-9999"})
+        self.assertTrue(r["result"]["isError"] is True)
+        sc = r["result"]["structuredContent"]
+        self.assertEqual(sc["error"]["code"], "NOT_FOUND")
+
+    def test_new_read_tools_available(self):
+        # P0-2：MCP 补齐的读能力（场景详情/画像/网格/台账）经过 MCP 可用
+        d = self.client.payload(self.client.call("sf_personas", {"project": TEST_PROJECT}))
+        self.assertTrue(d["result"]["personas"])
+        d = self.client.payload(self.client.call("sf_grid", {"project": TEST_PROJECT}))
+        self.assertIn("cells", d["result"])
+        d = self.client.payload(self.client.call("sf_ledger", {"project": TEST_PROJECT,
+                                                                "limit": "2"}))
+        self.assertLessEqual(d["result"]["count"], 2)
+        # 建一个场景再查详情（详情工具此前在 MCP 缺失）
+        d = self.client.payload(self.client.call("sf_propose", {"project": TEST_PROJECT, "payload": {
+            "op": "new_scenario", "proposed_by": "mcp-test",
+            "scenario": {"id": "SC-702", "persona_anchor": "P-001", "task": "MCP 详情场景",
+                         "expected_outcome": "x", "failure_modes": ["y"],
+                         "acceptance_ref": "rubric-v1#D1", "status": "active",
+                         "task_axis": "T1"}}}))
+        pr = d["result"]["pr_id"]
+        self.client.call("sf_approve", {"project": TEST_PROJECT, "pr_id": pr})
+        d = self.client.payload(self.client.call(
+            "sf_scenario_detail", {"project": TEST_PROJECT, "scenario_id": "SC-702"}))
+        self.assertEqual(d["result"]["scenario"]["id"], "SC-702")
+        # 自省工具
+        d = self.client.payload(self.client.call("sf_enums"))
+        self.assertIn("proposal_ops", d["result"])
+
+    def test_integer_params_validated(self):
+        r = self.client.call("sf_ledger", {"project": TEST_PROJECT, "limit": "abc"})
+        self.assertIn("error", r)
+        self.assertIn("整数", r["error"]["message"])
 
     def test_readonly_tools_call(self):
         d = self.client.payload(self.client.call("sf_projects"))

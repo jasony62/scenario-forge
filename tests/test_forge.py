@@ -53,7 +53,11 @@ class ForgeTestBase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)  # 幂等清残留
+        # 强制清理残留（含上次失败留下的未关闭场景集，delete-project 会拒删）
+        run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
+        if PDIR.exists():
+            import shutil
+            shutil.rmtree(PDIR)
         rc, out, _ = run("new-project", "--name", TEST_PROJECT)
         assert rc == 0, f"建测试项目失败: {out}"
         rc, _, _ = run("--project", TEST_PROJECT, "add-persona",
@@ -485,6 +489,176 @@ class TestReportAndStats(ForgeTestBase):
         # 恢复
         g["cells"][key].append(victim)
         gp.write_text(json.dumps(g, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+class TestAgentAccess(ForgeTestBase):
+    """智能体接入友好性整改（P0/P1）：契约导出 / 结构化错误码 / 幂等 / 分页 / 关联 id。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # 本类前置：建 3 个 active 场景（本类在字母序上最先跑，需自备组卷/台账素材）
+        for sid, axis in (("SC-860", "T1"), ("SC-861", "T2"), ("SC-862", "T3")):
+            rc, out, err = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+                "op": "new_scenario", "proposed_by": "agent-test",
+                "scenario": {"id": sid, "persona_anchor": "P-001", "task": f"接入前置 {sid}",
+                             "expected_outcome": "可判定", "failure_modes": ["卡点"],
+                             "acceptance_ref": "rubric-v1#D1", "status": "active",
+                             "task_axis": axis}}, ensure_ascii=False))
+            assert rc == 0, err
+            rc, out, err = run("--project", TEST_PROJECT, "approve", "--pr", out["pr_id"])
+            assert rc == 0, err
+
+    def _mk_scenario(self, sid, persona="P-001", axis="T1"):
+        rc, out, err = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "proposed_by": "agent-test",
+            "scenario": {"id": sid, "persona_anchor": persona, "task": f"接入测试 {sid}",
+                         "expected_outcome": "可判定", "failure_modes": ["卡点"],
+                         "acceptance_ref": "rubric-v1#D1", "status": "active",
+                         "task_axis": axis}}, ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        pr_id = out["pr_id"]
+        rc, out, err = run("--project", TEST_PROJECT, "approve", "--pr", pr_id)
+        self.assertEqual(rc, 0, err)
+        return out
+
+    def test_contract_and_enums_commands(self):
+        rc, out, err = run("contract")
+        self.assertEqual(rc, 0, err)
+        self.assertGreaterEqual(len(out["endpoints"]), 30)
+        self.assertIn("openapi", out)
+        self.assertTrue(out["capabilities"]["aligned"])
+        rc, out, err = run("enums")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("proposal_ops", out)
+        self.assertIn("F1", out["enums"]["failure_level"])
+
+    def test_sferr_error_code_lines(self):
+        # 缺字段 → MISSING_FIELD，stderr 有 [SFERR] 机器行 + details.missing
+        rc, out, err = run("--project", TEST_PROJECT, "propose", "--json",
+                           json.dumps({"op": "new_scenario",
+                                       "scenario": {"id": "SC-851"}}))
+        self.assertNotEqual(rc, 0)
+        sferr = [l for l in err.splitlines() if l.startswith("[SFERR]")]
+        self.assertTrue(sferr, err)
+        e = json.loads(sferr[0][len("[SFERR]"):])
+        self.assertEqual(e["code"], "MISSING_FIELD")
+        self.assertTrue(e["details"].get("missing"))
+        # 不存在项目 → NOT_FOUND
+        rc, _, err = run("--project", "definitely-missing", "stats")
+        self.assertNotEqual(rc, 0)
+        e = json.loads([l for l in err.splitlines() if l.startswith("[SFERR]")][0][7:])
+        self.assertEqual(e["code"], "NOT_FOUND")
+        # 冲突 → CONFLICT（场景已入库后重复提案）
+        self._mk_scenario("SC-855")
+        rc, _, err = run("--project", TEST_PROJECT, "propose", "--json",
+                         json.dumps({"op": "new_scenario", "scenario": {
+                             "id": "SC-855", "persona_anchor": "P-001", "task": "x",
+                             "expected_outcome": "x", "failure_modes": ["x"],
+                             "acceptance_ref": "rubric-v1#D1", "status": "active",
+                             "task_axis": "T1"}}))
+        self.assertNotEqual(rc, 0)
+        e = json.loads([l for l in err.splitlines() if l.startswith("[SFERR]")][0][7:])
+        self.assertEqual(e["code"], "CONFLICT")
+
+    def test_propose_client_ref_idempotent(self):
+        self._mk_scenario("SC-850")
+        payload = {"op": "append_failure_mode", "scenario_id": "SC-850",
+                   "failure_mode": "幂等测试-不应重复", "proposed_by": "agent",
+                   "client_ref": "idem-run-001"}
+        # append_failure_mode 命中自动生效；同 client_ref 再提交应返回既有（duplicate）
+        rc, out, err = run("--project", TEST_PROJECT, "propose", "--json",
+                           json.dumps(payload, ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        first = out
+        rc, out, err = run("--project", TEST_PROJECT, "propose", "--json",
+                           json.dumps(payload, ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out.get("duplicate"))
+        self.assertEqual(out["pr_id"], first["pr_id"])
+        # 不重复追加失败模式
+        card = card_read("SC-850")
+        self.assertEqual(card["failure_modes"].count("幂等测试-不应重复"), 1)
+
+    def test_propose_response_carries_approval_hint(self):
+        rc, out, err = run("--project", TEST_PROJECT, "propose", "--json",
+                           json.dumps({"op": "new_scenario", "proposed_by": "t",
+                                       "scenario": {"id": "SC-852", "persona_anchor": "P-001",
+                                                    "task": "提示字段", "expected_outcome": "x",
+                                                    "failure_modes": ["x"],
+                                                    "acceptance_ref": "rubric-v1#D1",
+                                                    "status": "candidate", "task_axis": "T1"}},
+                                  ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(out["duplicate"])
+        self.assertEqual(out["approval_required"], "human")
+        self.assertIn("approve", out["next"])
+
+    def test_write_response_ledger_event(self):
+        out = self._mk_scenario("SC-853")
+        self.assertTrue(str(out["ledger_event"]).startswith("LE-"))
+        rc, out, err = run("--project", TEST_PROJECT, "ledger", "--limit", "5")
+        self.assertEqual(rc, 0)
+        has_new = any(e.get("event_id", "").startswith("LE-") for e in out["entries"])
+        self.assertTrue(has_new)
+        self.assertLessEqual(out["count"], 5)
+
+    def test_ledger_pagination(self):
+        rc, all_, _ = run("--project", TEST_PROJECT, "ledger", "--limit", "1000")
+        self.assertEqual(rc, 0)
+        total = all_["total"]
+        self.assertGreaterEqual(total, 4)
+        rc, out, _ = run("--project", TEST_PROJECT, "ledger", "--limit", "2", "--offset", "1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["total"], total)
+        self.assertEqual(out["count"], min(2, total - 1))
+        self.assertEqual(out["offset"], 1)
+        # offset=1 的末条应等于全量倒数的第二条（窗口内保持时间升序）
+        self.assertEqual(out["entries"][-1], all_["entries"][-2])
+        self.assertTrue(out["truncated"])
+
+    def test_build_suite_client_ref_idempotent(self):
+        rc, first, err = run("--project", TEST_PROJECT, "build-suite",
+                             "--client-ref", "suite-idem-001")
+        self.assertEqual(rc, 0, err)
+        rc, again, err = run("--project", TEST_PROJECT, "build-suite",
+                             "--client-ref", "suite-idem-001")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(again["suite_id"], first["suite_id"])
+
+    def test_derive_duplicate_returns_existing(self):
+        rc, suite, _ = run("--project", TEST_PROJECT, "build-suite")
+        self.assertEqual(rc, 0)
+        rc, first, _ = run("--project", TEST_PROJECT, "derive", "--suite", suite["suite_id"])
+        self.assertEqual(rc, 0)
+        rc, again, _ = run("--project", TEST_PROJECT, "derive", "--suite", suite["suite_id"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(sorted(again["demands"]), sorted(first["demands"]))
+        rc, _, _ = run("--project", TEST_PROJECT, "close-suite", "--suite", suite["suite_id"])
+
+    def test_read_commands_with_names(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "list", "--limit", "5")
+        self.assertEqual(rc, 0)
+        self.assertLessEqual(out["count"], 5)
+        self.assertTrue(all("persona_name" in it and "task_axis" in it
+                            for it in out["scenarios"]))
+        rc, out, _ = run("--project", TEST_PROJECT, "personas")
+        self.assertEqual(rc, 0)
+        self.assertTrue(all("anchor" in p for p in out["personas"]))
+        rc, out, _ = run("--project", TEST_PROJECT, "grid")
+        self.assertEqual(rc, 0)
+        self.assertIn("cells", out)
+        rc, out, _ = run("--project", TEST_PROJECT, "scenario-detail",
+                         "--scenario", "SC-850")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["scenario"]["id"], "SC-850")
+        self.assertIn("persona", out)
+        rc, _, err = run("--project", TEST_PROJECT, "scenario-detail",
+                         "--scenario", "SC-999")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("NOT_FOUND", err)
 
 
 def cleanup_test_project():

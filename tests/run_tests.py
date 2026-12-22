@@ -10,9 +10,10 @@
 本套件是按功能域拆分的单元/接口测试，两者互补。
 """
 
+import re
+import shutil
 import subprocess
 import sys
-import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,14 +21,19 @@ TEST_PROJECTS = ["unittest-tmp", "unittest-srv", "unittest-srv2", "unittest-srv3
                  "unittest-srv4", "unittest-mcp", "unittest-empty", "unittest-ren",
                  "unittest-ren2"]
 
+SUITES = ("test_forge", "test_server", "test_mcp", "test_contract")
+
 
 def run_suite(module, verbose=False):
     cmd = [sys.executable, f"tests/{module}.py"]
     if verbose:
         cmd.append("-v")
     print(f"\n===== {module} =====")
-    r = subprocess.run(cmd, cwd=ROOT, timeout=300)
-    return r.returncode
+    r = subprocess.run(cmd, cwd=ROOT, timeout=300, capture_output=True, text=True)
+    outp = (r.stdout + r.stderr).strip()
+    print(outp)
+    m = re.search(r"Ran (\d+) tests?", outp)
+    return r.returncode, (int(m.group(1)) if m else 0)
 
 
 def cleanup():
@@ -41,15 +47,18 @@ def cleanup():
 def main():
     verbose = "-v" in sys.argv
     failures = 0
-    for module in ("test_forge", "test_server", "test_mcp"):
-        if run_suite(module, verbose) != 0:
+    counts = []
+    for module in SUITES:
+        rc, n = run_suite(module, verbose)
+        counts.append(f"{module.split('_')[-1]} {n}")
+        if rc != 0:
             failures += 1
     cleanup()
     print("\n" + "=" * 44)
     if failures:
         print(f"测试未全过：{failures} 个套件有失败")
         sys.exit(1)
-    print("全部测试通过（forge 38 + server 14 + mcp 10）")
+    print("全部测试通过（" + " + ".join(counts) + "）")
     print("测试项目残留已清理")
 
 
