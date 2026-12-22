@@ -643,8 +643,8 @@ def cmd_close_suite(proj, args):
     if not suite_path.exists():
         die(f"场景集 {args.suite} 不存在")
     suite = load_json(suite_path)
-    if suite.get("status") != "consumed":
-        die(f"场景集 {args.suite} 状态为 {suite.get('status')}，仅 consumed 状态可关轮")
+    if suite.get("status") not in ("built", "consumed"):
+        die(f"场景集 {args.suite} 状态为 {suite.get('status')}，仅 built/consumed 状态可关轮")
     suite["status"] = "closed"
     suite["closed_at"] = now_iso()
     if args.note:
