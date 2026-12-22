@@ -477,17 +477,21 @@ async function loadGrid() {
     <tr><td><b>${esc(t.id)}</b></td><td>${esc(t.name)}</td>
     <td>权重 ${esc(String(t.weight))}（组卷配比）</td></tr>`).join('');
   $('#axis-list').innerHTML = `
-    <div style="margin:8px 12px 4px;font-size:13px"><b>任务轴${(grid.task_axis||[]).length ? '（' + grid.task_axis.length + ' 档）' : ''}</b>${(grid.task_axis||[]).length ? '' : '：<span style="color:var(--sub)">未设置——点上方「① 设任务轴」'}</span></div>
+    <div style="margin:8px 12px 4px;font-size:13px"><b>任务轴${(grid.task_axis||[]).length ? '（' + grid.task_axis.length + ' 档）' : '：<span style="color:var(--sub)">未设置——点上方「设任务轴」</span>'}</b></div>
     ${axisRows ? `<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin:2px 0 8px">
       ${axisRows.replace(/<tr>/g,'<tr style="border-top:1px solid var(--line)">').replace(/<td>/g,'<td style="padding:6px 10px;vertical-align:top">')}</table>` : ''}`;
   const personaRows = (personas.personas||[]).map(p => `
     <tr><td><b>${esc(p.id)}</b></td><td>${esc(p.name||'')}</td>
     <td>锚点：${esc(p.anchor||'')}</td>
-    <td>负面属性：${esc(p.negative||'无')}</td></tr>`).join('');
+    <td>负面属性：${esc(p.negative||'无')}</td>
+    <td style="white-space:nowrap"><button class="btn" style="padding:1px 8px;font-size:12px" onclick="uiEditPersona('${esc(p.id)}')">改</button>
+        <button class="btn no" style="padding:1px 8px;font-size:12px;margin-left:4px" onclick="uiDeletePersona('${esc(p.id)}')">删</button></td></tr>`).join('');
   $('#persona-list').innerHTML = `
-    <div style="margin:8px 12px 4px;font-size:13px"><b>画像清单${personas.personas.length ? '（' + personas.personas.length + ' 个）' : ''}</b>${personas.personas.length ? '' : '：<span style="color:var(--sub)">尚未添加——任务轴就绪后点「② ＋ 加画像」'}</span>}</div>
+    <div style="margin:8px 12px 4px;font-size:13px"><b>画像清单${personas.personas.length ? '（' + personas.personas.length + ' 个）' : '：<span style="color:var(--sub)">尚未添加——任务轴就绪后点「② ＋ 加画像」</span>'}</b></div>
     ${personaRows ? `<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin:2px 0 10px">
-      ${personaRows.replace(/<tr>/g,'<tr style="border-top:1px solid var(--line)">').replace(/<td>/g,'<td style="padding:6px 10px;vertical-align:top">')}</table>` : ''}`;
+      <tr style="border-top:1px solid var(--line)"><th style="text-align:left;padding:6px 10px">编号</th><th style="text-align:left;padding:6px 10px">名称</th><th style="text-align:left;padding:6px 10px">定义</th><th style="text-align:left;padding:6px 10px">负面属性</th><th style="text-align:left;padding:6px 10px">操作</th></tr>
+      ${personaRows.replace(/<tr>/g,'<tr style="border-top:1px solid var(--line)">').replace(/<td>/g,'<td style="padding:6px 10px;vertical-align:top">').replace(/<td style="white-space:nowrap">/g,'<td style="padding:6px 10px;vertical-align:top;white-space:nowrap">')}
+      </table>` : ''}`;
   const wrap = $('#grid-cells'); wrap.innerHTML = '';
   const axisReady = (grid.task_axis || []).length > 0;
   const personaReady = (grid.persona_axis || []).length > 0;
@@ -549,20 +553,103 @@ $('#persona-add-btn').onclick = async () => {
   } catch(e) { toast('添加失败：'+e.message); }
 };
 $('#grid-set-btn').onclick = async () => {
+  // 结构化编辑任务轴：逐档一行（名称 + 权重），可增删档、可改 id
   const cur = (await api('/api/grid')).task_axis;
-  const curStr = cur.map(t=>`${t.id}:${t.name}:${t.weight}`).join(',');
-  const v = await modal('设任务轴',
-    `<div>任务轴（id:名称:权重，逗号分隔）：</div>
-     <input type="text" id="m-g-tasks" placeholder="T1:核心:5,T2:周边:3" value="${esc(curStr)}">
-     <div style="margin-top:8px;font-size:12px;color:var(--sub)">保存后网格按新轴重建（现有挂格保留在对应格）。</div>`,
-    { okText: '保存', validate: f => /^T\d+:[^:]+:\d+(,T\d+:[^:]+:\d+)*$/.test(f['m-g-tasks'].replace(/\s/g,'')) ? '' : '格式如 T1:核心:5,T2:周边:3',
-      valueGetter: f => f['m-g-tasks'].replace(/\s/g,'') });
+  const rowHtml = t => `
+    <div class="axis-row" style="display:flex;gap:6px;align-items:center;margin:6px 0">
+      <input type="text" class="ax-id" placeholder="T1" value="${esc(t.id)}" style="width:64px;padding:6px;font-size:13px;border:1px solid var(--line);border-radius:4px">
+      <input type="text" class="ax-name" placeholder="档位名称，如 核心" value="${esc(t.name)}" style="flex:1;min-width:0;padding:6px;font-size:13px;border:1px solid var(--line);border-radius:4px">
+      <input type="text" class="ax-w" placeholder="权重" value="${esc(String(t.weight))}" style="width:56px;padding:6px;font-size:13px;border:1px solid var(--line);border-radius:4px">
+      <button class="btn no" title="删除此档" style="padding:4px 8px">✕</button>
+    </div>`;
+  const collect = () => [...document.querySelectorAll('#modal-body .axis-row')].map((r, i) => {
+    const g = c => r.querySelector('.' + c).value.trim();
+    return {id: g('ax-id'), name: g('ax-name'), w: g('ax-w')};
+  });
+  const v = await modal('设任务轴（逐档编辑）',
+    `<div style="font-size:12.5px;color:var(--sub);margin-bottom:6px">每一档是一类任务的重要度分层（核心/周边/边缘…），权重只用于组卷抽题配比。改完保存即重建网格；<b>删除某档时若仍有未淘汰场景挂在该档，会被拒绝</b>并通过提案方式告知要先迁场景。</div>
+     <div id="ax-rows">${(cur.length ? cur : [{id:'T1',name:'核心',weight:5},{id:'T2',name:'周边',weight:3}]).map(rowHtml).join('')}</div>
+     <button class="btn" id="ax-add" style="padding:4px 12px;font-size:12.5px;margin-top:2px">＋ 加一档</button>`,
+    { okText: '保存',
+      validate: () => {
+        const rows = collect();
+        if (!rows.length) return '至少保留一档';
+        const ids = rows.map(r => r.id);
+        if (ids.some(i => !/^T\d+$/.test(i))) return '档位 id：须为 T+数字（如 T1、T2）';
+        if (new Set(ids).size !== ids.length) return '档位 id 不能重复';
+        if (rows.some(r => !r.name)) return '档位名称：不能为空';
+        if (rows.some(r => !/^\d+$/.test(r.w) || +r.w < 1)) return '权重：须为 ≥1 的整数';
+        return '';
+      },
+      valueGetter: () => collect() });
   if (!v) return;
+  const tasks = v.map(r => `${r.id}:${r.name}:${r.w}`).join(',');
   try {
     await api('/api/set-grid', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({project: PROJECT, tasks: v.replace(/\s/g,'')})});
+      body: JSON.stringify({project: PROJECT, tasks})});
     toast('任务轴已更新'); loadGrid();
-  } catch(e) { toast('设置失败：'+e.message); }
+  } catch(e) { toast('更新失败：'+e.message, 5000); }
+};
+// 模态框内的动态行交互（加档 / 删档）
+window.addEventListener('click', e => {
+  const btn = e.target.closest('#modal-body #ax-add, #modal-body .axis-row .btn.no');
+  if (!btn) return;
+  if (btn.id === 'ax-add') {
+    const n = document.querySelectorAll('#modal-body .axis-row').length + 1;
+    const div = document.createElement('div');
+    div.innerHTML = rowHtmlInsert(n).trim();
+    document.getElementById('ax-rows').appendChild(div.firstChild);
+    div.querySelector('.ax-name').focus();
+  } else {
+    const rows = document.querySelectorAll('#modal-body .axis-row');
+    if (rows.length <= 1) { toast('至少保留一档'); return; }
+    btn.closest('.axis-row').remove();
+  }
+});
+const rowHtmlInsert = n => `
+  <div class="axis-row" style="display:flex;gap:6px;align-items:center;margin:6px 0">
+    <input type="text" class="ax-id" placeholder="T${n}" value="T${n}" style="width:64px;padding:6px;font-size:13px;border:1px solid var(--line);border-radius:4px">
+    <input type="text" class="ax-name" placeholder="档位名称，如 核心" style="flex:1;min-width:0;padding:6px;font-size:13px;border:1px solid var(--line);border-radius:4px">
+    <input type="text" class="ax-w" placeholder="权重" value="3" style="width:56px;padding:6px;font-size:13px;border:1px solid var(--line);border-radius:4px">
+    <button class="btn no" title="删除此档" style="padding:4px 8px">✕</button>
+  </div>`;
+
+// ---- 画像改 / 删（更新走 update-persona，删除有锚定防护）
+window.uiEditPersona = async (pid) => {
+  const ps = await api('/api/personas');
+  const p = (ps.personas||[]).find(x => x.id === pid);
+  if (!p) { toast('画像不存在（可能已删除）'); loadGrid(); return; }
+  const v = await modal(`改画像 ${pid}`,
+    `<div style="font-size:12.5px;color:var(--sub);margin-bottom:6px">改名会自动同步网格行；场景卡不动（锚定的是编号 ${esc(pid)}）。</div>
+     <div>显示名：</div><input type="text" id="m-pe-name" value="${esc(p.name||'')}">
+     <div style="margin-top:10px">锚点描述：</div><input type="text" id="m-pe-anchor" value="${esc(p.anchor||'')}">
+     <div style="margin-top:10px">负面属性（逗号分隔）：</div><input type="text" id="m-pe-neg" value="${esc(p.negative && p.negative !== '无' ? p.negative : '')}" placeholder="如 不慢术语,耐心有限">`,
+    { okText: '保存' });
+  if (!v) return;
+  const body = {project: PROJECT, persona_id: pid};
+  if ($('#m-pe-name').value.trim() !== (p.name||'')) body.name = $('#m-pe-name').value.trim();
+  if ($('#m-pe-anchor').value.trim() !== (p.anchor||'')) body.anchor = $('#m-pe-anchor').value.trim();
+  const negVal = $('#m-pe-neg').value.trim();
+  const oldNeg = (p.negative === '无' || !p.negative) ? '' : p.negative;
+  if (negVal !== oldNeg) body.negative = negVal;
+  if (!body.name && !body.anchor && !('negative' in body)) { toast('没有改动'); return; }
+  try {
+    const r = await api('/api/update-persona', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body)});
+    toast(`画像已更新（${r.changed.join('、')}）`); loadGrid();
+  } catch(e) { toast('更新失败：'+e.message, 5000); }
+};
+window.uiDeletePersona = async (pid) => {
+  const ok = await modal(`删画像 ${pid}`,
+    `<div>删除后画像文件与网格行一并移除；<b>若仍有未淘汰场景锚定此画像会被拒绝</b>（先迁场景或软淘汰）。</div>
+     <div style="margin-top:8px;font-size:12.5px;color:var(--sub)">编号按剩余画像顺延分配；因删除要求无场景锚定，不存在悬空引用。</div>`,
+    { okText: '删除', okClass: 'no' });
+  if (!ok) return;
+  try {
+    await api('/api/delete-persona', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({project: PROJECT, persona_id: pid})});
+    toast('画像已删除'); loadGrid();
+  } catch(e) { toast('删除被拒：'+e.message, 6000); }
 };
 
 // ---- 场景库

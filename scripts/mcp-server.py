@@ -395,6 +395,39 @@ TOOLS = [
         "annotate": "read",
         "args": lambda kw: ["--project", kw.get("project") or "default", "rubrics"],
     },
+    {
+        "name": "sf_update_persona",
+        "description": "改画像：名称/锚点/负面属性任选其一。改名时自动迁移网格 persona_axis "
+                       "与 cells 键（场景卡不受影响，锚定的是 P 编号）。"
+                       "返回 {ok,persona_id,changed:[改了哪些字段],ledger_event}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "persona_id": _p("persona_id", "画像编号，如 P-001"),
+            "name": _p("name", "新显示名（不改留空）"),
+            "anchor": _p("anchor", "新锚点描述（不改留空）"),
+            "negative": _p("negative", "新负面属性（逗号分隔；传空串清空）"),
+        }, "required": ["persona_id"]},
+        "annotate": "write",
+        "args": lambda kw: _cli_args(["update-persona"],
+                      {"project": ["--project"], "persona_id": ["--persona-id"],
+                       "name": ["--name"], "anchor": ["--anchor"],
+                       "negative": ["--negative"]}, kw),
+    },
+    {
+        "name": "sf_delete_persona",
+        "description": "删画像（文件 + 网格行）。有 active/candidate/covered 场景锚定时返回 "
+                       "CONFLICT 并列出场景；确认知情可传 force='force' 越过（场景会悬空，"
+                       "须自行处理）。返回 {ok,persona_id,name,forced,holding_scenarios,ledger_event}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "persona_id": _p("persona_id", "画像编号，如 P-001"),
+            "force": _p("force", "确认知情越过锚定检查时传 force"),
+        }, "required": ["persona_id"]},
+        "annotate": "human",
+        "args": lambda kw: _cli_args(["delete-persona"],
+                      {"project": ["--project"], "persona_id": ["--persona-id"],
+                       "force": ["--force"]}, kw),
+    },
 ]
 
 

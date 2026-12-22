@@ -1424,6 +1424,92 @@ def cmd_add_persona(proj, args):
                       "ledger_event": ev["event_id"]}, ensure_ascii=False))
 
 
+def _persona_name_from_file(pm_path):
+    lines = pm_path.read_text(encoding="utf-8").splitlines()
+    m = re.match(r"#\s*(P-\d+)\s+(.*)", lines[0].strip() if lines else "")
+    return m.group(2).strip() if m else ""
+
+
+def cmd_update_persona(proj, args):
+    """改画像：名称/锚点/负面属性任选改；改名时同步迁移网格轴与 cells 键。"""
+    pm = proj.personas / f"{args.persona_id}.md"
+    if not pm.exists():
+        die(f"画像 {args.persona_id} 不存在", "NOT_FOUND")
+    if not args.name and not args.anchor and args.negative is None:
+        die("update-persona 至少传 --name / --anchor / --negative 之一", "MISSING_FIELD",
+            {"missing": ["name|anchor|negative"]})
+    lines = [l for l in pm.read_text(encoding="utf-8").splitlines() if l.strip()]
+    old_name = _persona_name_from_file(pm)
+    out, changed = [], []
+    for ln in lines:
+        if ln.startswith("# ") and args.name:
+            out.append(f"# {args.persona_id} {args.name}")
+            changed.append("name")
+        elif ln.startswith("- 画像锚点：") and args.anchor:
+            out.append(f"- 画像锚点：{args.anchor}")
+            changed.append("anchor")
+        elif ln.startswith("- 负面属性：") and args.negative is not None:
+            out.append(f"- 负面属性：{'、'.join(a.strip() for a in args.negative.split(',') if a.strip()) or '无'}")
+            changed.append("negative")
+        else:
+            out.append(ln)
+    pm.write_text("\n".join(out) + "\n", encoding="utf-8")
+    # 改名：网格 persona_axis 与 cells 键同步迁移；场景卡不动（锚定的是 P 编号）
+    if "name" in changed and old_name and args.name and old_name != args.name:
+        grid = load_json(proj.grid)
+        axis = grid.get("persona_axis", [])
+        cells = grid.setdefault("cells", {})
+        if old_name in axis:
+            axis[axis.index(old_name)] = args.name
+        for tid in [t["id"] for t in grid.get("task_axis", [])]:
+            old_key, new_key = f"{old_name}|{tid}", f"{args.name}|{tid}"
+            if old_key in cells and old_key != new_key:
+                cells[new_key] = cells.pop(old_key)
+        dump_json(proj.grid, grid)
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
+                              "reason": f"update_persona {args.persona_id} ({','.join(changed)})",
+                              "evidence_ref": args.persona_id})
+    print(json.dumps({"ok": True, "persona_id": args.persona_id,
+                      "changed": changed, "ledger_event": ev["event_id"]},
+                     ensure_ascii=False))
+
+
+def cmd_delete_persona(proj, args):
+    """删画像：文件 + 网格行；有未淘汰场景锚定时拒删（--force force 可越过，后果自负）。"""
+    pm = proj.personas / f"{args.persona_id}.md"
+    if not pm.exists():
+        die(f"画像 {args.persona_id} 不存在", "NOT_FOUND")
+    old_name = _persona_name_from_file(pm)
+    holders = [sid for sid in list_scenario_ids(proj)
+               for sc in [read_scenario(proj, sid)]
+               if sc.get("persona_anchor") == args.persona_id
+               and sc.get("status") in ("active", "candidate", "covered")]
+    if holders and args.force != "force":
+        die(f"画像 {args.persona_id} 被 {len(holders)} 个未淘汰场景锚定（{'、'.join(holders[:5])}），"
+            f"先迁走（update_scenario 改锚点）或软淘汰；确认连带影响请加 --force force",
+            "CONFLICT", {"holding_scenarios": holders})
+    pm.unlink(missing_ok=True)
+    # 网格行拆除（按原名；名字取不到时保留轴并提示）
+    row_removed = False
+    if old_name:
+        grid = load_json(proj.grid)
+        axis = grid.get("persona_axis", [])
+        if old_name in axis:
+            axis.remove(old_name)
+        for tid in [t["id"] for t in grid.get("task_axis", [])]:
+            grid.setdefault("cells", {}).pop(f"{old_name}|{tid}", None)
+        dump_json(proj.grid, grid)
+        row_removed = True
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "deleted", "scenario_id": "",
+                              "reason": f"delete_persona {args.persona_id} {old_name}"
+                                        + ("（force）" if holders else ""),
+                              "evidence_ref": args.persona_id})
+    print(json.dumps({"ok": True, "persona_id": args.persona_id, "name": old_name,
+                      "grid_row_removed": row_removed,
+                      "forced": bool(holders), "holding_scenarios": holders,
+                      "ledger_event": ev["event_id"]}, ensure_ascii=False))
+
+
 def cmd_set_grid(proj, args):
     """设置任务轴与网格（免手编 JSON）：--tasks "T1:核心:5,T2:周边:3,T3:边缘:2"。"""
     if not args.tasks:
@@ -1439,6 +1525,22 @@ def cmd_set_grid(proj, args):
                 {"field": "tasks", "bad_item": chunk})
         new_axis.append({"id": parts[0], "name": parts[1], "weight": int(parts[2])})
     old_ids = {t["id"] for t in grid.get("task_axis", [])}
+    new_ids = {t["id"] for t in new_axis}
+    # 删档防护：被退役的轴档若格内有未淘汰场景，拒收（防孤儿引用）
+    dropped = old_ids - new_ids
+    if dropped:
+        cells = grid.get("cells", {})
+        for key, ids in cells.items():
+            sid_axis = key.split("|")[-1]
+            if sid_axis in dropped:
+                active = [s for s in ids
+                          for sc in [read_scenario(proj, s)]
+                          if sc and sc.get("status") in ("active", "candidate", "covered")]
+                if active:
+                    die(f"轴档 {sorted(dropped)} 将被删除，但格子 {key} 仍有未淘汰场景 "
+                        f"（{'、'.join(active[:5])}）。先把它们迁到其他轴档"
+                        f"（update_scenario 提案）或软淘汰", "CONFLICT",
+                        {"dropped_axis": sorted(dropped), "cell": key, "scenarios": active})
     grid["task_axis"] = new_axis
     # 重建 cells：保留已有画像轴，新轴补空格
     cells = {}
@@ -1511,6 +1613,18 @@ def main():
     p.add_argument("--anchor", required=True, help="画像锚点描述")
     p.add_argument("--negative", default="", help="负面属性，逗号分隔，如 不慢术语,耐心有限")
     p.set_defaults(func=cmd_add_persona)
+
+    p = sub.add_parser("update-persona", help="改画像（名称/锚点/负面属性；改名自动迁移网格）")
+    p.add_argument("--persona-id", required=True, dest="persona_id", help="画像编号，如 P-001")
+    p.add_argument("--name", default="", help="新显示名")
+    p.add_argument("--anchor", default="", help="新锚点描述")
+    p.add_argument("--negative", default=None, help="新负面属性（逗号分隔；传空串清空）")
+    p.set_defaults(func=cmd_update_persona)
+
+    p = sub.add_parser("delete-persona", help="删画像（有未淘汰场景锚定时拒删，--force force 越过）")
+    p.add_argument("--persona-id", required=True, dest="persona_id", help="画像编号，如 P-001")
+    p.add_argument("--force", default="", help="确认知情越过锚定检查时传 force")
+    p.set_defaults(func=cmd_delete_persona)
 
     p = sub.add_parser("set-grid", help="设置任务轴（免手编 JSON）")
     p.add_argument("--tasks", required=True, help='格式 "T1:核心:5,T2:周边:3,T3:边缘:2"')

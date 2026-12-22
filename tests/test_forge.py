@@ -660,6 +660,84 @@ class TestAgentAccess(ForgeTestBase):
         self.assertIn("NOT_FOUND", err)
 
 
+class TestPersonaUpdateDelete(ForgeTestBase):
+    """画像改/删（update-persona / delete-persona）+ set-grid 删档防护。"""
+
+    def test_update_persona_renames_grid_row(self):
+        rc, out, err = run("--project", TEST_PROJECT, "update-persona",
+                           "--persona-id", "P-001", "--name", "甲画像改", "--anchor", "新锚")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("name", out["changed"])
+        self.assertIn("anchor", out["changed"])
+        g = grid_read()
+        self.assertIn("甲画像改", g["persona_axis"])
+        self.assertNotIn("甲画像", g["persona_axis"])
+        self.assertIn("甲画像改|T1", g["cells"])
+        self.assertNotIn("甲画像|T1", g["cells"])
+        # 场景卡不动（锚定的是编号）
+        card = card_read("SC-101")
+        if card:
+            self.assertEqual(card["persona_anchor"], "P-001")
+        # 改回原名，避免影响其他类
+        run("--project", TEST_PROJECT, "update-persona",
+            "--persona-id", "P-001", "--name", "甲画像", "--anchor", "测试甲")
+
+    def test_update_persona_missing_and_unknown(self):
+        rc, _, err = run("--project", TEST_PROJECT, "update-persona", "--persona-id", "P-001")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("[SFERR]", err)
+        rc, _, err = run("--project", TEST_PROJECT, "update-persona",
+                         "--persona-id", "P-999", "--name", "x")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("NOT_FOUND", err)
+
+    def test_delete_persona_blocked_by_scenario(self):
+        # 先建一个锚定 P-002 的 active 场景
+        rc, out, _ = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "scenario": {"id": "SC-450", "persona_anchor": "P-002",
+                                               "task": "锚定测试", "expected_outcome": "x",
+                                               "failure_modes": ["x"],
+                                               "acceptance_ref": "rubric-v1#D1",
+                                               "status": "active", "task_axis": "T1"}},
+                           ensure_ascii=False))
+        self.assertEqual(rc, 0)
+        run("--project", TEST_PROJECT, "approve", "--pr", out["pr_id"])
+        # 有锚定 → CONFLICT 且列出场景
+        rc, _, err = run("--project", TEST_PROJECT, "delete-persona", "--persona-id", "P-002")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("CONFLICT", err)
+        self.assertIn("SC-450", err)
+        # 无锚定的画像可正常删（用自建画像，不动类共享的 P-001/P-002）
+        rc, out3, _ = run("--project", TEST_PROJECT, "add-persona",
+                          "--name", "临时画像", "--anchor", "待删")
+        self.assertEqual(rc, 0)
+        tmp_id = out3["persona_id"]
+        rc, out2, err = run("--project", TEST_PROJECT, "delete-persona",
+                            "--persona-id", tmp_id)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out2["ok"])
+        self.assertTrue(out2["grid_row_removed"])
+        g = grid_read()
+        self.assertNotIn("临时画像", g["persona_axis"])
+
+    def test_set_grid_delete_axis_with_active_rejected(self):
+        # T2 格内如有未淘汰场景，删 T2 应被拒
+        g = grid_read()
+        holders = [s for s in g["cells"].get("乙画像|T2", [])
+                   for sc in [card_read(s)] if sc and sc.get("status") == "active"]
+        rc, _, err = run("--project", TEST_PROJECT, "set-grid", "--tasks", "T1:核心:5")
+        if holders:
+            self.assertNotEqual(rc, 0)
+            self.assertIn("CONFLICT", err)
+            run("--project", TEST_PROJECT, "set-grid",
+                "--tasks", g["task_axis"][0]["id"] + ":" + g["task_axis"][0]["name"] + ":5,"
+                + "T2:周边:3," + "T3:边缘:2")  # 恢复
+        else:
+            self.assertEqual(rc, 0)
+            run("--project", TEST_PROJECT, "set-grid",
+                "--tasks", "T1:核心:5,T2:周边:3,T3:边缘:2")  # 恢复
+
+
 def cleanup_test_project():
     run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
 

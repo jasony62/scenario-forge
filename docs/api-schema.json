@@ -618,6 +618,18 @@
         "mcp": "sf_add_persona"
       },
       {
+        "capability": "update-persona",
+        "cli": "update-persona",
+        "http": "POST /api/update-persona",
+        "mcp": "sf_update_persona"
+      },
+      {
+        "capability": "delete-persona",
+        "cli": "delete-persona",
+        "http": "POST /api/delete-persona",
+        "mcp": "sf_delete_persona"
+      },
+      {
         "capability": "set-grid",
         "cli": "set-grid",
         "http": "POST /api/set-grid",
@@ -666,7 +678,7 @@
         "mcp": "sf_enums"
       }
     ],
-    "count": 28,
+    "count": 30,
     "diff": {
       "cli_missing": [],
       "http_missing": [],
@@ -1180,6 +1192,88 @@
       "errors": [
         "MISSING_FIELD",
         "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "update-persona",
+      "method": "POST",
+      "path": "/api/update-persona",
+      "capability": "update-persona",
+      "summary": "改画像：名称/锚点/负面属性任选；改名自动迁移网格轴与 cells 键",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "persona_id": {
+            "type": "string",
+            "required": true
+          },
+          "name": {
+            "type": "string",
+            "required": false
+          },
+          "anchor": {
+            "type": "string",
+            "required": false
+          },
+          "negative": {
+            "type": "string",
+            "required": false,
+            "desc": "传空串表示清空负面属性"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "persona_id",
+        "changed",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "delete-persona",
+      "method": "POST",
+      "path": "/api/delete-persona",
+      "capability": "delete-persona",
+      "summary": "删画像（文件 + 网格行）；有未淘汰场景锚定时 CONFLICT，force=force 越过",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "persona_id": {
+            "type": "string",
+            "required": true
+          },
+          "force": {
+            "type": "string",
+            "required": false,
+            "desc": "确认知情越过锚定检查时传 force"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "persona_id",
+        "name",
+        "grid_row_removed",
+        "forced",
+        "holding_scenarios",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "CONFLICT"
       ]
     },
     {
@@ -2522,6 +2616,148 @@
                   "required": [
                     "name",
                     "anchor"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/update-persona": {
+        "post": {
+          "operationId": "update_persona",
+          "summary": "改画像：名称/锚点/负面属性任选；改名自动迁移网格轴与 cells 键",
+          "tags": [
+            "update-persona"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "persona_id",
+                      "changed",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "persona_id": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "anchor": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "negative": {
+                      "type": "string",
+                      "description": "传空串表示清空负面属性"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "persona_id"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/delete-persona": {
+        "post": {
+          "operationId": "delete_persona",
+          "summary": "删画像（文件 + 网格行）；有未淘汰场景锚定时 CONFLICT，force=force 越过",
+          "tags": [
+            "delete-persona"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "persona_id",
+                      "name",
+                      "grid_row_removed",
+                      "forced",
+                      "holding_scenarios",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "MISSING_FIELD: MISSING_FIELD"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "persona_id": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "force": {
+                      "type": "string",
+                      "description": "确认知情越过锚定检查时传 force"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "persona_id"
                   ]
                 }
               }
@@ -4263,6 +4499,18 @@
           "mcp": "sf_add_persona"
         },
         {
+          "capability": "update-persona",
+          "cli": "update-persona",
+          "http": "POST /api/update-persona",
+          "mcp": "sf_update_persona"
+        },
+        {
+          "capability": "delete-persona",
+          "cli": "delete-persona",
+          "http": "POST /api/delete-persona",
+          "mcp": "sf_delete_persona"
+        },
+        {
           "capability": "set-grid",
           "cli": "set-grid",
           "http": "POST /api/set-grid",
@@ -4311,7 +4559,7 @@
           "mcp": "sf_enums"
         }
       ],
-      "count": 28,
+      "count": 30,
       "diff": {
         "cli_missing": [],
         "http_missing": [],

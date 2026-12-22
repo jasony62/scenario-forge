@@ -288,6 +288,30 @@ class Handler(BaseHTTPRequestHandler):
             if payload.get("negative"):
                 args += ["--negative", payload["negative"]]
             return self._send(*run_forge(args))
+        if path == "/api/update-persona":
+            pid = payload.get("persona_id", "")
+            if not pid:
+                return self._err("MISSING_FIELD", "缺少 persona_id", {"missing": ["persona_id"]})
+            if not any(payload.get(k) for k in ("name", "anchor")) and \
+                    "negative" not in payload:
+                return self._err("MISSING_FIELD", "至少传 name / anchor / negative 之一",
+                                 {"missing": ["name|anchor|negative"]})
+            args = pa + ["update-persona", "--persona-id", pid]
+            if payload.get("name"):
+                args += ["--name", payload["name"]]
+            if payload.get("anchor"):
+                args += ["--anchor", payload["anchor"]]
+            if "negative" in payload:
+                args += ["--negative", payload.get("negative") or ""]
+            return self._send(*run_forge(args))
+        if path == "/api/delete-persona":
+            pid = payload.get("persona_id", "")
+            if not pid:
+                return self._err("MISSING_FIELD", "缺少 persona_id", {"missing": ["persona_id"]})
+            args = pa + ["delete-persona", "--persona-id", pid]
+            if payload.get("force") == "force":
+                args += ["--force", "force"]
+            return self._send(*run_forge(args))
         if path == "/api/set-grid":
             tasks = payload.get("tasks", "")
             if not tasks:
