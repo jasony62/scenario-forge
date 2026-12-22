@@ -750,12 +750,12 @@ window.uiNewScenario = async () => {
   // 判据下拉：从 API 实时读维度，不再手输 编本#维度
   const rubricOpts = rubrics.rubrics.flatMap(r =>
     Object.entries(r.dimensions||{}).map(([dim, d]) =>
-      `<option value="${esc(r.version)}#${esc(dim)}">${esc(r.version)} · ${esc(dim)} ${esc(d.name||'')}（判定：${esc((d.question||'').slice(0,30))}…）</option>`)).join('')
+      `<option value="${esc(r.version)}#${esc(dim)}">${esc(dim)} ${esc(d.name||'')}——${esc(d.method||'')}</option>`)).join('')
     || `<option value="">（未初始化判据集——先去网格页点「③ 初始化判据集」）</option>`;
   // 维度详情表（随下拉选择联动显示，内嵌在表单内，不开新弹窗）
   const dimGuide = rubrics.rubrics.flatMap(r =>
     Object.entries(r.dimensions||{}).map(([dim, d]) =>
-      `<tr data-ref="${esc(r.version)}#${esc(dim)}"><td><b>${esc(dim)}</b> ${esc(d.name||'')}</td><td>${esc(d.question||'')}</td></tr>`)).join('');
+      `<tr data-ref="${esc(r.version)}#${esc(dim)}"><td><b>${esc(dim)}</b> ${esc(d.name||'')}</td><td>${esc(d.question||'')}</td><td style="color:var(--sub)">${esc(d.method||'')}</td></tr>`)).join('');
   const v = await modal('提新场景（提案）',
     `<div>七字段场景卡，提交后进入待审区，批准后入库：</div>
      <div style="margin-top:8px">场景 id（SC-NNN）：</div><input type="text" id="m-s-id" placeholder="如 SC-101">
@@ -769,8 +769,9 @@ window.uiNewScenario = async () => {
      <div style="margin-top:8px">判据引用（评估打分锚定哪一维）：</div>
      <select id="m-s-ref" style="width:100%;padding:7px;font-size:13px;border:1px solid var(--line);border-radius:4px;background:#fff">${rubricOpts}</select>
      <details id="m-s-rubric-guide" style="margin-top:6px;border:1px dashed var(--line);border-radius:6px">
-       <summary style="padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--sub)">五维判定问题与打分方法（选择前可展开看）</summary>
+       <summary style="padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--sub)">怎么打分？展开看判定问题与打分方法</summary>
        <table style="width:100%;border-collapse:collapse;font-size:12px" class="dim-guide-table">
+         <tr><th style="text-align:left;padding:5px 8px;border-top:1px solid var(--line)">维度</th><th style="text-align:left;padding:5px 8px;border-top:1px solid var(--line)">判定问题</th><th style="text-align:left;padding:5px 8px;border-top:1px solid var(--line)">打分方法</th></tr>
          ${dimGuide.replace(/<tr>/g,'<tr style="border-top:1px solid var(--line)">').replace(/<td>/g,'<td style="padding:5px 8px;vertical-align:top">')}
        </table>
      </details>
