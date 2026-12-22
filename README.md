@@ -23,6 +23,9 @@ python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
 python3 scripts/forge.py contract --out docs/api-schema.json
+
+# 6. 接入面验收（以外部智能体身份经 MCP 自检，只读不写）
+python3 scripts/acceptance.py --project default
 ```
 
 零第三方依赖：forge.py / contract.py / server.py / mcp-server.py / smoke.py / tests 全部只用 Python 3 标准库。
@@ -36,6 +39,7 @@ python3 scripts/forge.py contract --out docs/api-schema.json
 | HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、台账分页 |
 | MCP 协议 | tests/test_mcp.py | 握手/ping、27 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
 | 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具、落盘 api-schema.json 与代码同源（防漂移） |
+| 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，18 项 |
 
 统一入口 `python3 tests/run_tests.py`（89 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单）都有对应断言。
 
@@ -129,6 +133,7 @@ scenario-forge/
     server.py              # 本地薄服务：托管控制台 + JSON API（subprocess 调 forge）
     mcp-server.py          # MCP stdio 服务（27 工具，subprocess 调 forge）
     smoke.py               # 一键端到端冒烟
+    acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
   tests/                   # 89 用例：forge / server / mcp / contract
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
