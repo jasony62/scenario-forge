@@ -570,6 +570,9 @@ def cmd_build_suite(proj, args):
                 "rubric_ref": sc.get("acceptance_ref"),
                 "selection_reason": reasons[sc["id"]]} for sc in selected]
 
+    if not members:
+        die("活库没有 active 场景，无可组之卷（先提场景并批准入库）")
+
     date = datetime.now().strftime("%Y%m%d")
     existing = [p.name for p in proj.suites.glob(f"SUITE-{date}-*.json")]
     suite_id = f"SUITE-{date}-{len(existing) + 1:02d}"

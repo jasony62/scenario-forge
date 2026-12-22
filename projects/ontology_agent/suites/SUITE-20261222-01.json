@@ -1,0 +1,14 @@
+{
+  "suite_id": "SUITE-20261222-01",
+  "built_at": "2026-12-22T08:44:08+08:00",
+  "rules_version": "1.0",
+  "members": [],
+  "status": "built",
+  "iteration_ref": "",
+  "empty_cells_hint": [
+    "新手用户|T1",
+    "新手用户|T2",
+    "新手用户2|T1",
+    "新手用户2|T2"
+  ]
+}

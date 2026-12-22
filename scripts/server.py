@@ -110,10 +110,70 @@ class Handler(BaseHTTPRequestHandler):
             if not grid_path.exists():
                 return self._send(500, {"error": f"项目 {proj or 'default'} 的 grid.json 不存在"})
             return self._send(200, json.loads(grid_path.read_text(encoding="utf-8")))
+        if u.path == "/api/scenario-detail":
+            sid = q.get("scenario", "")
+            if not sid:
+                return self._send(400, {"error": "缺少 scenario"})
+            proj_dir = PROJECTS_DIR / (proj or "default")
+            sc_path = proj_dir / "scenarios" / f"{sid}.json"
+            if not sc_path.exists():
+                return self._send(404, {"error": f"场景 {sid} 不存在"})
+            sc = json.loads(sc_path.read_text(encoding="utf-8"))
+            # 画像定义（名称/锚点/负面属性）
+            persona = None
+            pm = proj_dir / "personas" / f"{sc.get('persona_anchor','')}.md"
+            if pm.exists():
+                persona = {"file": pm.read_text(encoding="utf-8")}
+            # 判据条目（rubric 维度全文）
+            rubric = None
+            ref = sc.get("acceptance_ref", "")
+            if "#" in ref:
+                ver, dim = ref.split("#", 1)
+                rp = proj_dir / "rubrics" / f"{ver}.json"
+                if rp.exists():
+                    r = json.loads(rp.read_text(encoding="utf-8"))
+                    rubric = {"version": ver,
+                              "dimension": r.get("dimensions", {}).get(dim, {})}
+            # 台账历史（该场景相关）
+            history = []
+            led = proj_dir / "ledger.jsonl"
+            if led.exists():
+                for line in led.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        e = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if e.get("scenario_id") == sid:
+                        history.append(e)
+            # 所属场景集
+            in_suites = []
+            for p in sorted(proj_dir.glob("suites/SUITE-*.json")):
+                s2 = json.loads(p.read_text(encoding="utf-8"))
+                if sid in [m.get("scenario_id") for m in s2.get("members", [])]:
+                    in_suites.append({"suite_id": s2["suite_id"], "status": s2.get("status"),
+                                      "reason": next((m.get("selection_reason") for m in s2["members"] if m.get("scenario_id") == sid), "")})
+            return self._send(200, {"scenario": sc, "persona": persona,
+                                    "rubric": rubric, "history": history[::-1],
+                                    "suites": in_suites})
         if u.path == "/api/personas":
             pdir = PROJECTS_DIR / (proj or "default") / "personas"
-            return self._send(200, {"project": proj or "default", "personas": sorted(
-                p.stem for p in pdir.glob("P-*.md")) if pdir.is_dir() else []})
+            items = []
+            if pdir.is_dir():
+                for p in sorted(pdir.glob("P-*.md")):
+                    lines = p.read_text(encoding="utf-8").splitlines()
+                    import re as _re
+                    m = _re.match(r"#\s*(P-\d+)\s+(.+)", lines[0].strip() if lines else "")
+                    items.append({"id": m.group(1) if m else p.stem,
+                                  "name": m.group(2).strip() if m else ""})
+            return self._send(200, {"project": proj or "default", "personas": items})
+        if u.path == "/api/suite-detail":
+            su = q.get("suite", "")
+            sp = PROJECTS_DIR / (proj or "default") / "suites" / f"{su}.json"
+            if not sp.exists():
+                return self._send(404, {"error": f"场景集 {su} 不存在"})
+            return self._send(200, json.loads(sp.read_text(encoding="utf-8")))
         if u.path == "/api/ledger":
             led = PROJECTS_DIR / (proj or "default") / "ledger.jsonl"
             entries = []
