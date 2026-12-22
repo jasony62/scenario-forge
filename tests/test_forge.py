@@ -53,10 +53,9 @@ class ForgeTestBase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        # 强制清理残留（含上次失败留下的未关闭场景集，delete-project 会拒删）
-        run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
+        # 每个测试类重建项目：先删目录（比 delete-project 更确定，不受未关闭场景集阻断）再建
+        import shutil
         if PDIR.exists():
-            import shutil
             shutil.rmtree(PDIR)
         rc, out, _ = run("new-project", "--name", TEST_PROJECT)
         assert rc == 0, f"建测试项目失败: {out}"
