@@ -125,6 +125,10 @@
       <div id="axis-list"></div>
       <div id="persona-list"></div>
     </details>
+    <details open id="rubric-list" style="margin:4px 0 10px;border:1px dashed var(--line);border-radius:8px;padding:0">
+      <summary style="padding:8px 12px;cursor:pointer;font-size:13px;color:var(--sub)">📏 判据集（评估打分的尺子：五维评分 + F1–F4 失败分级，场景卡 acceptance_ref 指向这里）</summary>
+      <div id="rubric-body"></div>
+    </details>
     <div class="grid" id="grid-cells"></div>
   </section>
 
@@ -365,7 +369,7 @@ $('#proj-new-btn').onclick = async () => {
 const rubBtn = $('#grid-rubric-btn');
 if (rubBtn) rubBtn.onclick = async () => {
   try { const r = await api('/api/init-rubric', {method:'POST',
-      headers:{'Content-Type':'application/json'}, body: JSON.stringify({project: PROJECT})});
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({project: PROJECT})});
     toast(r.created ? 'rubric-v1 已初始化（五个评分维度 D1–D5 入库）' : 'rubric-v1 已存在（改版不覆盖，新开 vX）');
     loadGrid();
   } catch(e) { toast('初始化失败：'+e.message); }
@@ -438,8 +442,35 @@ const STATUS_CN = {candidate:'候选', active:'活跃', covered:'已覆盖', dep
   derived:'已派生', claimed:'开发已领', delivered:'已交付评估', evaluated:'评估完成'};
 
 // ---- 网格
+const F_CN = {F1:'阻断', F2:'显著受损', F3:'体验瑕疵', F4:'潜在风险'};
+function renderRubricList(rubrics) {
+  const el = $('#rubric-body');
+  if (!rubrics || !rubrics.length) {
+    el.innerHTML = `<div style="margin:8px 12px 10px;font-size:13px;color:var(--sub)">未初始化——判据集是评估打分的尺子，没有它评估回写会被拒。点上方「③ 初始化判据集」写入标准版 rubric-v1（幂等，改版开新版本不覆盖）。</div>`;
+    return;
+  }
+  el.innerHTML = rubrics.map(r => {
+    const dims = Object.entries(r.dimensions || {}).map(([id, d]) => `
+      <tr><td><b>${esc(id)}</b></td><td>${esc(d.name||'')}</td>
+      <td>${esc(String(Math.round((d.weight||0)*100)))}%</td>
+      <td>${esc(d.question||'')}</td><td>${esc(d.method||'')}</td></tr>`).join('');
+    const fl = Object.entries(r.failure_levels || {}).map(([id, f]) =>
+      `<span style="display:inline-block;margin:2px 8px 2px 0;font-size:12px"><b>${esc(id)} ${esc(f.name||'')}</b>：${esc(f.action||'')}</span>`).join('');
+    const pass = r.pass_rule || {};
+    return `<div style="margin:8px 12px">
+      <div style="font-size:13px"><b>${esc(r.version||'')}</b>${r.description ? ' · ' + esc(r.description) : ''}</div>
+      <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin:4px 0 6px">
+        <tr style="border-top:1px solid var(--line)"><th style="text-align:left;padding:5px 10px">维度</th><th style="text-align:left;padding:5px 10px">名称</th><th style="text-align:left;padding:5px 10px">权重</th><th style="text-align:left;padding:5px 10px">判定问题</th><th style="text-align:left;padding:5px 10px">打分方法</th></tr>
+        ${dims.replace(/<tr><td>/g,'<tr style="border-top:1px solid var(--line)"><td style="padding:5px 10px;vertical-align:top">').replace(/<td><b>/g,'<td style="padding:5px 10px;vertical-align:top"><b>')}
+      </table>
+      <div style="color:var(--sub)">失败分级：${fl}</div>
+      <div style="color:var(--sub);margin-top:2px">通过规则：加权总分 ≥ ${esc(String(pass.min_total ?? '-'))}${(pass.forbidden_levels||[]).length ? '，且无 ' + pass.forbidden_levels.map(x=>x+(F_CN[x]?' '+F_CN[x]:'')).join(' / ') : ''}${r.demote_rule ? '；降权规则：' + esc(r.demote_rule) : ''}</div>
+    </div>`;
+  }).join('');
+}
 async function loadGrid() {
-  const [grid, personas] = await Promise.all([api('/api/grid'), api('/api/personas')]);
+  const [grid, personas, rubrics] = await Promise.all([api('/api/grid'), api('/api/personas'), api('/api/rubrics')]);
+  renderRubricList(rubrics.rubrics);
   // 常驻清单：任务轴（含权重）与画像（含锚点/负面属性），设轴前后均可见
   const pinfo = Object.fromEntries((personas.personas||[]).map(p=>[p.id,p]));
   const axisRows = (grid.task_axis||[]).map(t => `
@@ -563,7 +594,7 @@ async function loadScenarios() {
     <td><span class="badge ${esc(s.status)}">${esc(s.status)} ${esc(STATUS_CN[s.status]||'')}</span></td>
     <td title="${esc(pdef(s.persona_anchor))}" style="cursor:help">${esc(pname(s.persona_anchor))}</td>
     <td>${esc(s.task)}</td>
-    <td title="D1可完成性/D2效率/D3容错/D4结果可信/D5心智负担">${esc(s.acceptance_ref)}</td>
+    <td title="D1 可完成性/D2 完成效率/D3 容错与恢复/D4 结果可信/D5 心智负担——全文见网格页「判据集」区块">${esc(s.acceptance_ref)}</td>
     <td><button class="btn" style="padding:2px 8px" onclick="uiEditScenario('${esc(s.id)}')">改</button>
         <button class="btn no" style="padding:2px 8px;margin-left:4px" onclick="uiDeleteScenario('${esc(s.id)}')">删</button></td></tr>`).join('');
   $('#sc-table').innerHTML = filtered.length ? `<table>
@@ -577,19 +608,18 @@ document.addEventListener('keydown', e => {
 });
 $('#sc-reload').onclick = loadScenarios;
 
-// ---- 判据全文（rubric-v1 五维，与 forge.py DEFAULT_RUBRIC_V1 保持同步）
+// ---- 判据全文（数据实时读 API，不再前端硬编码；入口在网格页判据集区块）
 window.uiRubricDetail = async () => {
-  const DIMS = [
-    ['D1 可完成性（权重 30%）','用户按场景卡的目标能否走通？','步骤走查：能否不求助完成目标'],
-    ['D2 完成效率（权重 20%）','走通花了多少步/多久？','计时与步数计数，对照 expected_outcome 阈值'],
-    ['D3 容错与恢复（权重 20%）','走错一步能否自救？','故意引入 1-2 个预期卡点，看是否有可发现的出路'],
-    ['D4 结果可信（权重 20%）','产出结果用户敢不敢直接用？','与 expected_outcome 逐条比对，查数据/文案正确性'],
-    ['D5 心智负担（权重 10%）','用户要不要先学才会用？','术语密度、提示充分度、首次使用是否需要外部帮助'],
-  ];
-  await modal('判据集 rubric-v1 全文',
-    `<div>通过规则：五维加权总分 ≥ 4.0 且无 F1（阻断）/ F2（显著受损）。F3（瑕疵）累积 2 次打回；F4（潜在风险）只回写场景库。</div>` +
-    DIMS.map(d => `<div style="margin-top:10px"><b>${d[0]}</b><br>· 判定问题：${d[1]}<br>· 方法：${d[2]}</div>`).join(''),
-    { okText: '关闭' });
+  const j = await api('/api/rubrics');
+  if (!j.rubrics || !j.rubrics.length) {
+    toast('本项目尚未初始化判据集，去网格页点「③ 初始化判据集」');
+    document.querySelector('button[data-p="grid"]').click();
+    return;
+  }
+  renderRubricList(j.rubrics);
+  $('#rubric-list').open = true;
+  const y = $('#rubric-list').getBoundingClientRect().top + window.scrollY - 60;
+  window.scrollTo({top: y, behavior: 'smooth'});
 };
 
 // ---- 场景详情抽屉（P0-4：七字段全貌 + 画像定义 + 判据条目 + 台账历史 + 所属场景集）

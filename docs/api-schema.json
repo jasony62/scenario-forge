@@ -630,6 +630,12 @@
         "mcp": "sf_init_rubric"
       },
       {
+        "capability": "rubrics",
+        "cli": "rubrics",
+        "http": "GET /api/rubrics",
+        "mcp": "sf_rubrics"
+      },
+      {
         "capability": "new-project",
         "cli": "new-project",
         "http": "POST /api/new-project",
@@ -660,7 +666,7 @@
         "mcp": "sf_enums"
       }
     ],
-    "count": 27,
+    "count": 28,
     "diff": {
       "cli_missing": [],
       "http_missing": [],
@@ -1227,6 +1233,30 @@
         "version",
         "created",
         "ledger_event"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "rubrics",
+      "method": "GET",
+      "path": "/api/rubrics",
+      "capability": "rubrics",
+      "summary": "全部判据集全文（评分维度/通过规则/失败分级）——评估前先看它",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "count",
+        "rubrics"
       ],
       "errors": [
         "NOT_FOUND"
@@ -2328,7 +2358,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2391,7 +2421,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2523,7 +2553,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2608,6 +2638,49 @@
           }
         }
       },
+      "/api/rubrics": {
+        "get": {
+          "operationId": "rubrics",
+          "summary": "全部判据集全文（评分维度/通过规则/失败分级）——评估前先看它",
+          "tags": [
+            "rubrics"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "count",
+                      "rubrics"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ]
+        }
+      },
       "/api/propose": {
         "post": {
           "operationId": "propose",
@@ -2636,7 +2709,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2970,7 +3043,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3044,7 +3117,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4202,6 +4275,12 @@
           "mcp": "sf_init_rubric"
         },
         {
+          "capability": "rubrics",
+          "cli": "rubrics",
+          "http": "GET /api/rubrics",
+          "mcp": "sf_rubrics"
+        },
+        {
           "capability": "new-project",
           "cli": "new-project",
           "http": "POST /api/new-project",
@@ -4232,7 +4311,7 @@
           "mcp": "sf_enums"
         }
       ],
-      "count": 27,
+      "count": 28,
       "diff": {
         "cli_missing": [],
         "http_missing": [],

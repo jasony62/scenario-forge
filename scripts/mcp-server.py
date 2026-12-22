@@ -383,6 +383,18 @@ TOOLS = [
         "annotate": "write",
         "args": lambda kw: ["--project", kw.get("project") or "default", "init-rubric"],
     },
+    {
+        "name": "sf_rubrics",
+        "description": "读取项目内全部判据集（rubric）全文：五维评分维度（判定问题与打分方法）、"
+                       "通过规则（总分阈值与禁用失败等级）、F1–F4 失败分级处置动作。"
+                       "评估智能体打分前必读；写场景卡 acceptance_ref 时查维度编号也用它。"
+                       "返回 {project,count,rubrics:[{version,dimensions,pass_rule,failure_levels}]}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+        }},
+        "annotate": "read",
+        "args": lambda kw: ["--project", kw.get("project") or "default", "rubrics"],
+    },
 ]
 
 

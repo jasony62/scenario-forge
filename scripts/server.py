@@ -217,6 +217,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*run_forge(pa + ["scenario-detail", "--scenario", sid]))
         if path == "/api/personas":
             return self._send(*run_forge(pa + ["personas"]))
+        if path == "/api/rubrics":
+            return self._send(*run_forge(pa + ["rubrics"]))
         if path == "/api/grid":
             return self._send(*run_forge(pa + ["grid"]))
         if path == "/api/suite-detail":

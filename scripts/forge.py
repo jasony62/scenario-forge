@@ -1156,6 +1156,15 @@ def cmd_init_rubric(proj, _args):
                       "ledger_event": ev["event_id"]}, ensure_ascii=False))
 
 
+def cmd_rubrics(proj, _args):
+    """列出项目内全部判据集及全文（评分维度/通过规则/失败分级）——评估前先看它。"""
+    versions = []
+    for p in sorted(proj.rubrics.glob("rubric-v*.json")):
+        versions.append(load_json(p))
+    print(json.dumps({"project": proj.name, "count": len(versions),
+                      "rubrics": versions}, ensure_ascii=False, indent=2))
+
+
 # ---------------------------------------------------------------- 需求卡状态机（缺口4）
 
 def cmd_demand_status(proj, args):
@@ -1509,6 +1518,9 @@ def main():
 
     p = sub.add_parser("init-rubric", help="初始化 rubric-v1 判据集入项目")
     p.set_defaults(func=cmd_init_rubric)
+
+    p = sub.add_parser("rubrics", help="列出全部判据集及全文（评分维度/通过规则/失败分级）")
+    p.set_defaults(func=cmd_rubrics)
 
     p = sub.add_parser("personas", help="画像清单（编号/名称/锚点/负面属性）")
     p.set_defaults(func=cmd_personas)
