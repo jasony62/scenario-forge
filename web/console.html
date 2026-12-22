@@ -676,17 +676,21 @@ async function loadScenarios() {
     || (s.failure_modes||[]).some(f => f.includes(kw))) : j.scenarios;
   const cnt = $('#sc-count');
   if (cnt) cnt.textContent = `${filtered.length}/${j.count} 条`;
-  const rows = filtered.map(s => `
+  const scTable = $('#sc-table');
+  const renderRows = list => list.map(s => `
     <tr><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(s.id)}')">${esc(s.id)}</a></td>
     <td><span class="badge ${esc(s.status)}">${esc(s.status)} ${esc(STATUS_CN[s.status]||'')}</span></td>
     <td title="${esc(pdef(s.persona_anchor))}" style="cursor:help">${esc(pname(s.persona_anchor))}</td>
     <td>${esc(s.task)}</td>
     <td title="D1 可完成性/D2 完成效率/D3 容错与恢复/D4 结果可信/D5 心智负担——全文见网格页「判据集」区块">${esc(s.acceptance_ref)}</td>
     <td><button class="btn" style="padding:2px 8px" onclick="uiEditScenario('${esc(s.id)}')">改</button>
-        <button class="btn no" style="padding:2px 8px;margin-left:4px" onclick="uiDeleteScenario('${esc(s.id)}')">删</button></td></tr>`).join('');
-  $('#sc-table').innerHTML = filtered.length ? `<table>
-    <tr><th>id</th><th>状态</th><th>画像锚点</th><th>任务</th><th>判据引用</th><th>操作</th></tr>${rows}</table>`
-    : `<div class="empty-note">${kw ? '无匹配场景（换个关键字或清空检索框）' : '暂无场景。点右上「＋ 提新场景」或由智能体经 propose 提案，人批准后入库。'}</div>`;
+        <button class="btn no" style="padding:2px 8px" onclick="uiEditScenario && uiDeleteScenario('${esc(s.id)}')">删</button></td></tr>`).join('');
+  paginate({items: filtered, pageKey: 'scenarios',
+    render: slice => slice.length
+      ? `<table><tr><th>id</th><th>状态</th><th>画像锚点</th><th>任务</th><th>判据引用</th><th>操作</th></tr>${renderRows(slice)}</table>`
+      : `<div class="empty-note">${kw ? '无匹配场景（换个关键字或清空检索框）' : '暂无场景。点右上「＋ 提新场景」或由智能体经 propose 提案，人批准后入库。'}</div>`,
+    wrap: scTable, total: j.count});
+  scTable.addEventListener('sf:repaginate', () => loadScenarios(), {once: true});
 }
 $('#sc-filter').onchange = loadScenarios;
 const _scSearch = () => loadScenarios();
@@ -869,12 +873,12 @@ window.uiDeleteScenario = async (sid) => {
 };
 $('#sc-new-btn').onclick = () => uiNewScenario();
 
-// ---- 待审变更（审核全量内容展示，不盲批）
+// ---- 待审变更（审核全量内容展示，不盲批；审批队列高频进出，支持分页）
 async function loadPending() {
   const j = await api('/api/pending');
   const wrap = $('#pending-list');
   if (!j.count) { wrap.innerHTML = `<div class="empty-note">没有待审的变更申请。</div>`; return; }
-  wrap.innerHTML = j.pending.map(p => {
+  const cardOf = p => {
     let body = '';
     if (p.scenario) {
       const s = p.scenario;
@@ -906,7 +910,11 @@ async function loadPending() {
         <button class="btn ok" data-approve="${esc(p.pr_id)}">批准</button>
         <button class="btn no" data-reject="${esc(p.pr_id)}" style="margin-left:8px">驳回</button>
       </div>
-    </div>`; }).join('');
+    </div>`;
+  };
+  paginate({items: j.pending, pageKey: 'pending',
+            render: list => list.map(cardOf).join(''), wrap, total: j.count});
+  wrap.addEventListener('sf:repaginate', () => loadPending(), {once: true});
   wrap.querySelectorAll('[data-approve]').forEach(b => b.onclick = () => actApprove(b.dataset.approve));
   wrap.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => actReject(b.dataset.reject));
 }
@@ -998,14 +1006,44 @@ async function loadDemands() {
   const wrap = $('#demand-list');
   if (!j.count) { wrap.innerHTML = `<div class="empty-note">尚无需求卡。场景集派生（derive）后生成——可点上方「从最新场景集派生」。</div>`; return; }
   const badgeCls = s => ({derived:'pending', claimed:'built', delivered:'consumed', evaluated:'approved'}[s] || '');
-  wrap.innerHTML = `<table><tr><th>需求卡</th><th>状态</th><th>场景</th><th>画像</th><th>任务</th></tr>` +
-    j.demands.map(d => `<tr><td>${esc(d.demand_id)}</td>
+  const renderRows = list => `<table><tr><th>需求卡</th><th>状态</th><th>场景</th><th>画像</th><th>任务</th></tr>` +
+    list.map(d => `<tr><td>${esc(d.demand_id)}</td>
       <td><span class="badge ${badgeCls(d.status)}">${esc(d.status)} ${esc(STATUS_CN[d.status]||'')}</span></td>
       <td><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(d.scenario_id||'')}')">${esc(d.scenario_id||'')}</a></td>
       <td>${esc(PERSONA_NAMES[d.persona_anchor] || d.persona_anchor || '')}</td><td>${esc(d.task)}</td></tr>`).join('') + '</table>';
+  // 倒序（新卡在前）+ 分页
+  paginate({items: j.demands.slice().reverse(), pageKey: 'demands',
+            render: renderRows, wrap, total: j.count});
+  wrap.addEventListener('sf:repaginate', () => loadDemands(), {once: true});
 }
 
-// ---- 台账（P1-6 + 遗留E 原因中文化 + P2-2 检索）
+// ---- 通用分页器（持续新增数据的表格共用：台账/场景库/需求卡/待审变更）
+// 用法：paginate({items, pageKey, render: pageItems => html, wrap, count: N, total, extraHtml})
+const PAGE_SIZE = 50;
+const PAGES = {};                       // 各视图当前页码：pageKey -> number
+function paginate({items, pageKey, render, wrap, total, headHtml = '', footNote = ''}) {
+  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const page = Math.min(PAGES[pageKey] || 1, totalPages);
+  PAGES[pageKey] = page;
+  const slice = items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const nav = totalPages > 1 ? `
+    <div class="toolbar" style="margin-top:6px;gap:6px">
+      <button class="btn" data-pg="first" ${page===1?'disabled':''}>« 首页</button>
+      <button class="btn" data-pg="prev" ${page===1?'disabled':''}>‹ 上一页</button>
+      <span class="hint" style="margin:0">第 ${page} / ${totalPages} 页 · 本页 ${slice.length} 条 / 共 ${items.length} 条${footNote}</span>
+      <button class="btn" data-pg="next" ${page===totalPages?'disabled':''}>下一页 ›</button>
+      <button class="btn" data-pg="last" ${page===totalPages?'disabled':''}>末页 »</button>
+    </div>` : (items.length ? `<div class="hint" style="margin:4px 0">共 ${items.length} 条</div>` : '');
+  wrap.innerHTML = headHtml + (slice.length ? render(slice) : '') + nav;
+  wrap.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => {
+    const op = b.dataset.pg;
+    PAGES[pageKey] = op === 'first' ? 1 : op === 'last' ? totalPages :
+      op === 'prev' ? Math.max(1, page - 1) : Math.min(totalPages, page + 1);
+    wrap.dispatchEvent(new CustomEvent('sf:repaginate'));
+  });
+  return slice;
+}
+// ---- 台账（P1-6 + 遗留E 原因中文化 + P2-2 检索 + 分页）
 const cnReason = r => {
   if (!r) return '';
   let t = String(r).replace(/"/g, '“');
@@ -1035,7 +1073,6 @@ const cnReason = r => {
 async function loadLedger() {
   const j = await api('/api/ledger');
   const wrap = $('#ledger-table');
-  const ops = [...new Set(j.entries.map(e => e.op))];
   const cur = $('#ledger-filter') ? $('#ledger-filter').value : '';
   const kw = $('#ledger-search') ? $('#ledger-search').value.trim() : '';
   const relTime = ts => {
@@ -1049,22 +1086,28 @@ async function loadLedger() {
     (!cur || e.op === cur) &&
     (!kw || (e.scenario_id||'').includes(kw) || (e.reason||'').includes(kw)
             || (OP_CN[e.op]||e.op).includes(kw)));
-  const rows = filtered.slice().reverse().map(e => `
-    <tr><td title="${esc(e.ts)}">${esc(relTime(e.ts))}</td><td>${esc(OP_CN[e.op]||e.op)}</td><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="${e.scenario_id ? `uiScenarioDetail('${esc(e.scenario_id)}')` : 'void(0)'}">${esc(e.scenario_id||'')}</a></td>
-    <td>${esc(cnReason(e.reason).slice(0,80))}</td></tr>`).join('');
-  wrap.innerHTML = (j.count ? `<div class="toolbar"><label>操作类型</label>
+  if (!j.count) { wrap.innerHTML = `<div class="empty-note">台账为空。</div>`; return; }
+  const ops = [...new Set(j.entries.map(e => e.op))];
+  const headHtml = `<div class="toolbar"><label>操作类型</label>
     <select id="ledger-filter"><option value="">全部</option>` +
     ops.map(o => `<option value="${esc(o)}"${o===cur?' selected':''}>${esc(OP_CN[o]||o)}</option>`).join('') +
     `</select>
     <input type="text" id="ledger-search" placeholder="检索：场景 id / 关键字" value="${esc(kw)}"
       style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:200px">
-    <span class="hint" style="margin:0">${filtered.length}/${j.count} 条</span></div>
-    <table><tr><th>时间</th><th>操作</th><th>场景</th><th>原因</th></tr>${rows || '<tr><td colspan="4" style="color:var(--sub)">无匹配记录</td></tr>'}</table>`
-    : `<div class="empty-note">台账为空。</div>`);
+    <span class="hint" style="margin:0">${filtered.length}/${j.count} 条</span></div>`;
+  // 分页渲染（每页 50 条，最新在前；翻页不重新拉数据）
+  wrap.onrepaginate = null;
+  const renderRows = list => `<table><tr><th>时间</th><th>操作</th><th>场景</th><th>原因</th></tr>` +
+    list.map(e => `
+    <tr><td title="${esc(e.ts)}">${esc(relTime(e.ts))}</td><td>${esc(OP_CN[e.op]||e.op)}</td><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="${e.scenario_id ? `uiScenarioDetail('${esc(e.scenario_id)}')` : 'void(0)'}">${esc(e.scenario_id||'')}</a></td>
+    <td>${esc(cnReason(e.reason).slice(0,80))}</td></tr>`).join('') + '</table>';
+  paginate({items: filtered.slice().reverse(), pageKey: 'ledger',
+            render: renderRows, wrap, total: j.count, headHtml});
   const sel = $('#ledger-filter');
-  if (sel) sel.onchange = loadLedger;
+  if (sel) sel.onchange = () => { PAGES.ledger = 1; loadLedger(); };
   const search = $('#ledger-search');
-  if (search) search.onkeydown = e => { if (e.key === 'Enter') loadLedger(); };
+  if (search) search.onkeydown = e => { if (e.key === 'Enter') { PAGES.ledger = 1; loadLedger(); } };
+  wrap.addEventListener('sf:repaginate', loadLedger, {once: true});
 }
 
 // ---- 加载入口
