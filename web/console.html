@@ -251,11 +251,16 @@ async function loadProjects() {
     }
   } catch(e) { /* 服务未起时静默 */ }
 }
-$('#proj-select').onchange = () => {
+$('#proj-select').onchange = async () => {
   PROJECT = $('#proj-select').value;
   const u = new URL(location);
   u.searchParams.set('project', PROJECT);
   history.replaceState(null, '', u);
+  // 缺陷 C：切换项目后清空各页回内容再重新拉取当前页（防旧库数据残留）
+  ['#kpis','#overview-detail','#setup-wizard','#grid-cells','#sc-table','#pending-list','#suite-list','#demand-list','#ledger-table']
+    .forEach(sel => { const el = document.querySelector(sel); if (el) el.innerHTML = '<div class="empty-note" style="padding:8px">切换项目加载中…</div>'; });
+  await loadProjects();  // 防项目列表在新项目上串位
+  $('#proj-select').value = PROJECT;
   loadPanel(document.querySelector('nav button.on').dataset.p);
 };
 
@@ -374,7 +379,8 @@ async function loadOverview() {
   const personaReady = (grid.persona_axis || []).length > 0;
   const rubricReady = h.rubric_available;
   const hasActive = (s.status_distribution.active ?? 0) > 0;
-  const allDone = axisReady && personaReady && rubricReady && hasActive;
+  const allDone = axisReady && personaReady && rubricReady && hasActive
+    && s.suites.some(x => x.members > 0);
   if (!allDone) {
     const step = (n, done, label, target) => `
       <li style="margin:4px 0;color:${done ? 'var(--sub)' : 'var(--ink)'}">
@@ -389,7 +395,7 @@ async function loadOverview() {
         ${step(3, rubricReady, '初始化判据集（评估打分的尺子）', 'grid')}
         ${step(4, hasActive, hasActive ? '提场景（已有 active 场景）' : '提新场景（在场景库页提交，待审批准后入库）', 'scenarios')}
         ${step(5, s.pending > 0, s.pending > 0 ? `有待审提案 ${s.pending} 条待批准` : '审批（有待审提案时在此批准/驳回）', 'pending')}
-        ${step(6, s.suites.length > 0, '组卷（场景集，一次迭代的冻结输入）', 'suites')}
+        ${step(6, s.suites.some(x => x.members > 0 && x.status !== 'closed') || s.suites.some(x=>x.members>0), '组卷（场景集，需有 active 场景；一次迭代的冻结输入）', 'suites')}
       </ol></div>`;
   }
 }
@@ -491,11 +497,14 @@ async function loadScenarios() {
     api('/api/scenarios' + (st ? '?status='+st : '')),
     api('/api/personas')]);
   PERSONA_NAMES = Object.fromEntries((ps.personas||[]).map(p => [p.id, p.name]));
+  let PERSONA_DEFS = Object.fromEntries((ps.personas||[]).map(p =>
+    [p.id, p.name + ' · 锚点：' + (p.anchor||'—') + ' · 负面：' + (p.negative||'—')]));
   const pname = id => PERSONA_NAMES[id] ? `${id} ${PERSONA_NAMES[id]}` : id;
+  const pdef = id => PERSONA_DEFS[id] || pname(id);
   const rows = j.scenarios.map(s => `
     <tr><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(s.id)}')">${esc(s.id)}</a></td>
     <td><span class="badge ${esc(s.status)}">${esc(s.status)} ${esc(STATUS_CN[s.status]||'')}</span></td>
-    <td title="${esc(pname(s.persona_anchor))}">${esc(pname(s.persona_anchor))}</td>
+    <td title="${esc(pdef(s.persona_anchor))}" style="cursor:help">${esc(pname(s.persona_anchor))}</td>
     <td>${esc(s.task)}</td>
     <td title="D1可完成性/D2效率/D3容错/D4结果可信/D5心智负担">${esc(s.acceptance_ref)}</td>
     <td><button class="btn" style="padding:2px 8px" onclick="uiEditScenario('${esc(s.id)}')">改</button>
@@ -520,7 +529,7 @@ window.uiScenarioDetail = async (sid) => {
   const suites = (d.suites||[]).map(x => `<span class="badge ${esc(x.status)}">${esc(x.suite_id)}</span> ${esc(x.reason||'')}`).join('、') || '无';
   await modal(`场景 ${sid} 详情`,
     `<div class="row"><b>状态</b>${esc(sc.status)} ${esc(STATUS_CN[sc.status]||'')}</div>
-     <div class="row"><b>画像锚点</b>${esc(pname)}</div>
+     <div class="row"><b>画像锚点</b><span title="${esc(pdef(sc.persona_anchor))}" style="cursor:help;border-bottom:1px dotted var(--sub)">${esc(pname)}</span></div>
      <div class="row"><b>任务</b>${esc(sc.task)}</div>
      <div class="row"><b>预期结果</b>${esc(sc.expected_outcome)}</div>
      <div class="row"><b>预判失败模式</b>${(sc.failure_modes||[]).map(esc).join('；')}</div>
@@ -537,7 +546,8 @@ const OP_CN = {created:'创建', updated:'更新', deleted:'删除', deprecated:
 window.uiNewScenario = async () => {
   // 先拉数据源（画像/任务轴）再开表单
   const [grid, personas] = await Promise.all([api('/api/grid'), api('/api/personas')]);
-  const personaOpts = personas.personas.map(id=>`<option value="${esc(id)}">${esc(id)}</option>`).join('');
+  const personaOpts = (personas.personas||[]).map(p=>`<option value="${esc(p.id)}">${esc(p.id)} ${esc(p.name||'')}</option>`).join('')
+    || `<option value="">（无画像——先去网格页添加）</option>`;
   const axisOpts = grid.task_axis.map(t=>`<option value="${esc(t.id)}">${esc(t.id)} ${esc(t.name)}</option>`).join('');
   const v = await modal('提新场景（提案）',
     `<div>七字段场景卡，提交后进入待审区，批准后入库：</div>
@@ -614,7 +624,12 @@ window.uiEditScenario = async (sid) => {
     const r = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ project: PROJECT, op: 'update_scenario', scenario_id: sid,
         changes, reason: $('#m-e-reason').value.trim() || '界面改场景', proposed_by: 'human(console)' })});
-    toast(`修改提案已提交：${r.pr_id}`); loadScenarios();
+    toast(`修改提案已提交：${r.pr_id}`);
+    await loadScenarios();
+    const go = await modal('提案已进入待审区',
+      `<div>修改提案 <b>${esc(r.pr_id)}</b>（场景 ${esc(sid)}）已提交，批准后生效。<br>现在去「待审提案」页处理吗？</div>`,
+      { okText: '去批准', valueGetter: f => true });
+    if (go) document.querySelector('button[data-p="pending"]').click();
   } catch(e) { toast('提案失败：'+e.message); }
 };
 window.uiDeleteScenario = async (sid) => {
@@ -629,7 +644,12 @@ window.uiDeleteScenario = async (sid) => {
     const r = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ project: PROJECT, op: 'delete_scenario', scenario_id: sid,
         reason: $('#m-d-reason').value.trim(), proposed_by: 'human(console)' })});
-    toast(`删除提案已提交：${r.pr_id}`); loadScenarios();
+    toast(`删除提案已提交：${r.pr_id}`);
+    await loadScenarios();
+    const go = await modal('提案已进入待审区',
+      `<div>删除提案 <b>${esc(r.pr_id)}</b>（场景 ${esc(sid)}）已提交，批准后物理删除。<br>现在去「待审提案」页处理吗？</div>`,
+      { okText: '去批准', valueGetter: f => true });
+    if (go) document.querySelector('button[data-p="pending"]').click();
   } catch(e) { toast('提案失败：'+e.message); }
 };
 $('#sc-new-btn').onclick = () => uiNewScenario();
@@ -710,8 +730,8 @@ async function loadSuites() {
   wrap.innerHTML = `<table><tr><th>场景集</th><th>状态</th><th>成员数</th><th>操作</th></tr>` +
     s.suites.map(x => `<tr><td>${esc(x.suite_id)}</td>
       <td><span class="badge ${esc(x.status)}">${esc(x.status)}</span></td>
-      <td>${esc(x.members)}</td>
-      <td><button class="btn" style="padding:2px 8px" onclick="uiSuiteDetail('${esc(x.suite_id)}')">成员</button></td></tr>`).join('') + '</table>';
+      <td>${esc(x.members)}${x.members === 0 ? '（空卷）' : ''}</td>
+      <td>${x.members === 0 ? '<span style="color:var(--sub);font-size:12px">无成员</span>' : `<button class="btn" style="padding:2px 8px" onclick="uiSuiteDetail('${esc(x.suite_id)}')">成员</button>`}</td></tr>`).join('') + '</table>';
 }
 window.uiSuiteDetail = async (sid) => {
   const r = await fetch(`/api/suite-detail?suite=${sid}&project=${PROJECT}`);

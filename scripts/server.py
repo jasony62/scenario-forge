@@ -159,14 +159,22 @@ class Handler(BaseHTTPRequestHandler):
                                     "suites": in_suites})
         if u.path == "/api/personas":
             pdir = PROJECTS_DIR / (proj or "default") / "personas"
+            import re as _re
             items = []
             if pdir.is_dir():
                 for p in sorted(pdir.glob("P-*.md")):
-                    lines = p.read_text(encoding="utf-8").splitlines()
-                    import re as _re
+                    text = p.read_text(encoding="utf-8")
+                    lines = text.splitlines()
                     m = _re.match(r"#\s*(P-\d+)\s+(.+)", lines[0].strip() if lines else "")
+                    anchor = negative = ""
+                    for ln in lines:
+                        if ln.startswith("- 画像锚点："):
+                            anchor = ln.split("：", 1)[-1].strip()
+                        elif ln.startswith("- 负面属性："):
+                            negative = ln.split("：", 1)[-1].strip()
                     items.append({"id": m.group(1) if m else p.stem,
-                                  "name": m.group(2).strip() if m else ""})
+                                  "name": m.group(2).strip() if m else "",
+                                  "anchor": anchor, "negative": negative})
             return self._send(200, {"project": proj or "default", "personas": items})
         if u.path == "/api/suite-detail":
             su = q.get("suite", "")

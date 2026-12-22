@@ -1,0 +1,12 @@
+{
+  "id": "SC-001",
+  "persona_anchor": "P-001",
+  "task": "本体项目首个场景",
+  "expected_outcome": "审批链路跑通",
+  "failure_modes": [
+    "卡点"
+  ],
+  "acceptance_ref": "rubric-v1#D1",
+  "status": "active",
+  "task_axis": "T1"
+}
