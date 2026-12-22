@@ -133,6 +133,9 @@
         <option value="covered">covered 已覆盖</option>
         <option value="deprecated">deprecated 淘汰</option>
       </select>
+      <input type="text" id="sc-search" placeholder="检索：id / 任务 / 画像 / 判据"
+        style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:200px">
+      <span class="hint" id="sc-count" style="margin:0"></span>
       <button class="btn" id="sc-reload">刷新</button>
       <button class="btn" id="sc-new-btn">＋ 提新场景</button>
       <span class="hint" style="margin:0">人的增删改需求统一走提案线，批准后生效。</span>
@@ -226,8 +229,24 @@ const modal = (title, bodyHtml, opts={}) => new Promise(resolve => {
   okBtn.onclick = () => {
     if (opts.validate) {
       const err = opts.validate(fields());
-      if (err) { $('#modal-err').textContent = err; return; }
+      if (err) {
+        $('#modal-err').textContent = err;
+        // 字段级定位：报错信息形如「字段名：原因」时给对应输入框加红框并聚焦
+        const m = err.match(/^(.+?)：/);
+        if (m) {
+          const el = $('#modal-body input[type=text], #modal-body select');
+          const target = [...$('#modal-body').querySelectorAll('input,select')]
+            .find(x => x.id && (x.id.includes(m[1]) || (x.placeholder||'').includes(m[1])));
+          if (target) {
+            $('#modal-body').querySelectorAll('input,select').forEach(x => x.style.outline = '');
+            target.style.outline = '2px solid var(--warn)';
+            target.focus();
+          }
+        }
+        return;
+      }
     }
+    $('#modal-body').querySelectorAll('input,select').forEach(x => x.style.outline = '');
     done(opts.valueGetter ? opts.valueGetter(fields()) : true);
   };
   $('#modal-cancel').onclick = () => done(null);
@@ -491,17 +510,29 @@ $('#grid-set-btn').onclick = async () => {
 
 // ---- 场景库
 let PERSONA_NAMES = {};
+let PERSONA_DEFS = {};
 async function loadScenarios() {
   const st = $('#sc-filter').value;
+  const kw = ($('#sc-search') ? $('#sc-search').value : '').trim();
   const [j, ps] = await Promise.all([
     api('/api/scenarios' + (st ? '?status='+st : '')),
     api('/api/personas')]);
   PERSONA_NAMES = Object.fromEntries((ps.personas||[]).map(p => [p.id, p.name]));
-  let PERSONA_DEFS = Object.fromEntries((ps.personas||[]).map(p =>
+  let PERSONA_DEFS2 = Object.fromEntries((ps.personas||[]).map(p =>
     [p.id, p.name + ' · 锚点：' + (p.anchor||'—') + ' · 负面：' + (p.negative||'—')]));
+  PERSONA_DEFS = PERSONA_DEFS || {};
+  Object.assign(PERSONA_DEFS, PERSONA_DEFS2);
   const pname = id => PERSONA_NAMES[id] ? `${id} ${PERSONA_NAMES[id]}` : id;
-  const pdef = id => PERSONA_DEFS[id] || pname(id);
-  const rows = j.scenarios.map(s => `
+  const pdef = id => (PERSONA_DEFS||{})[id] || pname(id);
+  // 关键字过滤（P2-2）：id / 任务 / 预期结果 / 画像名 / 判据
+  const filtered = kw ? j.scenarios.filter(s =>
+    s.id.includes(kw) || (s.task||'').includes(kw) || (s.expected_outcome||'').includes(kw)
+    || pname(s.persona_anchor).includes(kw)
+    || (s.acceptance_ref||'').includes(kw)
+    || (s.failure_modes||[]).some(f => f.includes(kw))) : j.scenarios;
+  const cnt = $('#sc-count');
+  if (cnt) cnt.textContent = `${filtered.length}/${j.count} 条`;
+  const rows = filtered.map(s => `
     <tr><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(s.id)}')">${esc(s.id)}</a></td>
     <td><span class="badge ${esc(s.status)}">${esc(s.status)} ${esc(STATUS_CN[s.status]||'')}</span></td>
     <td title="${esc(pdef(s.persona_anchor))}" style="cursor:help">${esc(pname(s.persona_anchor))}</td>
@@ -509,12 +540,31 @@ async function loadScenarios() {
     <td title="D1可完成性/D2效率/D3容错/D4结果可信/D5心智负担">${esc(s.acceptance_ref)}</td>
     <td><button class="btn" style="padding:2px 8px" onclick="uiEditScenario('${esc(s.id)}')">改</button>
         <button class="btn no" style="padding:2px 8px;margin-left:4px" onclick="uiDeleteScenario('${esc(s.id)}')">删</button></td></tr>`).join('');
-  $('#sc-table').innerHTML = j.count ? `<table>
+  $('#sc-table').innerHTML = filtered.length ? `<table>
     <tr><th>id</th><th>状态</th><th>画像锚点</th><th>任务</th><th>判据引用</th><th>操作</th></tr>${rows}</table>`
-    : `<div class="empty-note">暂无场景。点右上「＋ 提新场景」或由智能体经 propose 提案，人批准后入库。</div>`;
+    : `<div class="empty-note">${kw ? '无匹配场景（换个关键字或清空检索框）' : '暂无场景。点右上「＋ 提新场景」或由智能体经 propose 提案，人批准后入库。'}</div>`;
 }
 $('#sc-filter').onchange = loadScenarios;
+const _scSearch = () => loadScenarios();
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target && e.target.id === 'sc-search') loadScenarios();
+});
 $('#sc-reload').onclick = loadScenarios;
+
+// ---- 判据全文（rubric-v1 五维，与 forge.py DEFAULT_RUBRIC_V1 保持同步）
+window.uiRubricDetail = async () => {
+  const DIMS = [
+    ['D1 可完成性（权重 30%）','用户按场景卡的目标能否走通？','步骤走查：能否不求助完成目标'],
+    ['D2 完成效率（权重 20%）','走通花了多少步/多久？','计时与步数计数，对照 expected_outcome 阈值'],
+    ['D3 容错与恢复（权重 20%）','走错一步能否自救？','故意引入 1-2 个预期卡点，看是否有可发现的出路'],
+    ['D4 结果可信（权重 20%）','产出结果用户敢不敢直接用？','与 expected_outcome 逐条比对，查数据/文案正确性'],
+    ['D5 心智负担（权重 10%）','用户要不要先学才会用？','术语密度、提示充分度、首次使用是否需要外部帮助'],
+  ];
+  await modal('判据集 rubric-v1 全文',
+    `<div>通过规则：五维加权总分 ≥ 4.0 且无 F1（阻断）/ F2（显著受损）。F3（瑕疵）累积 2 次打回；F4（潜在风险）只回写场景库。</div>` +
+    DIMS.map(d => `<div style="margin-top:10px"><b>${d[0]}</b><br>· 判定问题：${d[1]}<br>· 方法：${d[2]}</div>`).join(''),
+    { okText: '关闭' });
+};
 
 // ---- 场景详情抽屉（P0-4：七字段全貌 + 画像定义 + 判据条目 + 台账历史 + 所属场景集）
 window.uiScenarioDetail = async (sid) => {
@@ -559,15 +609,15 @@ window.uiNewScenario = async () => {
      <div style="margin-top:8px">任务（只写目标与约束，不出现功能名）：</div><input type="text" id="m-s-task">
      <div style="margin-top:8px">预期结果（可判定）：</div><input type="text" id="m-s-outcome">
      <div style="margin-top:8px">预判失败模式（逗号分隔）：</div><input type="text" id="m-s-fm">
-     <div style="margin-top:8px">判据引用：</div><input type="text" id="m-s-ref" placeholder="rubric-v1#D1">
+     <div style="margin-top:8px">判据引用：<a href="javascript:void(0)" style="font-size:12px;color:var(--accent)" onclick="uiRubricDetail()">查看判据全文</a></div><input type="text" id="m-s-ref" placeholder="rubric-v1#D1（版本#维度）">
      <div style="margin-top:8px">提案理由：</div><input type="text" id="m-s-reason">`,
     { okText:'提交提案', validate: f => {
         const g = k => (f[k]||'').trim();
-        if (!/^SC-\d{3}$/.test(g('m-s-id'))) return 'id 须为 SC-NNN 格式';
-        if (!g('m-s-task')) return '任务不能为空';
-        if (!g('m-s-outcome')) return '预期结果不能为空';
-        if (!g('m-s-fm')) return '失败模式不能为空（至少 1 条）';
-        if (!/^rubric-\w+#D\d$/.test(g('m-s-ref'))) return '判据引用格式如 rubric-v1#D1';
+        if (!/^SC-\d{3}$/.test(g('m-s-id'))) return 'id：须为 SC-NNN 三位编号（如 SC-101；id 永不复用）';
+        if (!g('m-s-task')) return '任务：不能为空（只写目标与约束，不出现功能名）';
+        if (!g('m-s-outcome')) return '预期结果：不能为空（用户视角可判定的成功样子）';
+        if (!g('m-s-fm')) return '失败模式：不能为空（至少 1 条，逗号分隔预判卡点）';
+        if (!/^rubric-\w+#D\d$/.test(g('m-s-ref'))) return '判据引用：格式为 版本#维度，如 rubric-v1#D1（点上方链接可查全文）';
         return ''; } });
   if (!v) return;
   const payload = { project: PROJECT, op: 'new_scenario', proposed_by: 'human(console)',
@@ -790,12 +840,39 @@ async function loadDemands() {
       <td>${esc(PERSONA_NAMES[d.persona_anchor] || d.persona_anchor || '')}</td><td>${esc(d.task)}</td></tr>`).join('') + '</table>';
 }
 
-// ---- 台账（P1-6：操作中文化 + 相对时间 + 过滤）
+// ---- 台账（P1-6 + 遗留E 原因中文化 + P2-2 检索）
+const cnReason = r => {
+  if (!r) return '';
+  let t = String(r).replace(/"/g, '“');
+  const map = [
+    [/^add_persona (P-\d+) (.+)$/, '新增画像 $1「$2」'],
+    [/^remove persona (P-\d+) (.+)$/, '移除画像 $1「$2」'],
+    [/^set_grid tasks=(.+)$/, '设置任务轴：$1'],
+    [/^init rubric/, '初始化判据集'],
+    [/^update_scenario: \[(.+)\]$/, '修改场景字段（$1）'],
+    [/^append_failure_mode(auto)?$/, '追加失败模式$1（自动）'],
+    [/^status_change -> (\w+)$/, '状态变更为 $1'],
+    [/^merged into (SC-\d+)$/, '并入 $1'],
+    [/^reject: (.+)$/, '驳回：$1'],
+    [/^derive (SUITE-.+)$/, '从 $1 派生需求卡'],
+    [/^close suite (SUITE-.+)$/, '关闭场景集 $1'],
+    [/^void (SUITE-.+)$/, '作废场景集 $1'],
+    [/^demand (DM-[^:]+): (\w+) -> (\w+) \((.+)\)$/, '需求卡 $1：$2 → $3（$4）'],
+    [/^persona_coverage:(.+)$/, '组卷·画像覆盖：$1'],
+    [/^axis_quota:(T\d+)$/, '组卷·轴配额：$1'],
+    [/^failure_priority:?([F/\d]*)$/, '组卷·失败优先'],
+  ];
+  for (const [re, rep] of map) {
+    if (re.test(t)) return t.replace(re, rep);
+  }
+  return t;
+};
 async function loadLedger() {
   const j = await api('/api/ledger');
   const wrap = $('#ledger-table');
   const ops = [...new Set(j.entries.map(e => e.op))];
   const cur = $('#ledger-filter') ? $('#ledger-filter').value : '';
+  const kw = $('#ledger-search') ? $('#ledger-search').value.trim() : '';
   const relTime = ts => {
     const t = new Date(ts), now = new Date(), diffH = (now - t) / 3600000;
     if (diffH < 1) return Math.max(1, Math.round(diffH*60)) + ' 分钟前';
@@ -803,17 +880,26 @@ async function loadLedger() {
     if (diffH < 48) return '昨天';
     return Math.round(diffH/24) + ' 天前';
   };
-  const filtered = cur ? j.entries.filter(e => e.op === cur) : j.entries;
+  const filtered = j.entries.filter(e =>
+    (!cur || e.op === cur) &&
+    (!kw || (e.scenario_id||'').includes(kw) || (e.reason||'').includes(kw)
+            || (OP_CN[e.op]||e.op).includes(kw)));
   const rows = filtered.slice().reverse().map(e => `
     <tr><td title="${esc(e.ts)}">${esc(relTime(e.ts))}</td><td>${esc(OP_CN[e.op]||e.op)}</td><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="${e.scenario_id ? `uiScenarioDetail('${esc(e.scenario_id)}')` : 'void(0)'}">${esc(e.scenario_id||'')}</a></td>
-    <td>${esc(String(e.reason||'').slice(0,80))}</td></tr>`).join('');
+    <td>${esc(cnReason(e.reason).slice(0,80))}</td></tr>`).join('');
   wrap.innerHTML = (j.count ? `<div class="toolbar"><label>操作类型</label>
     <select id="ledger-filter"><option value="">全部</option>` +
     ops.map(o => `<option value="${esc(o)}"${o===cur?' selected':''}>${esc(OP_CN[o]||o)}</option>`).join('') +
-    `</select></div><table><tr><th>时间</th><th>操作</th><th>场景</th><th>原因</th></tr>${rows}</table>`
+    `</select>
+    <input type="text" id="ledger-search" placeholder="检索：场景 id / 关键字" value="${esc(kw)}"
+      style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:200px">
+    <span class="hint" style="margin:0">${filtered.length}/${j.count} 条</span></div>
+    <table><tr><th>时间</th><th>操作</th><th>场景</th><th>原因</th></tr>${rows || '<tr><td colspan="4" style="color:var(--sub)">无匹配记录</td></tr>'}</table>`
     : `<div class="empty-note">台账为空。</div>`);
   const sel = $('#ledger-filter');
   if (sel) sel.onchange = loadLedger;
+  const search = $('#ledger-search');
+  if (search) search.onkeydown = e => { if (e.key === 'Enter') loadLedger(); };
 }
 
 // ---- 加载入口

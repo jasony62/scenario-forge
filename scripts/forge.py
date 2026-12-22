@@ -451,6 +451,8 @@ def cmd_list(proj, args):
         items.append({"id": sid, "status": sc.get("status"),
                       "persona_anchor": sc.get("persona_anchor"),
                       "task": (sc.get("task") or "")[:80],
+                      "expected_outcome": (sc.get("expected_outcome") or "")[:120],
+                      "failure_modes": sc.get("failure_modes", []),
                       "acceptance_ref": sc.get("acceptance_ref")})
     print(json.dumps({"project": proj.name, "count": len(items), "scenarios": items},
                      ensure_ascii=False, indent=2))
