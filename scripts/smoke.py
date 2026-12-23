@@ -148,6 +148,20 @@ def main():
     sc = json.loads(pdir.joinpath("scenarios", "SC-901.json").read_text(encoding="utf-8"))
     check("F2 失败模式自动回流", "冒烟新增失败模式" in sc.get("failure_modes", []))
 
+    # 6a) 评估报告独立化：按需求卡归档（RPT 文件）并自动结单（目标形态）
+    r = run(*pa, "demands")
+    dm = r["demands"][1]["demand_id"]
+    run(*pa, "demand-status", "--demand", dm, "--actor", "dev-agent")
+    run(*pa, "demand-status", "--demand", dm, "--actor", "dev-agent")
+    ev2 = {"summary": "按卡评估", "scores": {"D1": 5, "D2": 4, "D3": 4, "D4": 3, "D5": 5},
+           "total": 4.2, "failure_levels": []}
+    r = run(*pa, "report", "--demand", dm, "--actor", "eval-agent",
+            "--evidence", json.dumps(ev2, ensure_ascii=False))
+    check("report --demand 归档报告并自动结单",
+          r.get("report_id") == f"RPT-{dm}" and r.get("demand_status") == "evaluated")
+    rpt = json.loads(pdir.joinpath("reports", f"RPT-{dm}.json").read_text(encoding="utf-8"))
+    check("RPT 报告文件落盘", rpt.get("total") == 4.2 and rpt.get("actor") == "eval-agent")
+
     # 7) 统计
     r = run(*pa, "stats")
     check("stats 覆盖 2/4（两场景各占一格）", r.get("coverage") == "2/4", r.get("coverage", ""))

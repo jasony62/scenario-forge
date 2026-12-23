@@ -336,13 +336,21 @@ class Handler(BaseHTTPRequestHandler):
                                  {"missing": [k for k in ("pr_id", "reason") if not payload.get(k)]})
             return self._send(*run_forge(pa + ["reject", "--pr", pr, "--reason", reason]))
         if path == "/api/report":
+            did = payload.get("demand_id", "")
             sid = payload.get("scenario_id", "")
             ev = payload.get("evidence", {})
-            if not sid or not ev:
-                return self._err("MISSING_FIELD", "缺少 scenario_id 或 evidence",
-                                 {"missing": [k for k in ("scenario_id", "evidence") if not payload.get(k)]})
-            return self._send(*run_forge(pa + ["report", "--scenario", sid,
-                                               "--evidence", json.dumps(ev, ensure_ascii=False)]))
+            if not ev or not (did or sid):
+                return self._err("MISSING_FIELD", "缺少 demand_id/scenario_id 或 evidence",
+                                 {"missing": [k for k in ("demand_id 或 scenario_id", "evidence")
+                                              if not payload.get(k)]})
+            args = pa + ["report", "--evidence", json.dumps(ev, ensure_ascii=False)]
+            if did:
+                args += ["--demand", did]
+                if payload.get("actor"):
+                    args += ["--actor", payload["actor"]]
+            else:
+                args += ["--scenario", sid]
+            return self._send(*run_forge(args))
         if path == "/api/build-suite":
             args = pa + ["build-suite"]
             if payload.get("iteration_ref"):

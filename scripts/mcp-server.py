@@ -326,16 +326,22 @@ TOOLS = [
     {
         "name": "sf_report",
         "description": "评估智能体回写评分证据：evidence={scores:{D1..D5}, total, failure_levels:[F1..F4], "
-                       "summary, new_failure_mode?}。F1/F2 带 new_failure_mode 时自动产失败模式回流提案（低影响即生效）。"
-                       "返回 {ok,scenario_id,ledgered,ledger_event,pr_created,pr_id?}。",
+                       "summary, new_failure_mode?}。推荐传 demand_id：按需求卡归档独立报告（reports/RPT-*.json）"
+                       "并自动流转 delivered→evaluated，返回 {ok,demand,scenario_id,report_id,demand_status,"
+                       "ledger_event,pr_created?}；F1/F2 带 new_failure_mode 时自动产失败模式回流提案（低影响即生效）。"
+                       "scenario_id 为遗留路径（仅挂台账）。",
         "inputSchema": {"type": "object", "properties": {
-            "project": _p("project", "项目名"), "scenario_id": _p("scenario_id", "场景编号"),
+            "project": _p("project", "项目名"),
+            "demand_id": _p("demand_id", "需求卡编号（推荐：报告归档+自动结单）"),
+            "scenario_id": _p("scenario_id", "场景编号（遗留路径，与 demand_id 二选一）"),
+            "actor": _p("actor", "评估方，记入报告与流转历史"),
             "evidence": {"type": "object", "description": "评分证据 JSON"},
-        }, "required": ["scenario_id", "evidence"]},
+        }, "required": ["evidence"]},
         "annotate": "write",
-        "args": lambda kw: ["--project", kw.get("project") or "default",
-                            "report", "--scenario", kw["scenario_id"],
-                            "--evidence", json.dumps(kw["evidence"], ensure_ascii=False)],
+        "args": lambda kw: ["--project", kw.get("project") or "default", "report"]
+                       + (["--demand", kw["demand_id"]] + (["--actor", kw["actor"]] if kw.get("actor") else [])
+                          if kw.get("demand_id") else ["--scenario", kw["scenario_id"]])
+                       + ["--evidence", json.dumps(kw["evidence"], ensure_ascii=False)],
     },
     {
         "name": "sf_close_suite",

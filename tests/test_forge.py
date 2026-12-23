@@ -418,6 +418,69 @@ class TestReportAndStats(ForgeTestBase):
         for item in p["pending"]:
             run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
 
+    def test_close_suite_uses_demand_report_over_legacy(self):
+        """关轮归属：本卷需求卡的独立报告优先于台账最近一条（多卷共享场景不串轮）。"""
+        rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-close")
+        sid = out["suite_id"]
+        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
+        dm = f"DM-{sid}-SC-801"
+        self.assertIn(dm, out["demands"])
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        good = {"scores": {"D1": 5, "D2": 5, "D3": 4, "D4": 4, "D5": 5},
+                "total": 4.6, "failure_levels": [], "summary": "按卡评估"}
+        rc, out, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                           "--actor", "eval-agent",
+                           "--evidence", json.dumps(good, ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        # 同场景再挂一条更晚的遗留报告（低分）——不应覆盖按卡归档的结论
+        late = {"scores": {"D1": 1}, "total": 1.2, "failure_levels": ["F2"], "summary": "别卷遗留"}
+        run("--project", TEST_PROJECT, "report", "--scenario", "SC-801",
+            "--evidence", json.dumps(late, ensure_ascii=False))
+        rc, out, _ = run("--project", TEST_PROJECT, "close-suite", "--suite", sid, "--note", "unit")
+        self.assertEqual(rc, 0)
+        s = json.loads((PDIR / "suites" / f"{sid}.json").read_text(encoding="utf-8"))
+        member = next(m for m in s["members"] if m["scenario_id"] == "SC-801")
+        self.assertEqual(member["last_eval"]["total"], 4.6)
+        self.assertEqual(member["last_eval"].get("report_ref"), f"RPT-{dm}")
+
+    def test_report_by_demand_archives_and_autoflows(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-rpt")
+        sid = out["suite_id"]
+        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
+        dm = f"DM-{sid}-SC-801"
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        ev = {"scores": {"D1": 4, "D2": 4, "D3": 4, "D4": 4, "D5": 4},
+              "total": 4.0, "failure_levels": [], "summary": "按卡评估"}
+        rc, out, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                           "--actor", "eval-agent",
+                           "--evidence", json.dumps(ev, ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["report_id"], f"RPT-{dm}")
+        self.assertEqual(out["demand_status"], "evaluated")
+        rpt = json.loads((PDIR / "reports" / f"RPT-{dm}.json").read_text(encoding="utf-8"))
+        self.assertEqual(rpt["total"], 4.0)
+        self.assertEqual(rpt["actor"], "eval-agent")
+        self.assertEqual(rpt["suite_id"], sid)
+        card = json.loads((PDIR / "tasks" / f"{dm}.json").read_text(encoding="utf-8"))
+        self.assertEqual(card["status"], "evaluated")
+        self.assertEqual(card["history"][-1]["via"], "report")
+
+    def test_report_by_demand_requires_delivered(self):
+        rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-early")
+        sid = out["suite_id"]
+        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
+        dm = f"DM-{sid}-SC-801"
+        ev = {"failure_levels": [], "summary": "未交付就想评"}
+        rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                         "--evidence", json.dumps(ev, ensure_ascii=False))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("未交付", err)
+        rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", "DM-19000101-99-SC-001",
+                         "--evidence", json.dumps(ev, ensure_ascii=False))
+        self.assertNotEqual(rc, 0)
+
     def test_report_writes_and_autoflows_failure(self):
         ev = {"scores": {"D1": 5, "D2": 3, "D3": 4, "D4": 4, "D5": 4},
               "total": 4.0, "failure_levels": ["F2"],

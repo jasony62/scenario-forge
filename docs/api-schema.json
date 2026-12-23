@@ -1,5 +1,5 @@
 {
-  "version": "0.7.0",
+  "version": "0.8.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -494,7 +494,7 @@
     }
   },
   "capabilities": {
-    "version": "0.7.0",
+    "version": "0.8.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -1584,7 +1584,7 @@
       "method": "POST",
       "path": "/api/report",
       "capability": "report",
-      "summary": "评估回写（F1/F2 带 new_failure_mode 自动产低影响提案）",
+      "summary": "评估回写：demand_id 按需求卡归档独立报告（reports/RPT-*.json）并自动流转 delivered→evaluated；scenario_id 为遗留路径仅挂台账；F1/F2 带 new_failure_mode 自动产低影响提案",
       "params": {
         "body": {
           "project": {
@@ -1592,9 +1592,20 @@
             "required": false,
             "desc": "项目名，缺省 default"
           },
+          "demand_id": {
+            "type": "string",
+            "required": false,
+            "desc": "需求卡编号（推荐：报告归档+自动结单，与 scenario_id 二选一）"
+          },
           "scenario_id": {
             "type": "string",
-            "required": true
+            "required": false,
+            "desc": "场景编号（遗留路径，仅挂台账）"
+          },
+          "actor": {
+            "type": "string",
+            "required": false,
+            "desc": "评估方，记入报告与流转历史"
           },
           "evidence": {
             "type": "object",
@@ -1605,16 +1616,20 @@
       },
       "returns": [
         "ok",
+        "demand",
         "scenario_id",
+        "report_id",
+        "demand_status",
         "ledgered",
         "ledger_event",
         "pr_created",
-        "pr_id"
+        "legacy_mode"
       ],
       "errors": [
         "MISSING_FIELD",
         "NOT_FOUND",
-        "VALIDATION"
+        "VALIDATION",
+        "CONFLICT"
       ]
     },
     {
@@ -1622,7 +1637,7 @@
       "method": "POST",
       "path": "/api/close-suite",
       "capability": "close-suite",
-      "summary": "关轮：suite 置 closed 并回写成员结论",
+      "summary": "关轮：suite 置 closed 并回写成员结论（优先取本卷需求卡的独立报告，遗留数据回落台账最近一条）",
       "params": {
         "body": {
           "project": {
@@ -1665,7 +1680,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -2452,7 +2467,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2515,7 +2530,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2789,7 +2804,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2945,7 +2960,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3279,7 +3294,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3329,7 +3344,7 @@
       "/api/report": {
         "post": {
           "operationId": "report",
-          "summary": "评估回写（F1/F2 带 new_failure_mode 自动产低影响提案）",
+          "summary": "评估回写：demand_id 按需求卡归档独立报告（reports/RPT-*.json）并自动流转 delivered→evaluated；scenario_id 为遗留路径仅挂台账；F1/F2 带 new_failure_mode 自动产低影响提案",
           "tags": [
             "report"
           ],
@@ -3342,21 +3357,27 @@
                     "type": "object",
                     "x-returns": [
                       "ok",
+                      "demand",
                       "scenario_id",
+                      "report_id",
+                      "demand_status",
                       "ledgered",
                       "ledger_event",
                       "pr_created",
-                      "pr_id"
+                      "legacy_mode"
                     ]
                   }
                 }
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
             },
             "default": {
               "description": "结构化错误：见 components.schemas.Error"
@@ -3373,9 +3394,17 @@
                       "type": "string",
                       "description": "项目名，缺省 default"
                     },
+                    "demand_id": {
+                      "type": "string",
+                      "description": "需求卡编号（推荐：报告归档+自动结单，与 scenario_id 二选一）"
+                    },
                     "scenario_id": {
                       "type": "string",
-                      "description": ""
+                      "description": "场景编号（遗留路径，仅挂台账）"
+                    },
+                    "actor": {
+                      "type": "string",
+                      "description": "评估方，记入报告与流转历史"
                     },
                     "evidence": {
                       "type": "object",
@@ -3384,7 +3413,6 @@
                   },
                   "additionalProperties": false,
                   "required": [
-                    "scenario_id",
                     "evidence"
                   ]
                 }
@@ -3396,7 +3424,7 @@
       "/api/close-suite": {
         "post": {
           "operationId": "close_suite",
-          "summary": "关轮：suite 置 closed 并回写成员结论",
+          "summary": "关轮：suite 置 closed 并回写成员结论（优先取本卷需求卡的独立报告，遗留数据回落台账最近一条）",
           "tags": [
             "close-suite"
           ],
@@ -3552,7 +3580,7 @@
         }
       }
     },
-    "x-sf-version": "0.7.0",
+    "x-sf-version": "0.8.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -4375,7 +4403,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.7.0",
+      "version": "0.8.0",
       "contract_version": "1.0",
       "matrix": [
         {

@@ -64,6 +64,7 @@ class Project:
         self.suites = self.root / "suites"
         self.pending = self.root / "pending"
         self.tasks = self.root / "tasks"
+        self.reports = self.root / "reports"
         self.ledger = self.root / "ledger.jsonl"
         self.rubrics = self.root / "rubrics"
 
@@ -105,7 +106,7 @@ def ensure_project(name):
                          ensure_ascii=False))
         return proj
     proj.root.mkdir(parents=True, exist_ok=True)
-    for d in ("scenarios", "personas", "pending", "suites", "tasks"):
+    for d in ("scenarios", "personas", "pending", "suites", "tasks", "reports"):
         (proj.root / d).mkdir(exist_ok=True)
     grid = {
         "version": "1.0",
@@ -845,17 +846,28 @@ def cmd_close_suite(proj, args):
     suite["closed_at"] = now_iso()
     if args.note:
         suite["close_note"] = args.note
-    # 回写各成员本轮评估结论（从台账 report 取最近一条）
+    # 回写各成员本轮评估结论：优先本卷需求卡的独立报告（归属精确，多卷共享场景互不干扰），
+    # 无报告文件时回落台账最近一条（遗留数据兼容）
     reports = {e.get("scenario_id"): e for e in load_ledger(proj)
                if e.get("op") == "report"}
     for m in suite.get("members", []):
-        e = reports.get(m["scenario_id"])
-        if e:
-            ev = e.get("evidence_ref", {})
+        sid = m["scenario_id"]
+        rpt_path = proj.reports / f"RPT-DM-{suite['suite_id']}-{sid}.json"
+        if rpt_path.exists():
+            rpt = load_json(rpt_path)
             m["last_eval"] = {
-                "total": ev.get("total"),
-                "failure_levels": ev.get("failure_levels", []),
+                "total": rpt.get("total"),
+                "failure_levels": rpt.get("failure_levels", []),
+                "report_ref": rpt.get("report_id"),
             }
+        else:
+            e = reports.get(sid)
+            if e:
+                ev = e.get("evidence_ref", {})
+                m["last_eval"] = {
+                    "total": ev.get("total"),
+                    "failure_levels": ev.get("failure_levels", []),
+                }
     dump_json(suite_path, suite)
     ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
                               "reason": f"close suite {args.suite}",
@@ -869,19 +881,20 @@ def cmd_close_suite(proj, args):
 
 # ---------------------------------------------------------------- report
 
-def cmd_report(proj, args):
-    sid = args.scenario
-    sc = read_scenario(proj, sid)
-    if sc is None:
-        die(f"场景 {sid} 不存在", "NOT_FOUND")
+def _parse_evidence(raw):
+    """解析并校验评估证据 JSON。"""
     try:
-        evidence = json.loads(args.evidence)
+        evidence = json.loads(raw)
     except json.JSONDecodeError as e:
         die(f"--evidence 必须是合法 JSON：{e}", "VALIDATION")
     levels = evidence.get("failure_levels", [])
     if not isinstance(levels, list) or not all(isinstance(x, str) for x in levels):
         die("evidence.failure_levels 必须是字符串数组，如 [\"F1\"]", "VALIDATION")
-    # 判据可判定校验（缺口 3 配套）：acceptance_ref 指向的 rubric 必须在仓库里
+    return evidence
+
+
+def _check_rubric_ref(proj, sid):
+    """判据可判定校验（缺口 3 配套）：acceptance_ref 指向的 rubric 必须在仓库里。"""
     ref = (read_scenario(proj, sid) or {}).get("acceptance_ref", "")
     if "#" in ref:
         ver, dim = ref.split("#", 1)
@@ -891,27 +904,102 @@ def cmd_report(proj, args):
             r = load_rubric(proj, ver)
             if dim not in (r or {}).get("dimensions", {}):
                 die(f"判据引用 {ref} 的维度 {dim} 不存在（rubric 里没有 {dim}）", "VALIDATION")
+
+
+def _autopr_failure_mode(proj, sid, evidence):
+    """F1/F2 且带 new_failure_mode：自动产 append_failure_mode 提案（低影响）。"""
+    levels = evidence.get("failure_levels", [])
+    if not (levels and levels[0] in ("F1", "F2")):
+        return False
+    fm = evidence.get("new_failure_mode")
+    rules = load_json(proj.rules)
+    if not (fm and "append_failure_mode" in rules.get("auto_approve_low_impact", [])):
+        return False
+    payload = json.dumps({"op": "append_failure_mode", "scenario_id": sid,
+                          "failure_mode": fm,
+                          "evidence_ref": evidence.get("evidence_ref", "report"),
+                          "proposed_by": "evaluator"}, ensure_ascii=False)
+    import io
+    import contextlib
+    with contextlib.redirect_stdout(io.StringIO()):
+        cmd_propose(proj, argparse.Namespace(json=payload))
+    return True
+
+
+def cmd_report(proj, args):
+    """评估回写。目标形态：--demand 按需求卡归档（reports/RPT-*.json 独立实体）
+    并自动流转 delivered→evaluated；--scenario 为兼容旧数据的遗留路径（仅挂台账）。"""
+    if args.demand:
+        path = proj.tasks / f"{args.demand}.json"
+        if not path.exists():
+            die(f"需求卡 {args.demand} 不存在", "NOT_FOUND")
+        card = load_json(path)
+        cur = card.get("status", "derived")
+        if cur in ("derived", "claimed"):
+            die(f"需求卡 {args.demand} 状态为 {cur}（未交付），评估须在交付后进行", "CONFLICT",
+                {"demand": args.demand, "status": cur})
+        evidence = _parse_evidence(args.evidence)
+        sid = card.get("scenario_id", "")
+        sc = read_scenario(proj, sid)
+        if sc is None:
+            die(f"场景 {sid} 不存在", "NOT_FOUND")
+        _check_rubric_ref(proj, sid)
+        # 独立报告归档：同卡重评覆盖，保留最近一次
+        proj.reports.mkdir(parents=True, exist_ok=True)
+        report_id = f"RPT-{args.demand}"
+        actor = args.actor or "evaluator"
+        report = {
+            "report_id": report_id, "demand_id": args.demand,
+            "suite_id": card.get("suite_id"), "scenario_id": sid,
+            "rubric_ref": sc.get("acceptance_ref"), "actor": actor,
+            "evaluated_at": now_iso(),
+            "scores": evidence.get("scores", {}),
+            "total": evidence.get("total"),
+            "failure_levels": evidence.get("failure_levels", []),
+            "summary": evidence.get("summary", ""),
+            "evidence_ref": evidence.get("evidence_ref", ""),
+        }
+        dump_json(proj.reports / f"{report_id}.json", report)
+        # 报告即流转：delivered → evaluated（已 evaluated 的重评仅覆盖报告，不重复记 history）
+        if cur == "delivered":
+            card["status"] = "evaluated"
+            card.setdefault("history", []).append(
+                {"ts": now_iso(), "from": "delivered", "to": "evaluated",
+                 "actor": actor, "via": "report"})
+            dump_json(path, card)
+        levels = evidence.get("failure_levels", [])
+        ev = append_ledger(proj, {
+            "ts": now_iso(), "op": "report", "scenario_id": sid,
+            "reason": evidence.get("summary", ""), "evidence_ref": evidence,
+            "failure_level": levels[0] if levels else "",
+            "demand_id": args.demand, "report_ref": report_id})
+        out = {"ok": True, "demand": args.demand, "scenario_id": sid,
+               "report_id": report_id, "demand_status": "evaluated",
+               "ledgered": True, "ledger_event": ev["event_id"]}
+        if _autopr_failure_mode(proj, sid, evidence):
+            out["pr_created"] = True
+        print(json.dumps(out, ensure_ascii=False))
+        return
+    # ---- 遗留路径：--scenario 仅挂台账（历史数据兼容） ----
+    if not args.scenario:
+        die("report 需要 --demand（推荐：按需求卡归档并自动结单）或 --scenario（遗留：仅挂台账）",
+            "MISSING_FIELD", {"missing": ["demand 或 scenario"]})
+    sid = args.scenario
+    sc = read_scenario(proj, sid)
+    if sc is None:
+        die(f"场景 {sid} 不存在", "NOT_FOUND")
+    evidence = _parse_evidence(args.evidence)
+    _check_rubric_ref(proj, sid)
+    levels = evidence.get("failure_levels", [])
     ev = append_ledger(proj, {
         "ts": now_iso(), "op": "report", "scenario_id": sid,
         "reason": evidence.get("summary", ""), "evidence_ref": evidence,
         "failure_level": levels[0] if levels else "",
     })
-    out = {"ok": True, "scenario_id": sid, "ledgered": True,
+    out = {"ok": True, "scenario_id": sid, "ledgered": True, "legacy_mode": True,
            "ledger_event": ev["event_id"]}
-    # F1/F2 且带 new_failure_mode：自动产 append_failure_mode 提案（低影响）
-    if levels and levels[0] in ("F1", "F2"):
-        fm = evidence.get("new_failure_mode")
-        rules = load_json(proj.rules)
-        if fm and "append_failure_mode" in rules.get("auto_approve_low_impact", []):
-            payload = json.dumps({"op": "append_failure_mode", "scenario_id": sid,
-                                  "failure_mode": fm,
-                                  "evidence_ref": evidence.get("evidence_ref", "report"),
-                                  "proposed_by": "evaluator"}, ensure_ascii=False)
-            import io
-            import contextlib
-            with contextlib.redirect_stdout(io.StringIO()):
-                cmd_propose(proj, argparse.Namespace(json=payload))
-            out["pr_created"] = True
+    if _autopr_failure_mode(proj, sid, evidence):
+        out["pr_created"] = True
     print(json.dumps(out, ensure_ascii=False))
 
 
@@ -1697,9 +1785,14 @@ def main():
     p.add_argument("--client-ref", default="", help="幂等键（已派生时直接返回既有需求卡）")
     p.set_defaults(func=cmd_derive)
 
-    p = sub.add_parser("report", help="挂评估证据并产出提案")
-    p.add_argument("--scenario", required=True)
+    p = sub.add_parser("report",
+                       help="评估回写：--demand 按需求卡归档并自动结单（推荐）")
+    p.add_argument("--demand", default="",
+                   help="需求卡编号（归档 RPT 报告并自动流转 evaluated）")
+    p.add_argument("--scenario", default="",
+                   help="场景编号（遗留路径：仅挂台账）")
     p.add_argument("--evidence", required=True, help="JSON 字符串")
+    p.add_argument("--actor", default="", help="评估方（记入报告与流转历史）")
     p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("close-suite", help="关轮：suite 置 closed 并回写评估结论")
