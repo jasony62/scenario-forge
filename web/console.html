@@ -169,8 +169,8 @@
   <section class="panel" id="p-demands">
     <div class="hint">需求卡 = 从场景集派生的开发任务清单。流转 derived（已派生）→ claimed（开发领取，dev）→ delivered（交付评估，dev）→ evaluated（评估完成，eval），由开发/评估智能体经命令行或 MCP 流转。</div>
     <div class="toolbar">
-      <button class="btn" id="suite-derive">从最新场景集派生需求卡</button>
-      <span class="hint" style="margin:0">派生 = 需求发生智能体消费场景集；人也可在此触发。</span>
+      <button class="btn" id="suite-derive">从场景集派生需求卡</button>
+      <span class="hint" style="margin:0">派生 = 需求发生智能体消费场景集（可选任意未关闭的卷，默认最新）；人也可在此触发。</span>
     </div>
     <div id="demand-list"></div>
   </section>
@@ -983,18 +983,20 @@ $('#suite-build').onclick = async () => {
   } catch(e) { toast('组卷失败：'+e.message); }
 };
 
-// ---- 派生（P1-5：需求发生卡消费入口）
+// ---- 派生（P1-5：需求发生卡消费入口；可选任意 built/consumed 场景集）
 $('#suite-derive').onclick = async () => {
   const s = await api('/api/stats');
-  const latest = s.suites.filter(x => x.status === 'built').slice(-1)[0]
-    || s.suites.filter(x => x.status === 'consumed').slice(-1)[0];
-  if (!latest) { toast('没有可派生的场景集（先组卷；closed 的卷不可再派生）', 5000); return; }
-  const ok = await modal('派生需求卡',
-    `<div>从 <b>${esc(latest.suite_id)}</b>（${esc(latest.status)}，${latest.members} 条）派生需求卡？<br>派生后场景集状态变为 consumed，收录场景冻结不变。</div>`,
-    { okText: latest.status === 'consumed' ? '重新派生' : '派生' });
-  if (!ok) return;
+  const candidates = s.suites.filter(x => x.status === 'built' || x.status === 'consumed').reverse(); // 新卷在前
+  if (!candidates.length) { toast('没有可派生的场景集（先组卷；closed 的卷不可再派生）', 5000); return; }
+  const picked = await modal('派生需求卡',
+    `<div style="margin-bottom:8px">选择要消费的场景集（派生后场景集状态变为 consumed，收录场景冻结；需求卡建成后归属不可改）：</div>
+     <select id="suite-pick" style="width:100%;padding:7px 10px;font-size:13px">
+     ${candidates.map(x => `<option value="${esc(x.suite_id)}"${x===candidates[0]?' selected':''}>${esc(x.suite_id)}（${esc(x.status)}，${x.members} 条）</option>`).join('')}
+     </select>`,
+    { okText: '派生', valueGetter: f => f['suite-pick'] });
+  if (!picked) return;
   try { const r = await api('/api/derive', {method:'POST',
-      headers:{'Content-Type':'application/json'}, body: JSON.stringify({suite_id: latest.suite_id, project: PROJECT})});
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({suite_id: picked, project: PROJECT})});
     toast(`派生了 ${r.demands.length} 张需求卡`); loadDemands();
     document.querySelector('button[data-p="demands"]').click();
   } catch(e) { toast('派生失败：'+e.message); }
@@ -1004,7 +1006,7 @@ $('#suite-derive').onclick = async () => {
 async function loadDemands() {
   const j = await api('/api/demands');
   const wrap = $('#demand-list');
-  if (!j.count) { wrap.innerHTML = `<div class="empty-note">尚无需求卡。场景集派生（derive）后生成——可点上方「从最新场景集派生」。</div>`; return; }
+  if (!j.count) { wrap.innerHTML = `<div class="empty-note">尚无需求卡。场景集派生（derive）后生成——可点上方「从场景集派生」。</div>`; return; }
   const badgeCls = s => ({derived:'pending', claimed:'built', delivered:'consumed', evaluated:'approved'}[s] || '');
   const renderRows = list => `<table><tr><th>需求卡</th><th>状态</th><th>场景</th><th>画像</th><th>任务</th></tr>` +
     list.map(d => `<tr><td>${esc(d.demand_id)}</td>
