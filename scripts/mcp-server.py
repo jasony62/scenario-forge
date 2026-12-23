@@ -239,6 +239,18 @@ TOOLS = [
         "args": lambda kw: ["--project", kw.get("project") or "default", "demands"],
         "annotate": "read",
     },
+    {
+        "name": "sf_reports",
+        "description": "评估报告清单/详情（按卡归档的独立报告）。传 demand_id 返回该卡报告全文"
+                       "（五维分/失败分级/评估方/判据版本），不传返回全量摘要。只读。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "demand_id": _p("demand_id", "需求卡编号：返回该卡报告全文"),
+        }},
+        "args": lambda kw: ["--project", kw.get("project") or "default", "reports"]
+                       + (["--demand", kw["demand_id"]] if kw.get("demand_id") else []),
+        "annotate": "read",
+    },
     # ---------- 提案线
     {
         "name": "sf_propose",

@@ -241,6 +241,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*run_forge(pa + ["pending"]))
         if path == "/api/demands":
             return self._send(*run_forge(pa + ["demands"]))
+        if path == "/api/reports":
+            args = pa + ["reports"]
+            if q.get("demand"):
+                args += ["--demand", q["demand"]]
+            return self._send(*run_forge(args))
         self._err("NOT_FOUND", f"未知路径 {path}")
 
     # ------------------------------------------------------------ POST

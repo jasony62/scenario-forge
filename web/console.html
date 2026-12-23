@@ -1004,20 +1004,49 @@ $('#suite-derive').onclick = async () => {
 
 // ---- 需求卡
 async function loadDemands() {
-  const j = await api('/api/demands');
+  const [j, rp] = await Promise.all([api('/api/demands'), api('/api/reports')]);
+  const RPT = {}; (rp.reports || []).forEach(r => RPT[r.demand_id] = r);
+  window._SF_REPORTS = RPT;
   const wrap = $('#demand-list');
   if (!j.count) { wrap.innerHTML = `<div class="empty-note">尚无需求卡。场景集派生（derive）后生成——可点上方「从场景集派生」。</div>`; return; }
   const badgeCls = s => ({derived:'pending', claimed:'built', delivered:'consumed', evaluated:'approved'}[s] || '');
-  const renderRows = list => `<table><tr><th>需求卡</th><th>状态</th><th>场景</th><th>画像</th><th>任务</th></tr>` +
+  const renderRows = list => `<table><tr><th>需求卡</th><th>状态</th><th>场景</th><th>画像</th><th>任务</th><th>报告</th></tr>` +
     list.map(d => `<tr><td>${esc(d.demand_id)}</td>
       <td><span class="badge ${badgeCls(d.status)}">${esc(d.status)} ${esc(STATUS_CN[d.status]||'')}</span></td>
       <td><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(d.scenario_id||'')}')">${esc(d.scenario_id||'')}</a></td>
-      <td>${esc(PERSONA_NAMES[d.persona_anchor] || d.persona_anchor || '')}</td><td>${esc(d.task)}</td></tr>`).join('') + '</table>';
+      <td>${esc(PERSONA_NAMES[d.persona_anchor] || d.persona_anchor || '')}</td><td>${esc(d.task)}</td>
+      <td>${RPT[d.demand_id]
+        ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportDetail('${esc(d.demand_id)}')">${esc(RPT[d.demand_id].total==null?'看':RPT[d.demand_id].total)} 分 · 看报告</a>`
+        : '—'}</td></tr>`).join('') + '</table>';
   // 倒序（新卡在前）+ 分页
   paginate({items: j.demands.slice().reverse(), pageKey: 'demands',
             render: renderRows, wrap, total: j.count});
   wrap.addEventListener('sf:repaginate', () => loadDemands(), {once: true});
 }
+
+// ---- 评估报告详情（按需求卡归档）
+async function uiReportDetail(demandId) {
+  try {
+    const r = await api(`/api/reports?demand=${encodeURIComponent(demandId)}`);
+    const rpt = r.report || {};
+    const scores = Object.entries(rpt.scores || {})
+      .map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(' · ') || '—';
+    const levels = (rpt.failure_levels || []).join('、') || '无';
+    await modal(`报告 ${rpt.report_id || ''}`,
+      `<table style="width:100%;font-size:13px">
+        <tr><td style="width:88px;padding:4px 0;color:var(--muted)">需求卡</td><td>${esc(rpt.demand_id || '')}</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">场景集 / 场景</td><td>${esc(rpt.suite_id || '')} / ${esc(rpt.scenario_id || '')}</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">判据</td><td>${esc(rpt.rubric_ref || '—')}</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">五维分</td><td>${scores}</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">总分</td><td><b>${esc(rpt.total == null ? '—' : rpt.total)}</b></td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">失败分级</td><td>${esc(levels)}</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">评估方</td><td>${esc(rpt.actor || '—')}</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">评估时间</td><td>${esc(rpt.evaluated_at || '—')}</td></tr>
+        <tr><td style="padding:4px 0;vertical-align:top;color:var(--muted)">结论</td><td>${esc(rpt.summary || '—')}</td></tr>
+      </table>`, { okText: '关闭' });
+  } catch (e) { toast('读报告失败：' + e.message); }
+}
+window.uiReportDetail = uiReportDetail;
 
 // ---- 通用分页器（持续新增数据的表格共用：台账/场景库/需求卡/待审变更）
 // 用法：paginate({items, pageKey, render: pageItems => html, wrap, count: N, total, extraHtml})

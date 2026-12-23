@@ -466,6 +466,19 @@ class TestReportAndStats(ForgeTestBase):
         card = json.loads((PDIR / "tasks" / f"{dm}.json").read_text(encoding="utf-8"))
         self.assertEqual(card["status"], "evaluated")
         self.assertEqual(card["history"][-1]["via"], "report")
+        # reports 读命令：清单与单卡全文
+        rc, out, _ = run("--project", TEST_PROJECT, "reports")
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(out["count"], 1)
+        row = next(x for x in out["reports"] if x["demand_id"] == dm)
+        self.assertEqual(row["total"], 4.0)
+        rc, out, _ = run("--project", TEST_PROJECT, "reports", "--demand", dm)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["report"]["report_id"], f"RPT-{dm}")
+        self.assertEqual(out["report"]["scores"]["D1"], 4)
+        rc, _, err = run("--project", TEST_PROJECT, "reports", "--demand", "DM-19000101-99-SC-001")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("没有归档报告", err)
 
     def test_report_by_demand_requires_delivered(self):
         rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-early")

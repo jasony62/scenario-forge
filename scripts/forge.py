@@ -1302,6 +1302,28 @@ def cmd_list_demands(proj, _args):
                      ensure_ascii=False, indent=2))
 
 
+def cmd_reports(proj, args):
+    """评估报告清单/详情：全量按卡归档的报告；--demand 返回单卡报告全文。"""
+    proj.reports.mkdir(parents=True, exist_ok=True)
+    items = []
+    for p in sorted(proj.reports.glob("RPT-*.json")):
+        r = load_json(p)
+        if args.demand:
+            if r.get("demand_id") == args.demand:
+                print(json.dumps({"project": proj.name, "report": r},
+                                 ensure_ascii=False, indent=2))
+                return
+            continue
+        items.append({k: r.get(k) for k in (
+            "report_id", "demand_id", "suite_id", "scenario_id",
+            "total", "failure_levels", "summary", "actor", "evaluated_at")})
+    if args.demand:
+        die(f"需求卡 {args.demand} 没有归档报告（report --demand 产生）", "NOT_FOUND",
+            {"demand": args.demand})
+    print(json.dumps({"project": proj.name, "count": len(items), "reports": items},
+                     ensure_ascii=False, indent=2))
+
+
 # ---------------------------------------------------------------- 一致性巡检（缺口7）
 
 def cmd_check(proj, _args):
@@ -1758,6 +1780,10 @@ def main():
 
     p = sub.add_parser("demands", help="列出需求卡及状态")
     p.set_defaults(func=cmd_list_demands)
+
+    p = sub.add_parser("reports", help="评估报告清单（--demand 看单卡报告全文）")
+    p.add_argument("--demand", default="", help="需求卡编号：返回该卡报告全文")
+    p.set_defaults(func=cmd_reports)
 
     p = sub.add_parser("check", help="数据一致性巡检（孤儿引用/网格一致/id 复用")
     p.set_defaults(func=cmd_check)

@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
 
@@ -273,6 +273,7 @@ CAPABILITIES = [
     ("ledger", "ledger", "GET /api/ledger", "sf_ledger"),
     ("pending", "pending", "GET /api/pending", "sf_pending"),
     ("demands", "demands", "GET /api/demands", "sf_demands"),
+    ("reports", "reports", "GET /api/reports", "sf_reports"),
     ("propose", "propose", "POST /api/propose", "sf_propose"),
     ("approve", "approve", "POST /api/approve", "sf_approve"),
     ("reject", "reject", "POST /api/reject", "sf_reject"),
@@ -378,6 +379,12 @@ ENDPOINTS = [
     {"id": "demands", "method": "GET", "path": "/api/demands", "capability": "demands",
      "summary": "需求卡与状态分布", "params": {"query": Q_PROJECT},
      "returns": ["project", "count", "by_status", "demands"], "errors": ["NOT_FOUND"]},
+    {"id": "reports", "method": "GET", "path": "/api/reports", "capability": "reports",
+     "summary": "评估报告清单（按卡归档）；demand 查看单卡报告全文",
+     "params": {"query": {**Q_PROJECT,
+                          "demand": {"type": "string", "required": False,
+                                     "desc": "需求卡编号，返回该卡报告全文"}}},
+     "returns": ["project", "count", "reports", "report"], "errors": ["NOT_FOUND"]},
     # ---- 写
     {"id": "new-project", "method": "POST", "path": "/api/new-project",
      "capability": "new-project", "summary": "新建项目骨架",
