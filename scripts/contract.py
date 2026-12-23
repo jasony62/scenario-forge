@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.8.2"
+VERSION = "0.8.3"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
 
@@ -275,6 +275,7 @@ CAPABILITIES = [
     ("demands", "demands", "GET /api/demands", "sf_demands"),
     ("reports", "reports", "GET /api/reports", "sf_reports"),
     ("demand-detail", "demand-detail", "GET /api/demand-detail", "sf_demand_detail"),
+    ("delete-demand", "delete-demand", "POST /api/delete-demand", "sf_delete_demand"),
     ("propose", "propose", "POST /api/propose", "sf_propose"),
     ("approve", "approve", "POST /api/approve", "sf_approve"),
     ("reject", "reject", "POST /api/reject", "sf_reject"),
@@ -391,6 +392,14 @@ ENDPOINTS = [
      "params": {"query": {**Q_PROJECT,
                           "demand": {"type": "string", "required": True, "desc": "需求卡编号 DM-xxx"}}},
      "returns": ["project", "demand", "suite_status", "report"], "errors": ["MISSING_FIELD", "NOT_FOUND"]},
+    {"id": "delete-demand", "method": "POST", "path": "/api/delete-demand", "capability": "delete-demand",
+     "summary": "删需求卡：derived 可删；已流转/有报告须 force（连带删报告），删后记台账",
+     "params": {"body": {**Q_PROJECT,
+                          "demand_id": {"type": "string", "required": True},
+                          "force": {"type": "boolean", "required": False,
+                                    "desc": "已流转/有归档报告时知情越过"}}},
+     "returns": ["ok", "demand", "status_at_delete", "report_deleted", "ledger_event"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"]},
     # ---- 写
     {"id": "new-project", "method": "POST", "path": "/api/new-project",
      "capability": "new-project", "summary": "新建项目骨架",

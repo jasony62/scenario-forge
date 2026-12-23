@@ -1304,6 +1304,40 @@ def cmd_demand_detail(proj, args):
                       "report": rpt}, ensure_ascii=False, indent=2))
 
 
+def cmd_demand_delete(proj, args):
+    """删需求卡（误派生清理）。分层防护：
+    - derived（未流转、无报告）：直接可删
+    - 已流转/有归档报告：结算链凭证，须 --force 知情越过，连带删报告
+    删除记台账留痕。"""
+    path = proj.tasks / f"{args.demand}.json"
+    if not path.exists():
+        die(f"需求卡 {args.demand} 不存在", "NOT_FOUND")
+    if args.confirm != args.demand:
+        die("删除需二次确认：--confirm 传需求卡编号", "VALIDATION")
+    card = load_json(path)
+    status = card.get("status", "derived")
+    rpt_path = proj.reports / f"RPT-{args.demand}.json"
+    if status != "derived" or rpt_path.exists():
+        if not args.force:
+            die(f"需求卡 {args.demand} 已流转到 {status}"
+                f"（{'已归档报告' if rpt_path.exists() else '无报告'}），是结算链凭证；"
+                "确需删除请加 --force（将连带删除归档报告）", "CONFLICT",
+                {"demand": args.demand, "status": status,
+                 "has_report": rpt_path.exists()})
+    path.unlink()
+    deleted_report = False
+    if rpt_path.exists():
+        rpt_path.unlink()
+        deleted_report = True
+    ev = append_ledger(proj, {"ts": now_iso(), "op": "deleted", "scenario_id": card.get("scenario_id", ""),
+                              "reason": f"delete demand {args.demand} (status {status})"
+                                        + (" with report" if deleted_report else ""),
+                              "evidence_ref": args.demand})
+    print(json.dumps({"ok": True, "project": proj.name, "demand": args.demand,
+                      "status_at_delete": status, "report_deleted": deleted_report,
+                      "ledger_event": ev["event_id"]}, ensure_ascii=False, indent=2))
+
+
 def cmd_list_demands(proj, _args):
     """列出需求卡（控制台 tasks 视图数据源）。"""
     items = []
@@ -1808,6 +1842,12 @@ def main():
     p = sub.add_parser("demand-detail", help="需求卡详情（卡全文/状态历史/归属/最新报告）")
     p.add_argument("--demand", required=True)
     p.set_defaults(func=cmd_demand_detail)
+
+    p = sub.add_parser("delete-demand", help="删需求卡（未流转可删；已流转需 --force 并连带删报告）")
+    p.add_argument("--demand", required=True)
+    p.add_argument("--confirm", default="", help="二次确认：传需求卡编号")
+    p.add_argument("--force", action="store_true", help="已流转/有报告时知情越过")
+    p.set_defaults(func=cmd_demand_delete)
 
     p = sub.add_parser("check", help="数据一致性巡检（孤儿引用/网格一致/id 复用")
     p.set_defaults(func=cmd_check)

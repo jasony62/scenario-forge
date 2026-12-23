@@ -1026,7 +1026,10 @@ async function loadDemands() {
       <div style="font-size:13px">${esc(d.task||'—')}</div>
       <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px dashed var(--line);padding-top:6px">
         <span style="font-size:12px;color:var(--sub)">${esc((d.demand_id.match(/^(DM-[^-]+-[^-]+-[^-]+)/)||[])[1] || '')}</span>
-        <span style="font-size:13px">${reportHtml}</span>
+        <span style="font-size:13px;display:flex;gap:10px;align-items:center">${reportHtml}
+          ${d.status === 'derived'
+            ? `<a href="javascript:void(0)" style="color:var(--warn)" onclick="uiDeleteDemand('${esc(d.demand_id)}')">删除</a>`
+            : ''}</span>
       </div>
     </div>`;
   };
@@ -1060,6 +1063,32 @@ async function uiReportDetail(demandId) {
   } catch (e) { toast('读报告失败：' + e.message); }
 }
 window.uiReportDetail = uiReportDetail;
+
+// ---- 删需求卡（derived 未流转：卡上直接删；已流转：详情内知情删除，连带报告）
+window.uiDeleteDemand = async (dm, opts = {}) => {
+  try {
+    const d = await fetch(`/api/demand-detail?demand=${encodeURIComponent(dm)}&project=${PROJECT}`).then(r => r.json());
+    const c = d.demand || {};
+    const status = c.status || 'derived';
+    const hasRpt = !!d.report;
+    const risky = status !== 'derived' || hasRpt;
+    const warning = risky
+      ? `<div style="margin-top:8px;color:var(--warn)">该卡已流转到「${esc(STATUS_CN[status]||status)}」${hasRpt ? '且已归档报告' : ''}，是结算链凭证；删除将连带删除归档报告且不可恢复。确需删除请在下面输入卡编号确认。</div>`
+      : `<div style="margin-top:8px;color:var(--sub)">未流转（无人认领、无报告），删除不破坏结算链。</div>`;
+    const out = await modal(`删除需求卡 ${dm}`,
+      `<div>永久删除 <b>${esc(dm)}</b>（场景 ${esc(c.scenario_id||'—')} · 任务「${esc(String(c.task||'').slice(0,30))}…」）。${warning}</div>
+       ${risky ? '<div style="margin-top:8px"><input type="text" id="del-confirm" placeholder="输入需求卡编号确认" style="width:100%"></div>' : ''}`,
+      { okText: '永久删除', okClass: 'no',
+        validate: f => !risky || f['del-confirm'] === dm ? '' : 'del-confirm：编号不一致',
+        valueGetter: () => true });
+    if (!out) return;
+    const r = await api('/api/delete-demand', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({project: PROJECT, demand_id: dm, force: risky})});
+    toast(`已删除 ${dm}${r.report_deleted ? '（连带删除归档报告）' : ''}`);
+    loadDemands();
+  } catch (e) { toast('删除失败：' + e.message); }
+};
 
 // ---- 界面评审（已交付的卡：评估表单 → 归档报告并自动结单）
 let RUBRIC_DIMS = null;   // 判据维度缓存（含权重，实时读 API 不硬编码）
@@ -1120,6 +1149,14 @@ async function uiReportForm(demandId) {
 }
 window.uiReportForm = uiReportForm;
 
+// 详情弹窗内的删除入口：先关详情再走确认流程
+window.uiDemandDeleteFromDetail = async (dm) => {
+  const cancel = document.getElementById('modal-cancel');
+  if (cancel) cancel.click();
+  await new Promise(r => setTimeout(r, 150));
+  uiDeleteDemand(dm);
+};
+
 // ---- 需求卡详情（独立对象：卡全文 + 状态流转历史 + 归属 + 最新报告）
 window.uiDemandDetail = async (dm) => {
   try {
@@ -1178,7 +1215,10 @@ window.uiDemandDetail = async (dm) => {
        ${rptHtml}
        ${suiteHtml}
        <div style="margin-top:10px"><b>状态流转历史</b></div>
-       <ul style="font-size:12px;color:var(--sub);max-height:150px;overflow:auto;padding-left:16px">${hist}</ul>`,
+       <ul style="font-size:12px;color:var(--sub);max-height:150px;overflow:auto;padding-left:16px">${hist}</ul>
+       <div style="margin-top:12px;display:flex;justify-content:flex-end">
+         <a href="javascript:void(0)" style="color:var(--warn);font-size:13px" onclick="uiDemandDeleteFromDetail('${esc(dm)}')">删除此卡…</a>
+       </div>`,
       { okText: '关闭' });
   } catch (e) { toast('加载失败：' + e.message); }
 };

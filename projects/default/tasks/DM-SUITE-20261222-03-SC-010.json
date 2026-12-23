@@ -1,0 +1,15 @@
+{
+  "demand_id": "DM-SUITE-20261222-03-SC-010",
+  "suite_id": "SUITE-20261222-03",
+  "scenario_id": "SC-010",
+  "persona_anchor": "P-004",
+  "task": "提交一个改动并让它经得起审查",
+  "constraints": [
+    "提交说明不足",
+    "改动粒度过大难审"
+  ],
+  "expected_outcome": "改动说明清楚、审查者无需追问即可判断",
+  "acceptance_ref": "rubric-v1#D4",
+  "derived_at": "2026-12-23T22:34:05+08:00",
+  "status": "derived"
+}

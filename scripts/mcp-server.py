@@ -368,6 +368,21 @@ TOOLS = [
                        + ["--evidence", json.dumps(kw["evidence"], ensure_ascii=False)],
     },
     {
+        "name": "sf_delete_demand",
+        "description": "删需求卡（误派生清理）：未流转（derived）可删；已流转/有归档报告是结算链凭证，"
+                       "须 force=true 知情越过并连带删报告。删除记台账。返回 {ok,demand,status_at_delete,report_deleted,ledger_event}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "demand_id": _p("demand_id", "需求卡编号 DM-xxx"),
+            "force": _p("force", "已流转/有报告时知情越过（默认拒绝）"),
+        }, "required": ["demand_id"]},
+        "annotate": "write",
+        "args": lambda kw: ["--project", kw.get("project") or "default",
+                            "delete-demand", "--demand", kw["demand_id"],
+                            "--confirm", kw["demand_id"]]
+                       + (["--force"] if kw.get("force") else []),
+    },
+    {
         "name": "sf_close_suite",
         "description": "关轮：suite 置 closed，回写各成员评估结论。迭代完成后执行。"
                        "返回 {ok,suite_id,status,members,passed,ledger_event}。",

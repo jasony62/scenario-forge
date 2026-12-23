@@ -1,0 +1,15 @@
+{
+  "demand_id": "DM-SUITE-20261222-03-SC-004",
+  "suite_id": "SUITE-20261222-03",
+  "scenario_id": "SC-004",
+  "persona_anchor": "P-002",
+  "task": "在仓库里新增一个功能并保证不破坏已有行为",
+  "constraints": [
+    "边界情况漏测",
+    "改动波及面判断失误"
+  ],
+  "expected_outcome": "功能按目标实现且已有行为不回归，自查通过",
+  "acceptance_ref": "rubric-v1#D1",
+  "derived_at": "2026-12-23T22:34:05+08:00",
+  "status": "derived"
+}

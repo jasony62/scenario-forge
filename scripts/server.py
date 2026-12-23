@@ -361,6 +361,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 args += ["--scenario", sid]
             return self._send(*run_forge(args))
+        if path == "/api/delete-demand":
+            did = payload.get("demand_id", "")
+            if not did:
+                return self._err("MISSING_FIELD", "缺少 demand_id", {"missing": ["demand_id"]})
+            args = pa + ["delete-demand", "--demand", did, "--confirm", did]
+            if payload.get("force"):
+                args += ["--force"]
+            return self._send(*run_forge(args))
         if path == "/api/build-suite":
             args = pa + ["build-suite"]
             if payload.get("iteration_ref"):

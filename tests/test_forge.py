@@ -491,6 +491,54 @@ class TestReportAndStats(ForgeTestBase):
                        "--demand", "DM-19000101-99-SC-001")
         self.assertNotEqual(rc, 0)
 
+    def test_demand_delete_layered_guards(self):
+        """删卡分层：derived 可删；已流转/有报告须 force 并连带删报告；无确认拒收。"""
+        rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-del")
+        sid = out["suite_id"]
+        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
+        dms = out["demands"]
+        # 1) 缺二次确认拒收
+        rc, _, _ = run("--project", TEST_PROJECT, "delete-demand", "--demand", dms[0])
+        self.assertNotEqual(rc, 0)
+        # 2) derived 无确认字段也不行
+        rc, _, _ = run("--project", TEST_PROJECT, "delete-demand", "--demand", dms[0],
+                       "--confirm", "wrong")
+        self.assertNotEqual(rc, 0)
+        # 3) derived 正确确认 → 直接删
+        rc, out, err = run("--project", TEST_PROJECT, "delete-demand", "--demand", dms[0],
+                           "--confirm", dms[0])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["status_at_delete"], "derived")
+        self.assertFalse(out["report_deleted"])
+        self.assertFalse((PDIR / "tasks" / f"{dms[0]}.json").exists())
+        # 4) 已流转的卡：无 force 拒删
+        dm1 = dms[1]
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm1, "--actor", "dev-agent")
+        rc, _, err = run("--project", TEST_PROJECT, "delete-demand", "--demand", dm1,
+                         "--confirm", dm1)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("结算链凭证", err)
+        self.assertTrue((PDIR / "tasks" / f"{dm1}.json").exists())
+        # 5) 已流转 + force → 删成功；有报告的连带删
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm1, "--actor", "dev-agent")
+        self.assertTrue((PDIR / "reports" / f"RPT-{dm1}.json").exists() is False)
+        run("--project", TEST_PROJECT, "report", "--demand", dm1, "--actor", "eval-agent",
+            "--evidence", '{"total":4.1,"failure_levels":[],"summary":"评了又删"}')
+        rc, out, err = run("--project", TEST_PROJECT, "delete-demand", "--demand", dm1,
+                           "--confirm", dm1, "--force")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["status_at_delete"], "evaluated")
+        self.assertTrue(out["report_deleted"])
+        self.assertFalse((PDIR / "tasks" / f"{dm1}.json").exists())
+        self.assertFalse((PDIR / "reports" / f"RPT-{dm1}.json").exists())
+        # 6) 台账留痕（ledger 返回 entries，limit 从最新往回收）
+        rc, out, _ = run("--project", TEST_PROJECT, "ledger", "--limit", "30")
+        reasons = [e.get("reason", "") for e in out.get("entries", [])]
+        self.assertTrue(any(r.startswith(f"delete demand {dms[0]}") for r in reasons),
+                        str([r for r in reasons if "delete" in r]))
+        self.assertTrue(any(r.startswith(f"delete demand {dm1}") and "with report" in r
+                            for r in reasons))
+
     def test_report_by_demand_requires_delivered(self):
         rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-early")
         sid = out["suite_id"]
