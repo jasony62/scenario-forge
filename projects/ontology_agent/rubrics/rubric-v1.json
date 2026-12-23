@@ -12,7 +12,7 @@
       "name": "完成效率",
       "weight": 0.2,
       "question": "走通花了多少步/多久？",
-      "method": "计时与步数计数，对照 expected_outcome 阔值"
+      "method": "计时与步数计数，对照 expected_outcome 阈值"
     },
     "D3": {
       "name": "容错与恢复",

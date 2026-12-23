@@ -60,7 +60,7 @@ def main():
     check("new-project 建骨架", r.get("created") is True)
 
     # 0b) 初始化引导：add-persona + set-grid 免手编文件（缺口2）
-    r = run("--project", TMP_PROJECT, "add-persona", "--name", "冒烟画像", "--anchor", "冒烟测试用", "--negative", "不慢术语")
+    r = run("--project", TMP_PROJECT, "add-persona", "--name", "冒烟画像", "--anchor", "冒烟测试用", "--negative", "不懂术语")
     check("add-persona 自动编号 P-001", r.get("persona_id") == "P-001")
     r = run("--project", TMP_PROJECT, "add-persona", "--name", "冒烟画像二", "--anchor", "冒烟测试用二")
     check("add-persona 编号递增 P-002", r.get("persona_id") == "P-002")

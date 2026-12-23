@@ -11,7 +11,7 @@
   body { font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
          background:var(--bg); color:var(--ink); line-height:1.6; }
   header { background:var(--accent); color:#fff; padding:14px 24px;
-           display:flex; align-items:baseline; gap:16px; }
+           display:flex; align-items:baseline; gap:16px; flex-wrap:wrap; }
   header h1 { font-size:18px; font-weight:600; }
   header .tag { font-size:12px; opacity:.85; }
   nav { display:flex; gap:4px; padding:10px 24px 0; background:var(--bg);
@@ -48,6 +48,12 @@
   .btn.no { background:#fff; color:var(--warn); border-color:var(--warn); }
   .btn:disabled { opacity:.5; cursor:not-allowed; }
   .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  #grid-cells .empty-note { grid-column:1 / -1; }
+  button.kpi { font:inherit; text-align:left; border:1px solid var(--line);
+               background:var(--card); cursor:pointer; }
+  button.kpi:focus-visible, .btn:focus-visible, nav button:focus-visible {
+    outline:2px solid var(--accent); outline-offset:1px; }
+  .toolbar { flex-wrap:wrap; row-gap:6px; }
   .cell { background:var(--card); border:1px solid var(--line); border-radius:6px;
           padding:10px; font-size:12px; min-height:74px; }
   .cell .t { font-weight:600; margin-bottom:4px; }
@@ -65,7 +71,7 @@
            background:var(--card); font-size:13px; }
   .empty-note { color:var(--sub); font-size:13px; padding:20px; text-align:center;
                 background:var(--card); border:1px dashed var(--line); border-radius:6px; }
-  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
+  #toast { position:fixed; bottom:20px; right:20px; max-width:min(420px,80vw);
            background:var(--ink); color:#fff; padding:8px 18px; border-radius:6px;
            font-size:13px; opacity:0; transition:opacity .3s; pointer-events:none; }
   #toast.show { opacity:1; }
@@ -87,12 +93,13 @@
 <body>
 <header>
   <h1>Scenario Forge 控制台</h1>
-  <span class="tag">初始化与维护直接生效 ｜ 库数据变更走提案审批 ｜ 双向均记台账</span>
-  <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
+  <span class="tag">人在这里审提案，智能体在这里取题 · 代码仓库场景库</span>
+  <button id="glossary-btn" title="术语与编号说明" style="font-size:12px;padding:2px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.5);background:rgba(255,255,255,.15);color:#fff;cursor:pointer">? 术语表</button>
+  <span style="margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
     <label for="proj-select" style="font-size:12px;opacity:.85">项目</label>
     <select id="proj-select" style="font-size:13px;padding:3px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff"></select>
-    <button id="proj-new-btn" title="新建项目" style="font-size:13px;padding:3px 10px;border-radius:4px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff;cursor:pointer">＋ 新建</button>
-    <button id="proj-mgmt-btn" title="改名/删除当前项目" style="font-size:13px;padding:3px 10px;border-radius:4px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff;cursor:pointer">管理</button>
+    <button id="proj-new-btn" title="新建项目" style="font-size:13px;padding:3px 10px;border-radius:4px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff;cursor:pointer">＋ 新建项目</button>
+    <button id="proj-mgmt-btn" title="改名/删除当前项目" style="font-size:13px;padding:3px 10px;border-radius:4px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff;cursor:pointer">项目设置</button>
   </span>
 </header>
 <nav>
@@ -108,7 +115,7 @@
   <section class="panel on" id="p-overview">
     <div class="cards" id="kpis"></div>
     <div id="setup-wizard"></div>
-    <div class="hint">覆盖率 = 非空格子/总格子；失败产生率取最近一轮评估报告。待审变更超过预期请及时处理。指标卡可点击跳转。</div>
+    <details class="hint" style="padding:8px 12px;border:1px dashed var(--line);border-radius:6px"><summary style="cursor:pointer">指标说明</summary>覆盖率 = 非空格子/总格子；最近一轮评估 = 最新报告中的 F1/F2 打回数（按场景计）。待审变更超过预期请及时处理。指标卡可点击跳转。</details>
     <div id="overview-detail"></div>
   </section>
 
@@ -134,16 +141,18 @@
 
   <section class="panel" id="p-scenarios">
     <div class="toolbar">
-      <label>状态过滤</label>
+      <label>状态</label>
       <select id="sc-filter">
         <option value="">全部</option>
-        <option value="candidate">candidate 候选</option>
-        <option value="active">active 活跃</option>
-        <option value="covered">covered 已覆盖</option>
-        <option value="deprecated">deprecated 淘汰</option>
+        <option value="candidate" title="candidate">候选</option>
+        <option value="active" title="active">活跃</option>
+        <option value="covered" title="covered">已覆盖</option>
+        <option value="deprecated" title="deprecated">已淘汰</option>
       </select>
+      <label>画像</label>
+      <select id="sc-persona-filter"></select>
       <input type="text" id="sc-search" placeholder="检索：id / 任务 / 画像 / 判据"
-        style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:200px">
+        style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:180px">
       <span class="hint" id="sc-count" style="margin:0"></span>
       <button class="btn" id="sc-reload">刷新</button>
       <button class="btn" id="sc-new-btn">＋ 提新场景</button>
@@ -167,10 +176,10 @@
   </section>
 
   <section class="panel" id="p-demands">
-    <div class="hint">需求卡 = 从场景集派生的开发任务清单。流转 derived（已派生）→ claimed（开发领取，dev）→ delivered（交付评估，dev）→ evaluated（评估完成，eval），由开发/评估智能体经命令行或 MCP 流转。</div>
+    <div class="hint">需求卡 = 从场景集派生的开发任务包（一卷一卡）。状态单向：已派生 → 已领取 → 已交付 → 已评估，由开发/评估智能体经命令行或 MCP 流转；界面看状态即可。</div>
     <div class="toolbar">
       <button class="btn" id="suite-derive">从场景集派生需求卡</button>
-      <span class="hint" style="margin:0">派生 = 需求发生智能体消费场景集（可选任意未关闭的卷，默认最新）；人也可在此触发。</span>
+      <span class="hint" style="margin:0">派生 = 消费一个场景集（可选任意未关闭的，默认最新）；已交付的卡可在本页评审。</span>
     </div>
     <div id="demand-list"></div>
   </section>
@@ -226,6 +235,8 @@ const modal = (title, bodyHtml, opts={}) => new Promise(resolve => {
   okBtn.textContent = opts.okText || '确定';
   okBtn.className = opts.okClass ? `btn ${opts.okClass}` : 'btn ok';
   okBtn.disabled = false;
+  const cancelBtn = $('#modal-cancel');
+  cancelBtn.style.display = opts.noCancel ? 'none' : '';
   const fields = () => { // 收集 body 内全部 input/select 的当前值
     const out = {};
     $('#modal-body').querySelectorAll('input[type=text], select').forEach(el => { out[el.id] = el.value; });
@@ -296,33 +307,40 @@ $('#proj-select').onchange = async () => {
   loadPanel(document.querySelector('nav button.on').dataset.p);
 };
 
-// ---- 项目管理（改名/删除，P2-3）
+// ---- 项目管理（改名与删除分离：取消/遮罩只关闭；删除是显式入口）
 $('#proj-mgmt-btn').onclick = async () => {
   if (PROJECT === 'default') {
-    await modal('项目管理',
-      `<div>当前是 <b>default</b>（缺省项目，不可改名/删除）。</div>`, { okText: '知道了' });
+    await modal('项目设置',
+      `<div>当前是 <b>default</b>（缺省项目，不可改名/删除）。</div>`, { okText: '知道了', noCancel: true });
     return;
   }
+  // 改名弹窗：取消/遮罩只关闭，不再导向删除
   const act = await modal(`管理项目 ${PROJECT}`,
-    `<div>改名：输入新名（留空不改）；或永久删除当前项目。</div>
-     <div style="margin-top:8px">新名字（可选）：</div><input type="text" id="m-pr-new" placeholder="留空则不改名">`,
+    `<div>改名：输入新名（留空则不改名）；删除请使用下方独立入口。</div>
+     <div style="margin-top:8px">新名字（可选）：</div><input type="text" id="m-pr-new" placeholder="留空则不改名">
+     <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line);display:flex;justify-content:flex-end">
+       <a href="javascript:void(0)" style="color:var(--warn);font-size:13px" onclick="uiDeleteProject()">删除此项目…</a>
+     </div>`,
     { okText: '执行改名', valueGetter: f => f['m-pr-new'].trim() });
-  if (act) {
-    try {
-      await api('/api/rename-project', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({old: PROJECT, new: act})});
-      toast(`已改名：${PROJECT} → ${act}`);
-      PROJECT = act;
-      const u = new URL(location); u.searchParams.set('project', PROJECT);
-      history.replaceState(null, '', u);
-      await loadProjects(); $('#proj-select').value = PROJECT;
-      loadPanel(document.querySelector('nav button.on').dataset.p);
-    } catch(e) { toast('改名失败：'+e.message); }
-    return;
-  }
-  // 取消改名后问是否删除（二次确认）
+  if (!act) return;
+  try {
+    await api('/api/rename-project', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({old: PROJECT, new: act})});
+    toast(`已改名：${PROJECT} → ${act}`);
+    PROJECT = act;
+    const u = new URL(location); u.searchParams.set('project', PROJECT);
+    history.replaceState(null, '', u);
+    await loadProjects(); $('#proj-select').value = PROJECT;
+    loadPanel(document.querySelector('nav button.on').dataset.p);
+  } catch(e) { toast('改名失败：'+e.message); }
+};
+// 删除项目：显式入口 + 二次输入确认（取消改名弹窗不会再进入这里）
+window.uiDeleteProject = async () => {
+  const cancel = document.getElementById('modal-cancel');
+  if (cancel) cancel.click();
+  await new Promise(r => setTimeout(r, 150));
   const del = await modal(`删除项目 ${PROJECT}`,
-    `<div>永久删除项目 <b>${esc(PROJECT)}</b>（不可恢复；default 不可删；有未关闭场景集拒删）。输入项目名确认：</div>
+    `<div>永久删除项目 <b>${esc(PROJECT)}</b>（不可恢复；default 不可删；有未关闭场景集会拒删）。输入项目名确认：</div>
      <input type="text" id="m-pr-confirm" placeholder="重复输入项目名">`,
     { okText: '永久删除', okClass: 'no', validate: f =>
       f['m-pr-confirm'].trim() === PROJECT ? '' : '输入与项目名不一致' });
@@ -338,13 +356,39 @@ $('#proj-mgmt-btn').onclick = async () => {
     loadPanel(document.querySelector('nav button.on').dataset.p);
   } catch(e) { toast('删除失败：'+e.message); }
 };
+// ---- 术语表（首次使用可及：概念与编号前缀说明）
+$('#glossary-btn').onclick = async () => {
+  await modal('术语与编号说明',
+    `<table style="width:100%;font-size:12.5px;border-collapse:collapse">
+     ${[['场景 SC-xxx','从真实用户卡点提炼的考题（七字段：画像/任务/预期结果/失败模式/判据等）'],
+        ['画像 / 锚点','谁来用：如「新手用户」；锚点是身份描述，负面属性是其短板'],
+        ['任务轴','做哪类事：如 T1 核心任务；权重用于组卷配比'],
+        ['判据 rubric','评估打分的尺子：五维加权 + F1–F4 失败分级'],
+        ['提案 / 待审变更','所有库变更先落待审区，人批准后入库（低影响可自动）'],
+        ['组卷 build-suite','按规则从活库抽场景生成场景集：失败优先→画像保底每画像≥2→轴配比→封顶 12'],
+        ['场景集 SUITE-xxx','一次迭代的冻结输入，生成后收录不变（状态：已组卷/已消费/已关卷）'],
+        ['派生 derive','把场景集变成需求卡（一卷一卡）交给开发'],
+        ['需求卡 DM-xxx','开发任务包，状态单向流转：已派生→已领取→已交付→已评估'],
+        ['评估报告 RPT-xxx','按需求卡归档的逐场景成绩单（含卷均分）'],
+        ['关轮 close-suite','本轮结束：把评估结论回写场景集并解冻'],
+        ['软淘汰 deprecate','停用场景但不删除，历史可追溯'],
+        ['台账 LE-xxxxx','只增不改的审计事件流，一切变更都可回溯'],
+        ['待审变更编号 PR-xxxx','提案编号，批准/驳回均留痕']].map(([k, v]) =>
+       `<tr><td style="padding:4px 8px 4px 0;white-space:nowrap;vertical-align:top"><b>${esc(k)}</b></td><td style="padding:4px 0">${esc(v)}</td></tr>`).join('')}
+    </table>`, { okText: '关闭', noCancel: true });
+};
 
 // ---- 新建项目（界面入口，页内输入）
 $('#proj-new-btn').onclick = async () => {
   const name = await modal('新建项目',
     `<div>项目名（字母/数字/下划线/连字符/中文）：</div>
      <input type="text" id="newproj-name" placeholder="如 myrepo" maxlength="40">`,
-    { okText: '创建', validate: f => f['newproj-name'].trim() ? '' : '项目名不能为空',
+    { okText: '创建', validate: f => {
+        const v = f['newproj-name'].trim();
+        if (!v) return '项目名不能为空';
+        if (!/^[A-Za-z0-9_\-\u4e00-\u9fff]+$/.test(v))
+          return '项目名只能含字母/数字/下划线/连字符/中文';
+        return ''; },
       valueGetter: f => f['newproj-name'].trim() });
   if (!name) return;
   try {
@@ -375,13 +419,22 @@ if (rubBtn) rubBtn.onclick = async () => {
   } catch(e) { toast('初始化失败：'+e.message); }
 };
 
-// ---- 导航
+// ---- 导航（hash 路由：刷新/分享链接停留在当前页）
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));
   document.querySelectorAll('.panel').forEach(x=>x.classList.remove('on'));
   b.classList.add('on'); $('#p-'+b.dataset.p).classList.add('on');
+  history.replaceState(null, '', '#' + b.dataset.p);
   loadPanel(b.dataset.p);
 });
+const _hashPanel = location.hash.slice(1);
+if (_hashPanel && document.querySelector(`nav button[data-p="${_hashPanel}"]`)) {
+  document.querySelector('nav button.on')?.classList.remove('on');
+  document.querySelector('.panel.on')?.classList.remove('on');
+  document.querySelector(`nav button[data-p="${_hashPanel}"]`).classList.add('on');
+  document.getElementById('p-' + _hashPanel).classList.add('on');
+  loadPanel(_hashPanel);
+}
 
 // ---- 总览
 async function loadOverview() {
@@ -390,21 +443,31 @@ async function loadOverview() {
   $('#overview-detail').innerHTML = '';
   $('#setup-wizard').innerHTML = '';
   const s = await api('/api/stats');
+  const noAxis = !s.coverage || s.coverage === '0/0';
   $('#kpis').innerHTML = `
-    <div class="kpi" style="cursor:pointer" onclick="goFilter('grid')"><div class="num">${esc(s.coverage_pct)}%</div><div class="lab">覆盖率 ${esc(s.coverage)} →</div></div>
-    <div class="kpi" style="cursor:pointer" onclick="goFilter('scenarios','active')"><div class="num">${esc(s.status_distribution.active ?? 0)}</div><div class="lab">活跃场景 →</div></div>
-    <div class="kpi" style="cursor:pointer" onclick="goFilter('pending')"><div class="num">${esc(s.pending)}</div><div class="lab">待审变更 →</div></div>
-    <div class="kpi" style="cursor:pointer" onclick="goFilter('suites')"><div class="num">${esc(s.suites.length)}</div><div class="lab">场景集 →</div></div>`;
+    <button class="kpi" style="cursor:pointer" onclick="goFilter('grid')"><div class="num">${noAxis ? '—' : esc(s.coverage_pct) + '%'}</div><div class="lab">${noAxis ? '未设坐标轴 → 去网格页' : '覆盖率 ' + esc(s.coverage) + ' →'}</div></button>
+    <button class="kpi" style="cursor:pointer" onclick="goFilter('scenarios','active')"><div class="num">${esc(s.status_distribution.active ?? 0)}</div><div class="lab">活跃场景 →</div></button>
+    <button class="kpi" style="cursor:pointer" onclick="goFilter('pending')"><div class="num">${esc(s.pending)}</div><div class="lab">待审变更 →</div></button>
+    <button class="kpi" style="cursor:pointer" onclick="goFilter('suites')"><div class="num">${esc(s.suites.length)}</div><div class="lab">场景集 →</div></button>`;
   const dist = Object.entries(s.status_distribution).map(([k,v])=>`${STATUS_CN[k]||k}=${v}`).join('，') || '（库为空）';
   const h = s.health || {};
+  const noScn = (s.status_distribution && !Object.keys(s.status_distribution).length)
+    || Object.values(s.status_distribution||{}).every(v => !v);
+  const judgeRow = h.judging_decidable_pct == null
+    ? `<div class="row"><b>判据可判定率</b>— ${h.rubric_available ? '（库为空）' : '（未初始化——去网格页「③ 初始化判据集」）'}</div>`
+    : `<div class="row"><b>判据可判定率</b>${esc(h.judging_decidable_pct)}% ｜ rubric 在库：${h.rubric_available ? '✓' : '✗'}</div>`;
   const healthRow = Object.keys(h).length ? `
     <div class="row"><b>驳回率</b>${esc(h.reject_rate ?? '-')} ${h.reject_rate_warn ? '⚠️ 超 30%' : '✓'}</div>
     <div class="row"><b>待审最久</b>${h.oldest_pending_hours != null ? esc(h.oldest_pending_hours) + ' 小时' : '无'} ${h.pending_stale_warn ? '⚠️ 超 72 小时' : '✓'}</div>
-    <div class="row"><b>判据可判定率</b>${esc(h.judging_decidable_pct ?? '-')}% ｜ rubric 在库：${h.rubric_available ? '✓' : '✗'}</div>` : '';
+    ${judgeRow}` : '';
+  const fr = s.last_report;
+  const frRow = !fr
+    ? '<div class="row"><b>最近一轮评估</b>暂无评估报告</div>'
+    : `<div class="row"><b>最近一轮评估</b>${fr.failed_f12 ? `⚠ ${fr.failed_f12}/${fr.evaluated} 场景 F1/F2（${esc(fr.failed_scenarios.join('、'))}）` : `✓ ${fr.failed_f12}/${fr.evaluated} 场景 F1/F2，无打回`}</div>`;
   $('#overview-detail').innerHTML = `<div class="detail"><h3>库况（项目 ${esc(s.project)}）</h3>
     <div class="row"><b>状态分布</b>${esc(dist)}</div>
     <div class="row"><b>台账事件</b>${esc(s.ledger_events)} 条</div>
-    <div class="row"><b>近轮失败率</b>${s.last_report_fail_rate ? '有 F1/F2' : '无显著失败'}</div>${healthRow}</div>`;
+    ${frRow}${healthRow}</div>`;
   // P0-2：初始化向导（空库/未就绪时显示步骤清单与完成态）
   const grid = await api('/api/grid');
   const axisReady = (grid.task_axis || []).length > 0;
@@ -414,20 +477,20 @@ async function loadOverview() {
   const allDone = axisReady && personaReady && rubricReady && hasActive
     && s.suites.some(x => x.members > 0);
   if (!allDone) {
-    const step = (n, done, label, target) => `
+    const step = (n, done, label, target, noBtn) => `
       <li style="margin:4px 0;color:${done ? 'var(--sub)' : 'var(--ink)'}">
         ${done ? '✅' : '⬜'} <b>第 ${n} 步</b> · ${label}
-        ${done ? '（已完成）' : ` <button class="btn" style="padding:1px 8px;margin-left:6px" onclick="goFilter('${target}')">去完成</button>`}
+        ${done ? '（已完成）' : (noBtn ? `<span style="color:var(--sub);font-size:12px">（先完成上一步）</span>` : ` <button class="btn" style="padding:1px 8px;margin-left:6px" onclick="goFilter('${target}')">去完成</button>`)}
       </li>`;
     $('#setup-wizard').innerHTML = `<div class="detail" style="border-style:dashed">
       <h3>🚀 新项目初始化向导（按序完成即可提交场景）</h3>
       <ol style="padding-left:18px">
-        ${step(1, axisReady, '设任务轴（定任务类型，如 T1:核心:5,T2:周边:3）', 'grid')}
+        ${step(1, axisReady, '设任务轴（定任务类型，如 T1 核心 权重5）', 'grid')}
         ${step(2, personaReady, `加画像（定了“谁”在用；${personaReady ? '已有 ' + grid.persona_axis.length + ' 个' : '至少 1 个'}）`, 'grid')}
         ${step(3, rubricReady, '初始化判据集（评估打分的尺子）', 'grid')}
         ${step(4, hasActive, hasActive ? '提场景（已有 active 场景）' : '提新场景（在场景库页提交，待审批准后入库）', 'scenarios')}
-        ${step(5, s.pending > 0, s.pending > 0 ? `有待审变更 ${s.pending} 条待批准` : '审批（有待审变更时在此批准/驳回）', 'pending')}
-        ${step(6, s.suites.some(x => x.members > 0 && x.status !== 'closed') || s.suites.some(x=>x.members>0), '组卷（场景集，需有 active 场景；一次迭代的冻结输入）', 'suites')}
+        ${step(5, s.pending === 0, s.pending > 0 ? `审批（有待审变更 ${s.pending} 条待批准）` : '审批（当前无待审变更，可跳过）', 'pending')}
+        ${step(6, s.suites.some(x => x.members > 0), '组卷（场景集，需有 active 场景；一次迭代冻结输入）', 'suites', !hasActive)}
       </ol></div>`;
   }
 }
@@ -502,7 +565,7 @@ async function loadGrid() {
   // 引导区（轴/画像未就绪时按步显示）
   const guide = [];
   if (!axisReady) {
-    guide.push('第 1 步 · <b>设任务轴</b>：定义本项目考察的任务类型（如 T1:核心:5,T2:周边:3,T3:边缘:2）。任务轴是网格横轴，画像只有挂在任务上才会生成格子。');
+    guide.push('第 1 步 · <b>设任务轴</b>：点上方「① 设任务轴」逐档填写（如 T1 核心 权重5）。任务轴是网格横轴，画像只有挂在任务上才会生成格子。');
     if (personaReady) {
       guide.push(`已添加的画像 <b>${grid.persona_axis.length}</b> 个（设轴后自动逐格挂上，不会丢）：<b>${grid.persona_axis.map(esc).join('、')}</b>`);
     }
@@ -533,7 +596,7 @@ $('#persona-add-btn').onclick = async () => {
   const v = await modal('加画像',
     `<div>画像显示名：</div><input type="text" id="m-p-name" placeholder="如 新手用户">
      <div style="margin-top:10px">画像锚点描述：</div><input type="text" id="m-p-anchor" placeholder="如 第一次接触系统">
-     <div style="margin-top:10px">负面属性（逗号分隔）：</div><input type="text" id="m-p-neg" placeholder="如 不慢术语,耐心有限">`,
+     <div style="margin-top:10px">负面属性（逗号分隔）：</div><input type="text" id="m-p-neg" placeholder="如 不懂术语,耐心有限">`,
     { okText:'添加', validate: () => {
         if (!$('#m-p-name').value.trim()) return '画像名不能为空';
         if (!$('#m-p-anchor').value.trim()) return '锚点描述不能为空';
@@ -623,7 +686,7 @@ window.uiEditPersona = async (pid) => {
     `<div style="font-size:12.5px;color:var(--sub);margin-bottom:6px">改名会自动同步网格行；场景卡不动（锚定的是编号 ${esc(pid)}）。</div>
      <div>显示名：</div><input type="text" id="m-pe-name" value="${esc(p.name||'')}">
      <div style="margin-top:10px">锚点描述：</div><input type="text" id="m-pe-anchor" value="${esc(p.anchor||'')}">
-     <div style="margin-top:10px">负面属性（逗号分隔）：</div><input type="text" id="m-pe-neg" value="${esc(p.negative && p.negative !== '无' ? p.negative : '')}" placeholder="如 不慢术语,耐心有限">`,
+     <div style="margin-top:10px">负面属性（逗号分隔）：</div><input type="text" id="m-pe-neg" value="${esc(p.negative && p.negative !== '无' ? p.negative : '')}" placeholder="如 不懂术语,耐心有限">`,
     { okText: '保存' });
   if (!v) return;
   const body = {project: PROJECT, persona_id: pid};
@@ -655,8 +718,12 @@ window.uiDeletePersona = async (pid) => {
 // ---- 场景库
 let PERSONA_NAMES = {};
 let PERSONA_DEFS = {};
+// 画像名/定义拼装提升到模块作用域（场景详情抽屉等全局入口也要用，避免越出作用域的 ReferenceError）
+const pnameS = id => PERSONA_NAMES[id] ? `${id} ${PERSONA_NAMES[id]}` : id;
+const pdef = id => (PERSONA_DEFS||{})[id] || pnameS(id);
 async function loadScenarios() {
   const st = $('#sc-filter').value;
+  const pk = ($('#sc-persona-filter') ? $('#sc-persona-filter').value : '');
   const kw = ($('#sc-search') ? $('#sc-search').value : '').trim();
   const [j, ps] = await Promise.all([
     api('/api/scenarios' + (st ? '?status='+st : '')),
@@ -667,31 +734,57 @@ async function loadScenarios() {
   PERSONA_DEFS = PERSONA_DEFS || {};
   Object.assign(PERSONA_DEFS, PERSONA_DEFS2);
   const pname = id => PERSONA_NAMES[id] ? `${id} ${PERSONA_NAMES[id]}` : id;
-  const pdef = id => (PERSONA_DEFS||{})[id] || pname(id);
-  // 关键字过滤（P2-2）：id / 任务 / 预期结果 / 画像名 / 判据
-  const filtered = kw ? j.scenarios.filter(s =>
-    s.id.includes(kw) || (s.task||'').includes(kw) || (s.expected_outcome||'').includes(kw)
+  // 关键字过滤（P2-2）：id / 任务 / 预期结果 / 画像名 / 判据；另支持画像下拉筛选
+  const filtered = j.scenarios.filter(s =>
+    (!pk || s.persona_anchor === pk) &&
+    (!kw || s.id.includes(kw) || (s.task||'').includes(kw) || (s.expected_outcome||'').includes(kw)
     || pname(s.persona_anchor).includes(kw)
     || (s.acceptance_ref||'').includes(kw)
-    || (s.failure_modes||[]).some(f => f.includes(kw))) : j.scenarios;
+    || (s.failure_modes||[]).some(f => f.includes(kw))));
   const cnt = $('#sc-count');
-  if (cnt) cnt.textContent = `${filtered.length}/${j.count} 条`;
+  if (cnt) cnt.textContent = `当前筛选 ${filtered.length}/${j.count} 条`;
+  // 画像筛选下拉（保持当前选择，选项随画像库实时刷新）
+  const pf = $('#sc-persona-filter');
+  if (pf) {
+    pf.innerHTML = `<option value="">全部画像</option>` +
+      (ps.personas||[]).map(p => `<option value="${esc(p.id)}"${p.id===pk?' selected':''}>${esc(p.id)} ${esc(p.name||'')}</option>`).join('');
+    pf.onchange = () => { PAGES.scenarios = 1; loadScenarios(); };
+  }
   const scTable = $('#sc-table');
   const renderRows = list => list.map(s => `
-    <tr><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(s.id)}')">${esc(s.id)}</a></td>
-    <td><span class="badge ${esc(s.status)}">${esc(s.status)} ${esc(STATUS_CN[s.status]||'')}</span></td>
+    <tr><td style="white-space:nowrap"><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(s.id)}')">${esc(s.id)}</a></td>
+    <td style="white-space:nowrap"><span class="badge ${esc(s.status)}">${esc(STATUS_CN[s.status]||s.status)}</span></td>
     <td title="${esc(pdef(s.persona_anchor))}" style="cursor:help">${esc(pname(s.persona_anchor))}</td>
     <td>${esc(s.task)}</td>
-    <td title="D1 可完成性/D2 完成效率/D3 容错与恢复/D4 结果可信/D5 心智负担——全文见网格页「判据集」区块">${esc(s.acceptance_ref)}</td>
-    <td><button class="btn" style="padding:2px 8px" onclick="uiEditScenario('${esc(s.id)}')">改</button>
-        <button class="btn no" style="padding:2px 8px" onclick="uiEditScenario && uiDeleteScenario('${esc(s.id)}')">删</button></td></tr>`).join('');
+    <td title="${esc(s.acceptance_ref)} · 维度全文见网格页「判据集」区块" style="white-space:nowrap">${esc(dimShort(s.acceptance_ref))}</td>
+    <td style="white-space:nowrap"><button class="btn" style="padding:3px 10px" onclick="uiEditScenario('${esc(s.id)}')">改</button>
+        <button class="btn no" style="padding:3px 10px;margin-left:4px" onclick="uiDeleteScenario('${esc(s.id)}')">删</button></td></tr>`).join('');
   paginate({items: filtered, pageKey: 'scenarios',
     render: slice => slice.length
-      ? `<table><tr><th>id</th><th>状态</th><th>画像锚点</th><th>任务</th><th>判据引用</th><th>操作</th></tr>${renderRows(slice)}</table>`
-      : `<div class="empty-note">${kw ? '无匹配场景（换个关键字或清空检索框）' : '暂无场景。点右上「＋ 提新场景」或由智能体经 propose 提案，人批准后入库。'}</div>`,
+      ? `<table><tr><th>id</th><th>状态</th><th>画像锚点</th><th>任务</th><th>判据</th><th>操作</th></tr>${renderRows(slice)}</table>`
+      : '',
+    emptyHtml: `<div class="empty-note">${kw || pk || st ? '无匹配场景（换筛选项/关键字或清空检索框）' : '暂无场景。点右上「＋ 提新场景」或由智能体经 propose 提案，人批准后入库。'}</div>`,
     wrap: scTable, total: j.count});
   scTable.addEventListener('sf:repaginate', () => loadScenarios(), {once: true});
 }
+// 判据引用短显：rubric-v1#D1 → D1 可完成性（名字实时读 API 维度表）
+let RUBRIC_DIM_NAME = null;
+const dimShort = ref => {
+  if (!RUBRIC_DIM_NAME || !ref || !ref.includes('#')) return ref || '';
+  const dim = ref.split('#')[1];
+  return RUBRIC_DIM_NAME[dim] ? `${dim} ${RUBRIC_DIM_NAME[dim]}` : ref;
+};
+async function loadRubricMeta() {
+  if (RUBRIC_DIM_NAME !== null) return;
+  try {
+    const r = await api('/api/rubrics');
+    const m = {};
+    (r.rubrics||[]).forEach(rb => Object.entries(rb.dimensions||{})
+      .forEach(([k, d]) => m[k] = d.name || k));
+    RUBRIC_DIM_NAME = m;
+  } catch(e) { RUBRIC_DIM_NAME = {}; }
+}
+loadRubricMeta();
 $('#sc-filter').onchange = loadScenarios;
 const _scSearch = () => loadScenarios();
 document.addEventListener('keydown', e => {
@@ -720,26 +813,29 @@ window.uiRubricDetail = async () => {
 
 // ---- 场景详情抽屉（P0-4：七字段全貌 + 画像定义 + 判据条目 + 台账历史 + 所属场景集）
 window.uiScenarioDetail = async (sid) => {
+  try {
+  await loadRubricMeta();
   const r = await fetch(`/api/scenario-detail?scenario=${sid}&project=${PROJECT}`);
   const d = await r.json();
-  if (!r.ok) { toast(d.error || '加载失败'); return; }
+  if (!r.ok) { toast((d.error && d.error.message) || '加载失败'); return; }
   const sc = d.scenario || {};
-  const pname = sc.persona_anchor + (PERSONA_NAMES[sc.persona_anchor] ? ' ' + PERSONA_NAMES[sc.persona_anchor] : '');
+  const pname2 = sc.persona_anchor + (PERSONA_NAMES[sc.persona_anchor] ? ' ' + PERSONA_NAMES[sc.persona_anchor] : '');
   const rub = d.rubric || {};
   const dim = rub.dimension || {};
   const hist = (d.history||[]).map(e => `<li>${esc(e.ts)} · ${esc(OP_CN[e.op]||e.op)}${e.reason ? ' · ' + esc(String(e.reason).slice(0,60)) : ''}</li>`).join('');
   const suites = (d.suites||[]).map(x => `<span class="badge ${esc(x.status)}">${esc(x.suite_id)}</span> ${esc(x.reason||'')}`).join('、') || '无';
   await modal(`场景 ${sid} 详情`,
-    `<div class="row"><b>状态</b>${esc(sc.status)} ${esc(STATUS_CN[sc.status]||'')}</div>
-     <div class="row"><b>画像锚点</b><span title="${esc(pdef(sc.persona_anchor))}" style="cursor:help;border-bottom:1px dotted var(--sub)">${esc(pname)}</span></div>
+    `<div class="row"><b>状态</b>${sc.status} ${esc(STATUS_CN[sc.status]||'')}</div>
+     <div class="row"><b>画像锚点</b><span title="${esc(pdef(sc.persona_anchor))}" style="cursor:help;border-bottom:1px dotted var(--sub)">${esc(pname2)}</span></div>
      <div class="row"><b>任务</b>${esc(sc.task)}</div>
      <div class="row"><b>预期结果</b>${esc(sc.expected_outcome)}</div>
      <div class="row"><b>预判失败模式</b>${(sc.failure_modes||[]).map(esc).join('；')}</div>
-     <div class="row"><b>判据</b>${esc(sc.acceptance_ref)}${dim.name ? '（'+esc(dim.name)+'：'+esc(dim.question||'')+'，权重 '+esc(dim.weight)+'）' : ''}</div>
+     <div class="row"><b>判据</b>${esc(dimShort(sc.acceptance_ref)) || esc(sc.acceptance_ref)}${dim.name ? '（'+esc(dim.name)+'：'+esc(dim.question||'')+'，权重 '+esc(dim.weight)+'）' : ''}</div>
      <div class="row"><b>所属场景集</b>${suites}</div>
      <div style="margin-top:10px"><b>台账历史</b></div>
      <ul style="font-size:12px;color:var(--sub);max-height:150px;overflow:auto;padding-left:16px">${hist || '<li>无</li>'}</ul>`,
-    { okText: '关闭' });
+    { okText: '关闭', noCancel: true });
+  } catch (e) { toast('加载场景详情失败：' + (e && e.message || e)); }
 };
 const OP_CN = {created:'创建', updated:'更新', deleted:'删除', deprecated:'淘汰', merged:'合并',
   suite_built:'组卷', derived_demand:'派生需求卡', report:'评估报告'};
@@ -810,45 +906,56 @@ window.uiNewScenario = async () => {
   } catch(e) { toast('提案失败：'+e.message); }
 };
 window.uiEditScenario = async (sid) => {
-  const j = await api('/api/scenarios');
-  const s = j.scenarios.find(x => x.id === sid);
-  if (!s) return;
+  // 取卡全量（list 不含预期结果/失败模式），用于回填原值
+  const r = await fetch(`/api/scenario-detail?scenario=${sid}&project=${PROJECT}`);
+  const d = await r.json();
+  if (!r.ok) { toast((d.error && d.error.message) || '加载场景失败'); return; }
+  const s = d.scenario || {};
   const v = await modal(`改场景 ${sid}（提案）`,
-    `<div>可改字段（id 与状态不可改，状态走专门提案）：</div>
-     <div style="margin-top:8px\">任务：</div><input type="text" id="m-e-task">
-     <div style="margin-top:8px\">新增失败模式（逗号分隔，追加不覆盖）：</div><input type="text" id="m-e-fm" placeholder="留空则不改">
-     <div style="margin-top:8px\">提案理由：</div><input type="text" id="m-e-reason">`,
+    `<div>可改：任务、预期结果、追加失败模式（id 与状态不可改，状态走专门提案）；原值已回填，不动的字段留原样即视为不改：</div>
+     <div style="margin-top:8px">任务：</div><input type="text" id="m-e-task" value="${esc(s.task||'')}">
+     <div style="margin-top:8px">预期结果：</div><input type="text" id="m-e-outcome" value="${esc(s.expected_outcome||'')}">
+     <div style="margin-top:8px">追加失败模式（逗号分隔，只增不覆盖）：</div><input type="text" id="m-e-fm" placeholder="留空则不追加">
+     <div style="margin-top:8px">提案理由：</div><input type="text" id="m-e-reason">`,
     { okText:'提交提案', validate: () => {
-        if (!$('#m-e-task').value.trim() && !$('#m-e-fm').value.trim()) return '至少填写一项修改';
+        if (!$('#m-e-task').value.trim() && !$('#m-e-outcome').value.trim() && !$('#m-e-fm').value.trim()) return '至少填写一项修改';
         return ''; } });
   if (!v) return;
   const changes = {};
-  if ($('#m-e-task').value.trim()) changes.task = $('#m-e-task').value.trim();
-  if ($('#m-e-fm').value.trim()) {
-    // 失败模式追加：先看服务端有无 append 语义 —— forge 的 update 是全量覆盖，
-    // 界面侧拿不到旧值（list 不返回 failure_modes），改为走 append 提案接口
-    const fm = $('#m-e-fm').value.split(/[，,]/).map(x=>x.trim()).filter(Boolean);
-    try {
-      for (const f of fm) {
+  if ($('#m-e-task').value.trim() && $('#m-e-task').value.trim() !== (s.task||'')) changes.task = $('#m-e-task').value.trim();
+  if ($('#m-e-outcome').value.trim() && $('#m-e-outcome').value.trim() !== (s.expected_outcome||'')) changes.expected_outcome = $('#m-e-outcome').value.trim();
+  const fmNew = $('#m-e-fm').value.split(/[，,]/).map(x=>x.trim()).filter(Boolean);
+  // 统一确认：列出将提交的变更，避免静默多提案
+  const parts = [];
+  if (changes.task) parts.push(`任务改为「${changes.task}」`);
+  if (changes.expected_outcome) parts.push(`预期结果改为「${changes.expected_outcome}」`);
+  if (fmNew.length) parts.push(`追加失败模式 ${fmNew.length} 条（${fmNew.join('、')}）`);
+  if (!parts.length) { toast('内容与原值一致，无需提交'); return; }
+  const go = await modal('确认提交以下修改（提案）',
+    `<div>场景 <b>${esc(sid)}</b>：<br>${parts.map(p=>'· '+esc(p)).join('<br>')}</div>
+     <div style="margin-top:8px;color:var(--sub);font-size:12.5px">进入待审区，批准后生效（追加失败模式为低影响提案，可能自动生效）。</div>`,
+    { okText: '提交' });
+  if (!go) return;
+  try {
+    if (fmNew.length) {
+      for (const f of fmNew) {
         await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ project: PROJECT, op: 'append_failure_mode',
             scenario_id: sid, failure_mode: f, evidence_ref: 'console',
             reason: $('#m-e-reason').value.trim() || '界面追加失败模式',
             proposed_by: 'human(console)' })});
       }
-    } catch(e) { toast('追加失败模式失败：'+e.message); }
-  }
-  if (!Object.keys(changes).length) { toast('失败模式已走追加提案'); loadScenarios(); return; }
-  try {
-    const r = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ project: PROJECT, op: 'update_scenario', scenario_id: sid,
-        changes, reason: $('#m-e-reason').value.trim() || '界面改场景', proposed_by: 'human(console)' })});
-    toast(`修改提案已提交：${r.pr_id}`);
+    }
+    if (Object.keys(changes).length) {
+      const r2 = await api('/api/propose', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ project: PROJECT, op: 'update_scenario', scenario_id: sid,
+          changes, reason: $('#m-e-reason').value.trim() || '界面改场景', proposed_by: 'human(console)' })});
+      toast(`修改提案已提交：${r2.pr_id}${fmNew.length ? '（另含失败模式追加提案 ' + fmNew.length + ' 条）' : ''}`);
+    } else {
+      toast(`失败模式追加提案已提交 ${fmNew.length} 条`);
+    }
     await loadScenarios();
-    const go = await modal('提案已进入待审区',
-      `<div>修改提案 <b>${esc(r.pr_id)}</b>（场景 ${esc(sid)}）已提交，批准后生效。<br>现在去「待审变更」页处理吗？</div>`,
-      { okText: '去批准', valueGetter: f => true });
-    if (go) document.querySelector('button[data-p="pending"]').click();
+    document.querySelector('button[data-p="pending"]').click();
   } catch(e) { toast('提案失败：'+e.message); }
 };
 window.uiDeleteScenario = async (sid) => {
@@ -874,37 +981,56 @@ window.uiDeleteScenario = async (sid) => {
 $('#sc-new-btn').onclick = () => uiNewScenario();
 
 // ---- 待审变更（审核全量内容展示，不盲批；审批队列高频进出，支持分页）
+const OP_PROPS_CN = {new_scenario:'新建场景', update_scenario:'修改场景', delete_scenario:'删除场景',
+  append_failure_mode:'追加失败模式', status_change:'状态变更', merge_scenarios:'合并场景'};
+const FIELD_CN = {task:'任务', expected_outcome:'预期结果', failure_modes:'预判失败模式',
+  persona_anchor:'画像锚点', task_axis:'任务轴', acceptance_ref:'判据引用'};
+const PROPS_BY_CN = {'human(console)':'控制台（人工）', 'evaluator':'评估智能体'};
+const valTxt = v => typeof v === 'string' ? v : JSON.stringify(v);
 async function loadPending() {
-  const j = await api('/api/pending');
+  const [j, sj] = await Promise.all([api('/api/pending'), api('/api/scenarios')]);
+  const S_MAP = {}; (sj.scenarios || []).forEach(s => S_MAP[s.id] = s);
   const wrap = $('#pending-list');
   if (!j.count) { wrap.innerHTML = `<div class="empty-note">没有待审的变更申请。</div>`; return; }
   const cardOf = p => {
+    const target = p.scenario_id || (p.scenario && p.scenario.id) || '';
+    const targetHtml = target
+      ? `<div class="row"><b>目标场景</b><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(target)}')">${esc(target)}</a>${target && !S_MAP[target] ? ' <span style="color:var(--sub)">(待新建)</span>' : ''}</div>` : '';
     let body = '';
     if (p.scenario) {
       const s = p.scenario;
-      body = `
-      <div class="row"><b>场景</b>${esc(s.id)}（${esc(s.persona)}${s.task_axis ? ' · ' + esc(s.task_axis) : ''}）</div>
+      body = `${targetHtml}
+      <div class="row"><b>画像 / 轴</b>${esc(s.persona||'—')} · ${esc(s.task_axis||'—')}</div>
       <div class="row"><b>任务</b>${esc(s.task)}</div>
       <div class="row"><b>预期结果</b>${esc(s.expected_outcome)}</div>
       <div class="row"><b>预判失败</b>${(s.failure_modes||[]).map(esc).join('；')}</div>
-      <div class="row"><b>判据</b>${esc(s.acceptance_ref)}；状态 ${esc(s.status)}</div>`;
+      <div class="row"><b>判据</b>${esc(s.acceptance_ref)}</div>`;
     } else if (p.changes) {
-      body = `<div class="row"><b>修改字段</b></div>` +
-        Object.entries(p.changes).map(([k,v]) =>
-          `<div class="row"><b>${esc(k)}</b>${esc(typeof v === 'string' ? v : JSON.stringify(v))}</div>`).join('');
+      const old = S_MAP[target] || {};
+      body = `${targetHtml}
+        <div class="row"><b>修改内容（旧值 → 新值）</b></div>` +
+        Object.entries(p.changes).map(([k, v]) => {
+          const fcn = FIELD_CN[k] || k;
+          const ov = valTxt(old[k] ?? '（无）');
+          const nv = Array.isArray(v) ? v.join('；') : valTxt(v);
+          return `<div class="row"><b>${esc(fcn)}</b>${esc(ov)} → <b>${esc(nv)}</b></div>`;
+        }).join('');
     } else if (p.failure_mode) {
-      body = `<div class="row"><b>追加失败模式</b>${esc(p.failure_mode)}</div>
-        ${p.evidence_ref ? `<div class="row"><b>证据</b>${esc(p.evidence_ref)}</div>` : ''}`;
+      body = `${targetHtml}
+        <div class="row"><b>追加失败模式</b>${esc(p.failure_mode)}</div>
+        ${p.evidence_ref ? `<div class="row"><b>证据</b>${esc(valTxt(p.evidence_ref))}</div>` : ''}`;
     } else if (p.new_status) {
-      body = `<div class="row"><b>新状态</b>${esc(p.new_status)}</div>`;
+      body = `${targetHtml}
+        <div class="row"><b>新状态</b>${esc(STATUS_CN[p.new_status]||p.new_status)}</div>`;
     } else if (p.target_scenario_id) {
-      body = `<div class="row"><b>合并目标</b>${esc(p.target_scenario_id)}（源 ${esc(p.scenario_id)} 标记 deprecated）</div>`;
+      body = `${targetHtml}
+        <div class="row"><b>合并目标</b>${esc(p.target_scenario_id)}（源 ${esc(p.scenario_id)} 标记已淘汰）</div>`;
     }
     return `
     <div class="detail">
-      <h3>${esc(p.pr_id)} <span class="badge pending">${esc(p.op)}</span></h3>
+      <h3>${esc(p.pr_id)} <span class="badge pending" title="${esc(p.op)}">${esc(OP_PROPS_CN[p.op]||p.op)}</span></h3>
       ${body}
-      <div class="row"><b>提案时间</b>${esc(p.proposed_at)}；提案方 ${esc(p.proposed_by)}</div>
+      <div class="row"><b>提案时间</b>${esc(p.proposed_at)}；提案方 ${esc(PROPS_BY_CN[p.proposed_by]||p.proposed_by)}</div>
       ${p.reason ? `<div class="row"><b>理由</b>${esc(p.reason)}</div>` : ''}
       <div class="row" style="margin-top:8px">
         <button class="btn ok" data-approve="${esc(p.pr_id)}">批准</button>
@@ -942,20 +1068,38 @@ async function actReject(pr) {
 }
 
 // ---- 场景集
+const SUITE_CN = {built:'已组卷', consumed:'已消费', closed:'已关轮'};
 async function loadSuites() {
   const s = await api('/api/stats');
   const wrap = $('#suite-list');
   const btn = $('#suite-build');
   const activeCount = s.status_distribution.active ?? 0;
   btn.disabled = activeCount === 0;
-  btn.title = activeCount === 0 ? '活库无 active 场景，无可组之卷（先提场景并批准）' : '';
-  if (!s.suites.length) { wrap.innerHTML = `<div class="empty-note">尚无场景集。有 active 场景后点上方按钮按组卷规则生成。</div>`; return; }
+  btn.title = activeCount === 0 ? '活库无活跃场景，无可组之卷（先提场景并批准）' : '';
+  if (!s.suites.length) { wrap.innerHTML = `<div class="empty-note">尚无场景集。有活跃场景后点上方按钮按组卷规则生成。</div>`; return; }
   wrap.innerHTML = `<table><tr><th>场景集</th><th>状态</th><th>场景数</th><th>操作</th></tr>` +
     s.suites.map(x => `<tr><td>${esc(x.suite_id)}</td>
-      <td><span class="badge ${esc(x.status)}">${esc(x.status)}</span></td>
-      <td>${esc(x.members)}${x.members === 0 ? '（空卷）' : ''}</td>
-      <td>${x.members === 0 ? '<span style="color:var(--sub);font-size:12px">无场景</span>' : `<button class="btn" style="padding:2px 8px" onclick="uiSuiteDetail('${esc(x.suite_id)}')">看场景</button>`}</td></tr>`).join('') + '</table>';
+      <td style="white-space:nowrap"><span class="badge ${esc(x.status)}" title="${esc(x.status)}">${esc(SUITE_CN[x.status]||x.status)}</span></td>
+      <td style="white-space:nowrap">${esc(x.members)}${x.members === 0 ? '（空卷）' : ''}</td>
+      <td style="white-space:nowrap">${x.members === 0 ? '<span style="color:var(--sub);font-size:12px">无场景</span>' : `<button class="btn" style="padding:3px 10px" onclick="uiSuiteDetail('${esc(x.suite_id)}')">看场景</button>`}
+        ${x.status !== 'closed' && x.members > 0 ? `<button class="btn" style="padding:3px 10px;margin-left:4px" onclick="uiCloseSuite('${esc(x.suite_id)}')">关闭本轮</button>` : ''}</td></tr>`).join('') + '</table>';
 }
+// 关轮（界面入口：确认后 POST close-suite；关轮后卷解冻、结论回写成员）
+window.uiCloseSuite = async (sid) => {
+  const ok = await modal(`关闭本轮 ${sid}`,
+    `<div>把场景集 <b>${esc(sid)}</b> 置为已关轮：各成员回写最近评估结论，本轮结束。<br>关轮后场景可删除/迁移，场景集不可再派生。</div>
+     <div style="margin-top:8px">关轮说明（可选）：</div><input type="text" id="suite-note" placeholder="如：第一轮迭代完成">`,
+    { okText: '确认关轮' });
+  if (!ok) return;
+  try {
+    const r = await api('/api/close-suite', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({suite_id: sid, project: PROJECT,
+                            note: ($('#suite-note') && $('#suite-note').value.trim()) || '控制台关轮'})});
+    toast(`已关轮：${sid}（通过 ${r.passed}/${r.members}）`);
+    loadSuites();
+  } catch(e) { toast('关轮失败：'+e.message); }
+};
 window.uiSuiteDetail = async (sid) => {
   const r = await fetch(`/api/suite-detail?suite=${sid}&project=${PROJECT}`);
   const d = await r.json();
@@ -972,32 +1116,57 @@ window.uiSuiteDetail = async (sid) => {
     { okText: '关闭' });
 };
 $('#suite-build').onclick = async () => {
-  try { const r = await api('/api/build-suite', {method:'POST',
+  // 组卷预览：活跃场景分布 + 各画像保底（每画像≥2）预检，确认后才生成（生成即冻结）
+  try {
+    const [sj, pj] = await Promise.all([
+      api('/api/scenarios?status=active'), api('/api/personas')]);
+    const acts = sj.scenarios || [];
+    if (!acts.length) { toast('没有活跃场景可组（先提场景并批准）', 5000); return; }
+    const byPersona = {};
+    acts.forEach(s => { byPersona[s.persona_anchor] = (byPersona[s.persona_anchor]||0) + 1; });
+    const personaRows = (pj.personas || []).map(p => {
+      const n = byPersona[p.id] || 0;
+      const short = n < 2;
+      return `<div style="display:flex;gap:8px;align-items:baseline">
+        <span style="min-width:10em">${esc(p.id)} ${esc(p.name||'')}</span>
+        <span style="color:${short ? 'var(--warn)' : 'var(--sub)'}">${n} 条活跃场景${short ? '——保底需 2 条，本轮该画像覆盖将不足' : ''}</span></div>`;
+    }).join('');
+    const ok = await modal('组卷预览与确认',
+      `<div>本次将从 <b>${acts.length}</b> 条活跃场景中，按规则抽取生成新的场景集：<br>
+       <span style="color:var(--sub);font-size:12.5px">失败优先（近轮 F1/F2 必入）→ 画像保底（每画像 ≥2 条）→ 任务轴权重配比 → 封顶 12 条</span></div>
+       <div style="margin-top:10px"><b>画像分布预检</b></div>
+       <div style="margin:6px 0 2px;font-size:13px">${personaRows}</div>
+       <div style="margin-top:10px;color:var(--sub);font-size:12.5px">⚠️ 生成后场景集冻结（收录不变），状态变为「已组卷」；派生需求卡后变「已消费」。</div>`,
+      { okText: '确认组卷' });
+    if (!ok) return;
+    const r = await api('/api/build-suite', {method:'POST',
         headers:{'Content-Type':'application/json'}, body: JSON.stringify({project: PROJECT})});
     if (r.members === 0) {
-      toast('没有 active 场景可组，未生成场景集（提场景并批准后重试）', 6000);
+      toast('没有活跃场景可组，未生成场景集（提场景并批准后重试）', 6000);
+    } else if (r.persona_unmet && r.persona_unmet.length) {
+      toast(`组卷完成：${r.suite_id}（${r.members} 条）——画像 ${r.persona_unmet.join('、')} 活跃场景不足 2 条未满足保底，可在坐标网格对应空格补提场景`, 7000);
     } else {
-      toast(`组卷完成：${r.suite_id}（${r.members} 条${r.persona_unmet && r.persona_unmet.length ? '，画像未满足：'+r.persona_unmet.join('/') : ''}）`);
+      toast(`组卷完成：${r.suite_id}（${r.members} 条，画像保底全部满足）`);
     }
     loadSuites();
   } catch(e) { toast('组卷失败：'+e.message); }
 };
 
-// ---- 派生（P1-5：需求发生卡消费入口；可选任意 built/consumed 场景集）
+// ---- 派生（P1-5：需求发生卡消费入口；可选任意未关闭场景集）
 $('#suite-derive').onclick = async () => {
   const s = await api('/api/stats');
-  const candidates = s.suites.filter(x => x.status === 'built' || x.status === 'consumed').reverse(); // 新卷在前
-  if (!candidates.length) { toast('没有可派生的场景集（先组卷；closed 的卷不可再派生）', 5000); return; }
+  const candidates = s.suites.filter(x => x.status === 'built' || x.status === 'consumed').reverse(); // 最新在前
+  if (!candidates.length) { toast('没有可派生的场景集（先组卷；已关闭的场景集不可再派生）', 5000); return; }
   const picked = await modal('派生需求卡',
-    `<div style="margin-bottom:8px">选择要消费的场景集（派生后场景集状态变为 consumed，收录场景冻结；需求卡建成后归属不可改）：</div>
+    `<div style="margin-bottom:8px">选择要消费的场景集（派生后场景集状态变为已消费，收录场景冻结；需求卡建成后归属不可改）：</div>
      <select id="suite-pick" style="width:100%;padding:7px 10px;font-size:13px">
-     ${candidates.map(x => `<option value="${esc(x.suite_id)}"${x===candidates[0]?' selected':''}>${esc(x.suite_id)}（${esc(x.status)}，${x.members} 条）</option>`).join('')}
+     ${candidates.map(x => `<option value="${esc(x.suite_id)}"${x===candidates[0]?' selected':''}>${esc(x.suite_id)}（${esc(SUITE_CN[x.status]||x.status)}，${x.members} 条）</option>`).join('')}
      </select>`,
     { okText: '派生', valueGetter: f => f['suite-pick'] });
   if (!picked) return;
   try { const r = await api('/api/derive', {method:'POST',
       headers:{'Content-Type':'application/json'}, body: JSON.stringify({suite_id: picked, project: PROJECT})});
-    toast(`派生了 ${r.demands.length} 张需求卡`); loadDemands();
+    toast(`已派生需求卡 ${r.demands[0]}（${r.scenarios} 个场景）`); loadDemands();
     document.querySelector('button[data-p="demands"]').click();
   } catch(e) { toast('派生失败：'+e.message); }
 };
@@ -1008,12 +1177,13 @@ async function loadDemands() {
   const RPT = {}; (rp.reports || []).forEach(r => RPT[r.demand_id] = r);
   window._SF_REPORTS = RPT;
   const wrap = $('#demand-list');
-  if (!j.count) { wrap.innerHTML = `<div class="empty-note">尚无需求卡。场景集派生（derive）后生成——可点上方「从场景集派生」。</div>`; return; }
+  await loadPassLine();
+  if (!j.count) { wrap.innerHTML = `<div class="empty-note">尚无需求卡。在场景集页点「从场景集派生需求卡」生成（一卷一卡，整包交给开发）；流转由智能体经命令行或 MCP 驱动，界面看状态即可。</div>`; return; }
   const badgeCls = s => ({derived:'pending', claimed:'built', delivered:'consumed', evaluated:'approved'}[s] || '');
   const cardOf = d => {
     const r = RPT[d.demand_id];
     const reportHtml = r
-      ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportDetail('${esc(d.demand_id)}')">均 ${esc(r.avg_total==null?'—':r.avg_total)}${(r.failed_scenarios||[]).length ? ` · ${(r.failed_scenarios||[]).length} 场景失败` : ''} · 看报告</a>`
+      ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportDetail('${esc(d.demand_id)}')">均 ${esc(r.avg_total==null?'—':r.avg_total)} / 及格线 ${esc(PASS_LINE==null?'4.0':PASS_LINE)}${(r.failed_scenarios||[]).length ? ` · ${(r.failed_scenarios||[]).length} 场景失败` : ''} · 看报告</a>`
       : (d.status === 'delivered'
           ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportForm('${esc(d.demand_id)}')">去评审（${esc(d.scenarios)} 场景）</a>`
           : '<span style="color:var(--sub)">未评估</span>');
@@ -1040,33 +1210,56 @@ async function loadDemands() {
   wrap.addEventListener('sf:repaginate', () => loadDemands(), {once: true});
 }
 
-// ---- 评估报告详情（卷级报告：逐场景成绩单）
+// ---- 评估报告详情（卷级报告：逐场景成绩单，紧凑行防溢出）
+const relTime = ts => {
+  const t = new Date(ts), now = new Date(), diffH = (now - t) / 3600000;
+  if (diffH < 1) return Math.max(1, Math.round(diffH*60)) + ' 分钟前';
+  if (diffH < 24) return Math.round(diffH) + ' 小时前';
+  if (diffH < 48) return '昨天';
+  return Math.round(diffH/24) + ' 天前';
+};
+let PASS_LINE = null;   // 及格线缓存（实时读判据集 pass_rule.min_total）
+async function loadPassLine() {
+  if (PASS_LINE !== null) return;
+  try {
+    const r = await api('/api/rubrics');
+    const rb = (r.rubrics||[])[0] || {};
+    PASS_LINE = (rb.pass_rule && rb.pass_rule.min_total != null) ? rb.pass_rule.min_total : null;
+  } catch(e) { PASS_LINE = null; }
+}
 async function uiReportDetail(demandId) {
   try {
+    await Promise.all([loadRubricMeta(), loadPassLine()]);
     const r = await api(`/api/reports?demand=${encodeURIComponent(demandId)}`);
     const rpt = r.report || {};
-    const evRows = (rpt.scenario_evals || []).map(e =>
-      `<tr>
-        <td style="padding:5px 8px 5px 0"><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(e.scenario_id)}')">${esc(e.scenario_id)}</a></td>
-        <td style="padding:5px 8px 5px 0;font-size:12px;color:var(--sub)">${Object.entries(e.scores||{}).map(([k,v])=>esc(k)+':'+esc(v)).join(' ')}</td>
-        <td style="padding:5px 8px 5px 0"><b>${esc(e.total==null?'—':e.total)}</b></td>
-        <td style="padding:5px 8px 5px 0;color:${(e.failure_levels||[]).length?'var(--warn)':'inherit'}">${esc((e.failure_levels||[]).join('、')||'无')}</td>
-        <td style="padding:5px 0;font-size:12px;color:var(--sub)">${esc(e.summary||'—')}</td>
-      </tr>`).join('');
+    // 逐场景紧凑行：场景+总分+分级一行，五维分与结论小字随行，不横向溢出
+    const evRows = (rpt.scenario_evals || []).map(e => {
+      const failedLv = (e.failure_levels||[]);
+      const lvName = failedLv.length ? failedLv.map(x => x + ' ' + (F_CN[x]||'')).join('、') : '';
+      const conclusion = e.summary || (failedLv.length ? '失败打回' : '通过');
+      return `<div style="padding:7px 0;border-bottom:1px solid var(--line)">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
+          <a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(e.scenario_id)}')">${esc(e.scenario_id)}</a>
+          <span><b style="color:${failedLv.length ? 'var(--warn)' : 'var(--accent)'}">${esc(e.total==null?'—':e.total)}</b>
+          ${failedLv.length ? ` · <span style="color:var(--warn)">${esc(lvName)}</span>` : ' · <span style="color:var(--sub)">无失败</span>'}</span>
+        </div>
+        <div style="font-size:11.5px;color:var(--sub);margin-top:2px">${esc(e.total==null?'—':e.total)} / 及格线 ${esc(PASS_LINE==null?'4.0':PASS_LINE)} · ${esc(conclusion)}</div>
+        <div style="font-size:11.5px;color:var(--sub);margin-top:1px">${Object.entries(e.scores||{}).map(([k,v])=>(RUBRIC_DIM_NAME&&RUBRIC_DIM_NAME[k] ? k+' '+RUBRIC_DIM_NAME[k] : k)+' '+esc(v)).join(' · ')}</div>
+      </div>`;
+    }).join('');
     const failed = (rpt.failed_scenarios || []);
-    await modal(`报告 ${rpt.report_id || ''}`,
+    const legend = `<div style="margin-top:10px;font-size:11.5px;color:var(--sub);border-top:1px dashed var(--line);padding-top:6px">
+      分级：F1 阻断 / F2 显著受损（打回级）· F3 体验瑕疵 / F4 潜在风险；五维：D1 可完成性 · D2 完成效率 · D3 容错与恢复 · D4 结果可信 · D5 心智负担；通过线：加权总分 ≥ ${esc(PASS_LINE==null?'4.0':PASS_LINE)} 且无 F1/F2</div>`;
+    await modal(`评估报告 ${rpt.report_id || ''}`,
       `<table style="width:100%;font-size:13px">
-        <tr><td style="width:88px;padding:4px 0;color:var(--muted)">需求卡 / 卷</td><td>${esc(rpt.demand_id || '')} · ${esc(rpt.suite_id || '')}</td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">评估场景</td><td>${esc((rpt.scenario_evals||[]).length)} 个 · 平均分 <b>${esc(rpt.avg_total==null?'—':rpt.avg_total)}</b>${failed.length ? ` · 失败 ${esc(failed.length)} 个（${esc(failed.join('、'))}）` : ' · 无失败'}</td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">评估方</td><td>${esc(rpt.actor || '—')} · ${esc(rpt.evaluated_at || '')}</td></tr>
-        <tr><td style="padding:4px 0;vertical-align:top;color:var(--muted)">卷级结论</td><td>${esc(rpt.summary || '—')}</td></tr>
+        <tr><td style="width:88px;padding:4px 0;color:var(--muted)">需求卡</td><td>${esc(rpt.demand_id || '')}（场景集 ${esc(rpt.suite_id || '')}）</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">评估结果</td><td><b style="color:${failed.length?'var(--warn)':'var(--accent)'}">均分 ${esc(rpt.avg_total==null?'—':rpt.avg_total)}</b> / 及格线 ${esc(PASS_LINE==null?'4.0':PASS_LINE)} · ${failed.length ? `<span style="color:var(--warn)">失败 ${esc(failed.length)} 个（${esc(failed.join('、'))}）</span>` : '全部通过'} · 共评估 ${esc((rpt.scenario_evals||[]).length)} 个场景</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">评估方</td><td>${esc(rpt.actor || '—')} · ${rpt.evaluated_at ? `<span title="${esc(rpt.evaluated_at)}">${esc(relTime(rpt.evaluated_at))}</span>` : '—'}</td></tr>
+        <tr><td style="padding:4px 0;vertical-align:top;color:var(--muted)">整卷结论</td><td>${esc(rpt.summary || '—')}</td></tr>
       </table>
       <div style="margin-top:10px"><b>逐场景成绩单</b></div>
-      <div style="max-height:260px;overflow:auto">
-      <table style="width:100%;font-size:13px;border-collapse:collapse">
-        <tr style="color:var(--muted)"><th style="text-align:left;padding:4px 8px 4px 0;border-bottom:1px solid var(--line)">场景</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">五维分</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">总分</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">分级</th><th style="text-align:left;padding:4px 0;border-bottom:1px solid var(--line)">结论</th></tr>
-        ${evRows}
-      </table></div>`, { okText: '关闭' });
+      <div style="max-height:240px;overflow:auto">${evRows}</div>${legend}`,
+      { okText: '关闭', noCancel: true });
   } catch (e) { toast('读报告失败：' + e.message); }
 }
 window.uiReportDetail = uiReportDetail;
@@ -1201,8 +1394,8 @@ window.uiDemandDetail = async (dm) => {
         <td style="padding:5px 0">${evHtml}</td></tr>`;
     }).join('');
     await modal(`需求卡 ${dm} 详情`,
-      `<div class="row"><b>状态</b>${esc(c.status)} ${esc(STATUS_CN[c.status]||'')}${d.suite_status ? ' · 归属卷 ' + esc(d.suite_status) : ''}</div>
-       <div class="row"><b>归属</b>场景集 ${esc(c.suite_id||'—')}（一卷一卡：本卡即整轮迭代任务包，${esc((c.scenarios||[]).length)} 个场景）</div>
+      `<div class="row"><b>状态</b>${esc(c.status)} ${esc(STATUS_CN[c.status]||'')}${d.suite_status ? ' · 场景集 ' + esc(SUITE_CN[d.suite_status]||d.suite_status) : ''}</div>
+       <div class="row"><b>归属</b>场景集 ${esc(c.suite_id||'—')}（一卷一卡：本卡即整个场景集的迭代任务包，${esc((c.scenarios||[]).length)} 个场景）</div>
        <div class="row"><b>派生时间</b>${esc(c.derived_at||'—')}</div>
        ${rptHtml}
        <div style="margin-top:10px"><b>场景清单与评估结果</b></div>
@@ -1215,7 +1408,7 @@ window.uiDemandDetail = async (dm) => {
        <div style="margin-top:12px;display:flex;justify-content:flex-end">
          <a href="javascript:void(0)" style="color:var(--warn);font-size:13px" onclick="uiDemandDeleteFromDetail('${esc(dm)}')">删除此卡…</a>
        </div>`,
-      { okText: '关闭' });
+      { okText: '关闭', noCancel: true });
   } catch (e) { toast('加载失败：' + e.message); }
 };
 
@@ -1223,7 +1416,7 @@ window.uiDemandDetail = async (dm) => {
 // 用法：paginate({items, pageKey, render: pageItems => html, wrap, count: N, total, extraHtml})
 const PAGE_SIZE = 50;
 const PAGES = {};                       // 各视图当前页码：pageKey -> number
-function paginate({items, pageKey, render, wrap, total, headHtml = '', footNote = ''}) {
+function paginate({items, pageKey, render, wrap, total, headHtml = '', footNote = '', emptyHtml = ''}) {
   const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
   const page = Math.min(PAGES[pageKey] || 1, totalPages);
   PAGES[pageKey] = page;
@@ -1236,7 +1429,7 @@ function paginate({items, pageKey, render, wrap, total, headHtml = '', footNote 
       <button class="btn" data-pg="next" ${page===totalPages?'disabled':''}>下一页 ›</button>
       <button class="btn" data-pg="last" ${page===totalPages?'disabled':''}>末页 »</button>
     </div>` : (items.length ? `<div class="hint" style="margin:4px 0">共 ${items.length} 条</div>` : '');
-  wrap.innerHTML = headHtml + (slice.length ? render(slice) : '') + nav;
+  wrap.innerHTML = headHtml + (slice.length || !emptyHtml ? render(slice) : emptyHtml) + nav;
   wrap.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => {
     const op = b.dataset.pg;
     PAGES[pageKey] = op === 'first' ? 1 : op === 'last' ? totalPages :
@@ -1253,9 +1446,11 @@ const cnReason = r => {
     [/^add_persona (P-\d+) (.+)$/, '新增画像 $1「$2」'],
     [/^remove persona (P-\d+) (.+)$/, '移除画像 $1「$2」'],
     [/^set_grid tasks=(.+)$/, '设置任务轴：$1'],
+    [/^model migration v0\.9\.0/, '模型迁移 v0.9.0（旧粒度卡清理）'],
     [/^init rubric/, '初始化判据集'],
     [/^update_scenario: \[(.+)\]$/, '修改场景字段（$1）'],
-    [/^append_failure_mode(auto)?$/, '追加失败模式$1（自动）'],
+    [/^append_failure_mode\(auto\)$/, '追加失败模式（自动）'],
+    [/^append_failure_mode$/, '追加失败模式'],
     [/^status_change -> (\w+)$/, '状态变更为 $1'],
     [/^merged into (SC-\d+)$/, '并入 $1'],
     [/^reject: (.+)$/, '驳回：$1'],
@@ -1277,38 +1472,45 @@ async function loadLedger() {
   const wrap = $('#ledger-table');
   const cur = $('#ledger-filter') ? $('#ledger-filter').value : '';
   const kw = $('#ledger-search') ? $('#ledger-search').value.trim() : '';
-  const relTime = ts => {
-    const t = new Date(ts), now = new Date(), diffH = (now - t) / 3600000;
-    if (diffH < 1) return Math.max(1, Math.round(diffH*60)) + ' 分钟前';
-    if (diffH < 24) return Math.round(diffH) + ' 小时前';
-    if (diffH < 48) return '昨天';
-    return Math.round(diffH/24) + ' 天前';
-  };
   const filtered = j.entries.filter(e =>
     (!cur || e.op === cur) &&
     (!kw || (e.scenario_id||'').includes(kw) || (e.reason||'').includes(kw)
-            || (OP_CN[e.op]||e.op).includes(kw)));
+            || (OP_CN[e.op]||e.op).includes(kw)
+            || (e.event_id||'').includes(kw)));
   if (!j.count) { wrap.innerHTML = `<div class="empty-note">台账为空。</div>`; return; }
   const ops = [...new Set(j.entries.map(e => e.op))];
+  const truncNote = j.truncated ? `（接口窗口最近 ${j.count} 条 / 全库共 ${j.total} 条；更早记录可检索事件号，或经 CLI ledger --offset 翻看）` : `（共 ${j.total} 条）`;
   const headHtml = `<div class="toolbar"><label>操作类型</label>
     <select id="ledger-filter"><option value="">全部</option>` +
     ops.map(o => `<option value="${esc(o)}"${o===cur?' selected':''}>${esc(OP_CN[o]||o)}</option>`).join('') +
     `</select>
-    <input type="text" id="ledger-search" placeholder="检索：场景 id / 关键字" value="${esc(kw)}"
-      style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:200px">
-    <span class="hint" style="margin:0">${filtered.length}/${j.count} 条</span></div>`;
+    <input type="text" id="ledger-search" placeholder="检索：场景 id / 事件号 / 关键字" value="${esc(kw)}"
+      style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:190px">
+    <span class="hint" style="margin:0">当前筛选 ${filtered.length} 条${truncNote}</span>
+    <button class="btn" id="ledger-copy" title="复制当前窗口全部事件 JSON">复制</button></div>`;
   // 分页渲染（每页 50 条，最新在前；翻页不重新拉数据）
   wrap.onrepaginate = null;
-  const renderRows = list => `<table><tr><th>时间</th><th>操作</th><th>场景</th><th>原因</th></tr>` +
-    list.map(e => `
-    <tr><td title="${esc(e.ts)}">${esc(relTime(e.ts))}</td><td>${esc(OP_CN[e.op]||e.op)}</td><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="${e.scenario_id ? `uiScenarioDetail('${esc(e.scenario_id)}')` : 'void(0)'}">${esc(e.scenario_id||'')}</a></td>
-    <td>${esc(cnReason(e.reason).slice(0,80))}</td></tr>`).join('') + '</table>';
+  const reasonTxt = r0 => {
+    const t = cnReason(r0);
+    return t.length > 80 ? t.slice(0, 80) + '…' : t;
+  };
+  const renderRows = list => `<table><tr><th>时间</th><th>操作</th><th>场景</th><th>事件</th><th>原因</th></tr>` +
+    list.map(e => `<tr><td title="${esc(e.ts)}" style="white-space:nowrap">${esc(relTime(e.ts))}</td><td style="white-space:nowrap">${esc(OP_CN[e.op]||e.op)}</td><td><a href="javascript:void(0)" style="color:var(--accent)" onclick="${e.scenario_id ? `uiScenarioDetail('${esc(e.scenario_id)}')` : 'void(0)'}">${esc(e.scenario_id||'')}</a></td>
+    <td title="${esc(e.event_id||'')}" style="white-space:nowrap;color:var(--sub);font-size:12px">${esc((e.event_id||'').replace(/^LE-0*/, 'LE-'))}</td>
+    <td title="${esc(cnReason(e.reason||''))}">${esc(reasonTxt(e.reason||''))}</td></tr>`).join('') + '</table>';
   paginate({items: filtered.slice().reverse(), pageKey: 'ledger',
-            render: renderRows, wrap, total: j.count, headHtml});
+            render: renderRows, wrap, total: j.count, headHtml,
+            emptyHtml: `<div class="empty-note">无匹配事件（换筛选项或清空检索框）。</div>`});
   const sel = $('#ledger-filter');
   if (sel) sel.onchange = () => { PAGES.ledger = 1; loadLedger(); };
   const search = $('#ledger-search');
   if (search) search.onkeydown = e => { if (e.key === 'Enter') { PAGES.ledger = 1; loadLedger(); } };
+  const copyBtn = $('#ledger-copy');
+  if (copyBtn) copyBtn.onclick = async () => {
+    try { await navigator.clipboard.writeText(JSON.stringify(j.entries, null, 2));
+      toast(`已复制 ${j.count} 条事件 JSON`); }
+    catch(e2) { toast('复制失败：浏览器未授权剪贴板'); }
+  };
   wrap.addEventListener('sf:repaginate', loadLedger, {once: true});
 }
 

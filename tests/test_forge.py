@@ -618,6 +618,24 @@ class TestReportAndStats(ForgeTestBase):
         self.assertIn("reject_rate", h)
         self.assertIn("judging_decidable_pct", h)
         self.assertTrue(h["rubric_available"])
+        # 最近一轮评估（v0.9 逐场景报告分组统计）：有报告时给出场景级 F1/F2 计数
+        self.assertIn("last_report", out)
+        if out["last_report"]:
+            self.assertIn("evaluated", out["last_report"])
+            self.assertIn("failed_f12", out["last_report"])
+
+    def test_stats_empty_project_decidable_none(self):
+        """空项目（无场景）判据可判定率应为 None（未初始化），不虚报 100%。"""
+        run("--project", "unittest-empty", "new-project", "--name", "unittest-empty")
+        try:
+            rc, out, _ = run("--project", "unittest-empty", "stats")
+            self.assertEqual(rc, 0)
+            self.assertIsNone(out["health"]["judging_decidable_pct"])
+            self.assertIsNone(out["last_report"])
+            self.assertIsNone(out["last_report_fail_rate"])
+        finally:
+            import shutil
+            shutil.rmtree(ROOT / "projects" / "unittest-empty", ignore_errors=True)
 
     def test_check_detects_and_recovers_orphan(self):
         gp = PDIR / "grid.json"

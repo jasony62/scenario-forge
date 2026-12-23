@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
 
@@ -328,7 +328,8 @@ ENDPOINTS = [
     {"id": "stats", "method": "GET", "path": "/api/stats", "capability": "stats",
      "summary": "库况统计与健康指标", "params": {"query": Q_PROJECT},
      "returns": ["project", "coverage", "coverage_pct", "status_distribution", "pending",
-                 "suites", "health", "ledger_events"],
+                 "suites", "health", "ledger_events", "last_report_fail_rate",
+                 "last_report"],
      "errors": ["NOT_FOUND"]},
     {"id": "check", "method": "GET", "path": "/api/check", "capability": "check",
      "summary": "数据一致性巡检（孤儿引用/网格不一致/悬空场景集引用）",

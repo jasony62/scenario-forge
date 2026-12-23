@@ -1124,7 +1124,7 @@ def cmd_approve(proj, args):
             s = load_json(p)
             if s.get("status") != "closed" and sid in \
                     [m.get("scenario_id") for m in s.get("members", [])]:
-                die(f"场景 {sid} 被未关闭场景集 {s['suite_id']} 引用，先消费并关轮，或用 deprecate 软淘汰",
+                die(f"场景 {sid} 被未关闭场景集 {s['suite_id']} 引用；请先在控制台「场景集」页点击「关闭本轮」，或改用 deprecate 软淘汰",
                     "CONFLICT", {"suite_id": s["suite_id"]})
         # 物理删除文件 + 网格除名；完整卡快照存台账供审计；id 永不复用
         (proj.scenarios / f"{sid}.json").unlink(missing_ok=True)
@@ -1220,7 +1220,7 @@ DEFAULT_RUBRIC_V1 = {
     "description": "五维评分判据集（设计文档第 6 节），改版须开新版本文件并同步场景卡引用",
     "dimensions": {
         "D1": {"name": "可完成性", "weight": 0.3, "question": "用户按场景卡的目标能否走通？", "method": "步骤走查：能否不求助完成目标"},
-        "D2": {"name": "完成效率", "weight": 0.2, "question": "走通花了多少步/多久？", "method": "计时与步数计数，对照 expected_outcome 阔值"},
+        "D2": {"name": "完成效率", "weight": 0.2, "question": "走通花了多少步/多久？", "method": "计时与步数计数，对照 expected_outcome 阈值"},
         "D3": {"name": "容错与恢复", "weight": 0.2, "question": "走错一步能否自救？", "method": "故意引入 1-2 个预期卡点，看是否有可发现的出路"},
         "D4": {"name": "结果可信", "weight": 0.2, "question": "产出结果用户敢不敢直接用？", "method": "与 expected_outcome 逐条比对，查数据/文案正确性"},
         "D5": {"name": "心智负担", "weight": 0.1, "question": "用户要不要先学才会用？", "method": "术语密度、提示充分度、首次使用是否需要外部帮助"},
@@ -1248,10 +1248,11 @@ def load_rubric(proj, version):
 
 
 def judging_decidable(proj):
-    """判据可判定率：有 acceptance_ref 且指向存在的 rubric 维度的场景占比。"""
+    """判据可判定率：有 acceptance_ref 且指向存在的 rubric 维度的场景占比；
+    无场景时返回 None（未初始化，不虚报 100%）。"""
     sids = list_scenario_ids(proj)
     if not sids:
-        return 100
+        return None
     ok = 0
     for sid in sids:
         sc = read_scenario(proj, sid)
@@ -1503,13 +1504,25 @@ def cmd_stats(proj, _args):
         suites.append({"suite_id": s["suite_id"], "status": s.get("status"),
                        "members": len(s.get("members", []))})
     entries = load_ledger(proj)
+    # 最近一轮评估 = 台账倒序中同一 report_ref 的连续事件组
+    # （v0.9.0 起每次评估每场景一条、共享 report_ref；遗留单场景事件自成一组）
     reports = [e for e in entries if e.get("op") == "report"]
-    fail_rate = 0
+    fail_rate = None
+    last_report = None
     if reports:
-        last = reports[-1]
-        f = last.get("evidence_ref", {})
-        if isinstance(f, dict) and f.get("failure_levels"):
-            fail_rate = 1.0 if any(x in ("F1", "F2") for x in f["failure_levels"]) else 0.0
+        ref0, group = None, []
+        for e in reversed(reports):
+            ref = e.get("report_ref") or f"legacy:{e.get('ts')}"
+            if ref0 is None:
+                ref0 = ref
+            if ref != ref0:
+                break
+            group.append(e)
+        f12 = [e for e in group if e.get("failure_level") in ("F1", "F2")]
+        fail_rate = round(len(f12) / len(group), 2) if group else 0
+        last_report = {"evaluated": len(group),
+                       "failed_f12": len(f12),
+                       "failed_scenarios": [e.get("scenario_id") for e in f12 if e.get("scenario_id")]}
     out = {
         "project": proj.name,
         "coverage": f"{nonempty}/{total_cells}",
@@ -1518,6 +1531,7 @@ def cmd_stats(proj, _args):
         "pending": pending_count,
         "suites": suites,
         "last_report_fail_rate": fail_rate,
+        "last_report": last_report,
         "ledger_events": len(entries),
         # 健康指标（缺口 8）
         "health": {
@@ -1525,7 +1539,7 @@ def cmd_stats(proj, _args):
             "reject_rate_warn": reject_rate >= 0.3,
             "oldest_pending_hours": oldest_pending_hours,
             "pending_stale_warn": oldest_pending_hours is not None and oldest_pending_hours > 72,
-            "judging_decidable_pct": decidable,
+            "judging_decidable_pct": decidable if decidable is not None else None,
             "rubric_available": rubric_ok,
         },
     }
@@ -1563,7 +1577,7 @@ def cmd_delete_project(args):
         if s.get("status") != "closed":
             active_suites.append(s["suite_id"])
     if active_suites:
-        die(f"项目 {name} 存在未关闭场景集 {active_suites}，先消费/关轮后再删除",
+        die(f"项目 {name} 存在未关闭场景集 {active_suites}；请先在控制台「场景集」页逐个点击「关闭本轮」，再删除项目",
             "CONFLICT", {"unclosed_suites": active_suites})
     if args.confirm != name:
         die(f"删除项目不可恢复，需用 --confirm {name} 二次确认", "MISSING_FIELD",
@@ -1760,7 +1774,8 @@ def cmd_set_grid(proj, args):
         rules["task_axis_ratio"] = {t["id"]: t["weight"] for t in new_axis}
         dump_json(proj.rules, rules)
     ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
-                              "reason": f"set_grid tasks={[t['id'] for t in new_axis]}",
+                              "reason": "set_grid tasks=" + ", ".join(
+                                          f"{t['id']}:{t['name']}:w{t['weight']}" for t in new_axis),
                               "evidence_ref": "grid"})
     print(json.dumps({"ok": True, "task_axis": new_axis,
                       "ledger_event": ev["event_id"]}, ensure_ascii=False))
@@ -1815,7 +1830,7 @@ def main():
     p = sub.add_parser("add-persona", help="新建画像并挂网格轴（免手编文件）")
     p.add_argument("--name", required=True, help="画像显示名，如 新手用户")
     p.add_argument("--anchor", required=True, help="画像锚点描述")
-    p.add_argument("--negative", default="", help="负面属性，逗号分隔，如 不慢术语,耐心有限")
+    p.add_argument("--negative", default="", help="负面属性，逗号分隔，如 不懂术语,耐心有限")
     p.set_defaults(func=cmd_add_persona)
 
     p = sub.add_parser("update-persona", help="改画像（名称/锚点/负面属性；改名自动迁移网格）")
