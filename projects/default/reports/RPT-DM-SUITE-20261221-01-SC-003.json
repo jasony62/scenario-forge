@@ -1,0 +1,20 @@
+{
+  "report_id": "RPT-DM-SUITE-20261221-01-SC-003",
+  "demand_id": "DM-SUITE-20261221-01-SC-003",
+  "suite_id": "SUITE-20261221-01",
+  "scenario_id": "SC-003",
+  "rubric_ref": "rubric-v1#D4",
+  "actor": "eval-agent",
+  "evaluated_at": "2026-12-23T22:21:08+08:00",
+  "scores": {
+    "D1": 4.5,
+    "D2": 4,
+    "D3": 4,
+    "D4": 4.5,
+    "D5": 4
+  },
+  "total": 4.3,
+  "failure_levels": [],
+  "summary": "链路顺，术语有一次卡顿但可恢复",
+  "evidence_ref": ""
+}

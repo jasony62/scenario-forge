@@ -479,6 +479,17 @@ class TestReportAndStats(ForgeTestBase):
         rc, _, err = run("--project", TEST_PROJECT, "reports", "--demand", "DM-19000101-99-SC-001")
         self.assertNotEqual(rc, 0)
         self.assertIn("没有归档报告", err)
+        # 需求卡详情：卡全文 + 状态历史 + 最新报告
+        rc, out, _ = run("--project", TEST_PROJECT, "demand-detail", "--demand", dm)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["demand"]["demand_id"], dm)
+        self.assertEqual(out["demand"]["status"], "evaluated")
+        self.assertEqual(out["suite_status"], "consumed")
+        self.assertEqual(out["report"]["report_id"], f"RPT-{dm}")
+        self.assertTrue(any(h.get("via") == "report" for h in out["demand"]["history"]))
+        rc, _, _ = run("--project", TEST_PROJECT, "demand-detail",
+                       "--demand", "DM-19000101-99-SC-001")
+        self.assertNotEqual(rc, 0)
 
     def test_report_by_demand_requires_delivered(self):
         rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-early")

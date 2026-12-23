@@ -175,6 +175,18 @@ TOOLS = [
         "annotate": "read",
     },
     {
+        "name": "sf_demand_detail",
+        "description": "需求卡详情：卡全文（任务/验收约束/预期结果/判据引用/状态流转历史）+ "
+                       "归属场景集状态 + 最新按卡归档报告。开发领取、评估前看它。"
+                       "返回 {demand,suite_status,report}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"), "demand_id": _p("demand_id", "需求卡编号 DM-xxx"),
+        }, "required": ["demand_id"]},
+        "args": lambda kw: _cli_args(["demand-detail"], {"project": ["--project"],
+                       "demand_id": ["--demand"]}, kw),
+        "annotate": "read",
+    },
+    {
         "name": "sf_personas",
         "description": "画像清单：编号/显示名/锚点/负面属性（提场景前先看，persona_anchor 必须存在）。"
                        "返回 {project,personas:[{id,name,anchor,negative}]}。",

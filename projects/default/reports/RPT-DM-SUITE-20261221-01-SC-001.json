@@ -1,0 +1,20 @@
+{
+  "report_id": "RPT-DM-SUITE-20261221-01-SC-001",
+  "demand_id": "DM-SUITE-20261221-01-SC-001",
+  "suite_id": "SUITE-20261221-01",
+  "scenario_id": "SC-001",
+  "rubric_ref": "rubric-v1#D1",
+  "actor": "eval-agent",
+  "evaluated_at": "2026-12-23T22:19:07+08:00",
+  "scores": {
+    "D1": 5,
+    "D2": 4,
+    "D3": 4.5,
+    "D4": 5,
+    "D5": 4
+  },
+  "total": 4.6,
+  "failure_levels": [],
+  "summary": "主链通畅：状态浏览与异常发现均一步到位，术语提示清晰，无需外部求助",
+  "evidence_ref": ""
+}

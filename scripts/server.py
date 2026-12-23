@@ -246,6 +246,11 @@ class Handler(BaseHTTPRequestHandler):
             if q.get("demand"):
                 args += ["--demand", q["demand"]]
             return self._send(*run_forge(args))
+        if path == "/api/demand-detail":
+            dm = q.get("demand", "")
+            if not dm:
+                return self._err("MISSING_FIELD", "缺少 demand", {"missing": ["demand"]})
+            return self._send(*run_forge(pa + ["demand-detail", "--demand", dm]))
         self._err("NOT_FOUND", f"未知路径 {path}")
 
     # ------------------------------------------------------------ POST

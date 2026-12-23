@@ -11,5 +11,26 @@
   "expected_outcome": "能列出改动影响面清单，知道去哪验证",
   "acceptance_ref": "rubric-v1#D4",
   "derived_at": "2026-12-21T22:29:13+08:00",
-  "status": "derived"
+  "status": "evaluated",
+  "history": [
+    {
+      "ts": "2026-12-23T22:21:08+08:00",
+      "from": "derived",
+      "to": "claimed",
+      "actor": "dev-agent"
+    },
+    {
+      "ts": "2026-12-23T22:21:08+08:00",
+      "from": "claimed",
+      "to": "delivered",
+      "actor": "dev-agent"
+    },
+    {
+      "ts": "2026-12-23T22:21:08+08:00",
+      "from": "delivered",
+      "to": "evaluated",
+      "actor": "eval-agent",
+      "via": "report"
+    }
+  ]
 }

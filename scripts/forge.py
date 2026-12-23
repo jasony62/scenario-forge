@@ -1284,6 +1284,26 @@ def cmd_demand_status(proj, args):
                      ensure_ascii=False))
 
 
+def cmd_demand_detail(proj, args):
+    """需求卡详情：卡全文（任务/约束/预期结果/状态历史）+ 归属场景集状态 + 最新报告。"""
+    path = proj.tasks / f"{args.demand}.json"
+    if not path.exists():
+        die(f"需求卡 {args.demand} 不存在", "NOT_FOUND")
+    card = load_json(path)
+    suite = None
+    if card.get("suite_id"):
+        sp = proj.suites / f"{card['suite_id']}.json"
+        if sp.exists():
+            suite = load_json(sp)
+    rpt = None
+    rpt_path = proj.reports / f"RPT-{args.demand}.json"
+    if rpt_path.exists():
+        rpt = load_json(rpt_path)
+    print(json.dumps({"project": proj.name, "demand": card,
+                      "suite_status": (suite or {}).get("status"),
+                      "report": rpt}, ensure_ascii=False, indent=2))
+
+
 def cmd_list_demands(proj, _args):
     """列出需求卡（控制台 tasks 视图数据源）。"""
     items = []
@@ -1784,6 +1804,10 @@ def main():
     p = sub.add_parser("reports", help="评估报告清单（--demand 看单卡报告全文）")
     p.add_argument("--demand", default="", help="需求卡编号：返回该卡报告全文")
     p.set_defaults(func=cmd_reports)
+
+    p = sub.add_parser("demand-detail", help="需求卡详情（卡全文/状态历史/归属/最新报告）")
+    p.add_argument("--demand", required=True)
+    p.set_defaults(func=cmd_demand_detail)
 
     p = sub.add_parser("check", help="数据一致性巡检（孤儿引用/网格一致/id 复用")
     p.set_defaults(func=cmd_check)

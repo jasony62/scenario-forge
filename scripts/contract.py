@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
 
@@ -274,6 +274,7 @@ CAPABILITIES = [
     ("pending", "pending", "GET /api/pending", "sf_pending"),
     ("demands", "demands", "GET /api/demands", "sf_demands"),
     ("reports", "reports", "GET /api/reports", "sf_reports"),
+    ("demand-detail", "demand-detail", "GET /api/demand-detail", "sf_demand_detail"),
     ("propose", "propose", "POST /api/propose", "sf_propose"),
     ("approve", "approve", "POST /api/approve", "sf_approve"),
     ("reject", "reject", "POST /api/reject", "sf_reject"),
@@ -385,6 +386,11 @@ ENDPOINTS = [
                           "demand": {"type": "string", "required": False,
                                      "desc": "需求卡编号，返回该卡报告全文"}}},
      "returns": ["project", "count", "reports", "report"], "errors": ["NOT_FOUND"]},
+    {"id": "demand-detail", "method": "GET", "path": "/api/demand-detail", "capability": "demand-detail",
+     "summary": "需求卡详情：卡全文（任务/约束/预期结果/状态历史）+ 归属场景集状态 + 最新报告",
+     "params": {"query": {**Q_PROJECT,
+                          "demand": {"type": "string", "required": True, "desc": "需求卡编号 DM-xxx"}}},
+     "returns": ["project", "demand", "suite_status", "report"], "errors": ["MISSING_FIELD", "NOT_FOUND"]},
     # ---- 写
     {"id": "new-project", "method": "POST", "path": "/api/new-project",
      "capability": "new-project", "summary": "新建项目骨架",
