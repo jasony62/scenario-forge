@@ -12,3 +12,4 @@
 {"ts": "2026-12-22T17:20:12+08:00", "op": "report", "scenario_id": "SC-001", "reason": "验收轮：主链走通，恢复提示偏弱", "evidence_ref": {"scores": {"D1": 4, "D2": 4, "D3": 3, "D4": 4, "D5": 4}, "total": 3.9, "failure_levels": ["F3"], "summary": "验收轮：主链走通，恢复提示偏弱"}, "failure_level": "F3", "event_id": "LE-00012"}
 {"ts": "2026-12-22T17:20:12+08:00", "op": "updated", "scenario_id": "", "reason": "close suite SUITE-20261222-02", "evidence_ref": "SUITE-20261222-02", "event_id": "LE-00013"}
 {"ts": "2026-12-22T17:26:15+08:00", "op": "updated", "scenario_id": "SC-001", "reason": "append_failure_mode(auto)", "evidence_ref": "", "pr_id": "PR-0002", "event_id": "LE-00014"}
+{"event_id": "LE-00015", "ts": "2026-12-23T22:48:57+08:00", "op": "deleted", "scenario_id": "", "reason": "model migration v0.9.0: purge per-scenario demand cards and reports (suite-level cards)", "evidence_ref": "{\"cards\": 1, \"reports\": 0}"}

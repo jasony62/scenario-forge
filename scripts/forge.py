@@ -784,51 +784,57 @@ def cmd_build_suite(proj, args):
 # ---------------------------------------------------------------- derive
 
 def cmd_derive(proj, args):
+    """派生需求卡（一卷一卡）：卡 = 迭代任务包，内嵌全部成员场景的任务快照。"""
     suite_path = proj.suites / f"{args.suite}.json"
     if not suite_path.exists():
         die(f"场景集 {args.suite} 不存在", "NOT_FOUND")
     suite = load_json(suite_path)
     if suite.get("status") not in ("built", "consumed"):
         die(f"场景集 {args.suite} 状态为 {suite.get('status')}，不可派生", "CONFLICT")
-    # 幂等：已派生的场景集不重复建需求卡，返回既有清单
-    if suite.get("status") == "consumed":
-        existing = [load_json(p)["demand_id"]
-                    for p in sorted(proj.tasks.glob(f"DM-{suite['suite_id']}-*.json"))]
-        if existing:
-            print(json.dumps({"ok": True, "duplicate": True, "suite_id": suite["suite_id"],
-                              "demands": existing,
-                              "note": "该场景集已派生，返回既有需求卡（不重复创建）"},
-                             ensure_ascii=False, indent=2))
-            return
+    demand_id = f"DM-{suite['suite_id']}"
+    card_path = proj.tasks / f"{demand_id}.json"
+    # 幂等：已派生的场景集不重复建卡，返回既有卡
+    if suite.get("status") == "consumed" and card_path.exists():
+        card = load_json(card_path)
+        print(json.dumps({"ok": True, "duplicate": True, "suite_id": suite["suite_id"],
+                          "demands": [demand_id],
+                          "scenarios": len(card.get("scenarios", [])),
+                          "note": "该场景集已派生（一卷一卡），返回既有需求卡"},
+                         ensure_ascii=False, indent=2))
+        return
     proj.tasks.mkdir(parents=True, exist_ok=True)
-    tasks = []
+    scenarios = []
     for m in suite.get("members", []):
         sid = m["scenario_id"]
         sc = read_scenario(proj, sid)
         if sc is None:
             print(f"[警告] 成员 {sid} 已不在活库，跳过", file=sys.stderr)
             continue
-        demand = {
-            "demand_id": f"DM-{suite['suite_id']}-{sid}",
-            "suite_id": suite["suite_id"],
+        scenarios.append({
             "scenario_id": sid,
             "persona_anchor": sc.get("persona_anchor"),
             "task": sc.get("task"),
             "constraints": sc.get("failure_modes", []),
             "expected_outcome": sc.get("expected_outcome"),
             "acceptance_ref": sc.get("acceptance_ref"),
-            "derived_at": now_iso(),
-            "status": "derived",
-        }
-        dump_json(proj.tasks / f"{demand['demand_id']}.json", demand)
-        tasks.append(demand["demand_id"])
+        })
+    if not scenarios:
+        die("场景集无可用成员（全部场景已不在活库），不派生", "CONFLICT")
+    card = {
+        "demand_id": demand_id,
+        "suite_id": suite["suite_id"],
+        "scenarios": scenarios,
+        "derived_at": now_iso(),
+        "status": "derived",
+    }
+    dump_json(card_path, card)
     suite["status"] = "consumed"
     dump_json(suite_path, suite)
     ev = append_ledger(proj, {"ts": now_iso(), "op": "derived_demand", "scenario_id": "",
-                              "reason": f"derive {suite['suite_id']}",
-                              "evidence_ref": ",".join(tasks)})
+                              "reason": f"derive {suite['suite_id']} (1 card, {len(scenarios)} scenarios)",
+                              "evidence_ref": demand_id})
     print(json.dumps({"ok": True, "project": proj.name, "suite_id": suite["suite_id"],
-                      "demands": tasks, "duplicate": False,
+                      "demands": [demand_id], "scenarios": len(scenarios), "duplicate": False,
                       "ledger_event": ev["event_id"]}, ensure_ascii=False, indent=2))
 
 
@@ -846,19 +852,23 @@ def cmd_close_suite(proj, args):
     suite["closed_at"] = now_iso()
     if args.note:
         suite["close_note"] = args.note
-    # 回写各成员本轮评估结论：优先本卷需求卡的独立报告（归属精确，多卷共享场景互不干扰），
-    # 无报告文件时回落台账最近一条（遗留数据兼容）
+    # 回写各成员本轮评估结论：优先本卷卷级报告（scenario_evals 逐场景，归属精确），
+    # 无报告时回落台账最近一条（遗留数据兼容）
+    suite_rpt = None
+    rpt_path = proj.reports / f"RPT-DM-{suite['suite_id']}.json"
+    if rpt_path.exists():
+        suite_rpt = {e.get("scenario_id"): e
+                     for e in (load_json(rpt_path).get("scenario_evals") or [])}
     reports = {e.get("scenario_id"): e for e in load_ledger(proj)
                if e.get("op") == "report"}
     for m in suite.get("members", []):
         sid = m["scenario_id"]
-        rpt_path = proj.reports / f"RPT-DM-{suite['suite_id']}-{sid}.json"
-        if rpt_path.exists():
-            rpt = load_json(rpt_path)
+        se = (suite_rpt or {}).get(sid)
+        if se:
             m["last_eval"] = {
-                "total": rpt.get("total"),
-                "failure_levels": rpt.get("failure_levels", []),
-                "report_ref": rpt.get("report_id"),
+                "total": se.get("total"),
+                "failure_levels": se.get("failure_levels", []),
+                "report_ref": f"RPT-DM-{suite['suite_id']}",
             }
         else:
             e = reports.get(sid)
@@ -927,8 +937,9 @@ def _autopr_failure_mode(proj, sid, evidence):
 
 
 def cmd_report(proj, args):
-    """评估回写。目标形态：--demand 按需求卡归档（reports/RPT-*.json 独立实体）
-    并自动流转 delivered→evaluated；--scenario 为兼容旧数据的遗留路径（仅挂台账）。"""
+    """评估回写（一卷一卡模型）：--demand 按需求卡归档卷级报告（reports/RPT-DM-卷号.json），
+    evidence.scenario_evals 逐场景评分（与卡内场景清单全量对齐），逐场景记台账（失败优先组卷依赖）、
+    逐场景失败回流，并自动流转 delivered→evaluated；--scenario 为遗留路径（仅挂台账）。"""
     if args.demand:
         path = proj.tasks / f"{args.demand}.json"
         if not path.exists():
@@ -939,46 +950,70 @@ def cmd_report(proj, args):
             die(f"需求卡 {args.demand} 状态为 {cur}（未交付），评估须在交付后进行", "CONFLICT",
                 {"demand": args.demand, "status": cur})
         evidence = _parse_evidence(args.evidence)
-        sid = card.get("scenario_id", "")
-        sc = read_scenario(proj, sid)
-        if sc is None:
-            die(f"场景 {sid} 不存在", "NOT_FOUND")
-        _check_rubric_ref(proj, sid)
-        # 独立报告归档：同卡重评覆盖，保留最近一次
+        evals = evidence.get("scenario_evals")
+        if not isinstance(evals, list) or not evals:
+            die("evidence.scenario_evals 必须是非空数组，每场景一项："
+                "{scenario_id, scores, total, failure_levels, summary, new_failure_mode?}", "VALIDATION")
+        card_sids = [s["scenario_id"] for s in card.get("scenarios", [])]
+        eval_sids = [e.get("scenario_id", "") for e in evals]
+        if len(set(eval_sids)) != len(eval_sids):
+            die("scenario_evals 存在重复场景", "VALIDATION")
+        if set(eval_sids) != set(card_sids):
+            die(f"评分场景集与卡内清单不一致（卡内 {len(card_sids)} 个，收到 {len(set(eval_sids))} 个）——"
+                "需对卡内全部场景逐一评分", "VALIDATION",
+                {"missing": sorted(set(card_sids) - set(eval_sids)),
+                 "unexpected": sorted(set(eval_sids) - set(card_sids))})
+        # 逐场景校验：判据可判定 + 失败分级结构
+        for e in evals:
+            sid = e.get("scenario_id", "")
+            if read_scenario(proj, sid) is None:
+                die(f"场景 {sid} 不存在", "NOT_FOUND")
+            _check_rubric_ref(proj, sid)
+            lv = e.get("failure_levels", [])
+            if not isinstance(lv, list) or not all(isinstance(x, str) for x in lv):
+                die(f"场景 {sid} 的 failure_levels 必须是字符串数组", "VALIDATION")
+        # 报告归档：同卡重评覆盖，保留最近一次
         proj.reports.mkdir(parents=True, exist_ok=True)
         report_id = f"RPT-{args.demand}"
         actor = args.actor or "evaluator"
+        totals = [e.get("total") for e in evals if isinstance(e.get("total"), (int, float))]
+        avg_total = round(sum(totals) / len(totals), 2) if totals else None
+        failed = [e.get("scenario_id") for e in evals if e.get("failure_levels")]
         report = {
             "report_id": report_id, "demand_id": args.demand,
-            "suite_id": card.get("suite_id"), "scenario_id": sid,
-            "rubric_ref": sc.get("acceptance_ref"), "actor": actor,
+            "suite_id": card.get("suite_id"), "actor": actor,
             "evaluated_at": now_iso(),
-            "scores": evidence.get("scores", {}),
-            "total": evidence.get("total"),
-            "failure_levels": evidence.get("failure_levels", []),
+            "scenario_evals": [
+                {k: e.get(k) for k in ("scenario_id", "scores", "total",
+                                        "failure_levels", "summary")}
+                for e in evals],
+            "avg_total": avg_total, "failed_scenarios": failed,
             "summary": evidence.get("summary", ""),
-            "evidence_ref": evidence.get("evidence_ref", ""),
         }
         dump_json(proj.reports / f"{report_id}.json", report)
-        # 报告即流转：delivered → evaluated（已 evaluated 的重评仅覆盖报告，不重复记 history）
+        # 报告即流转：delivered → evaluated（重评仅覆盖报告）
         if cur == "delivered":
             card["status"] = "evaluated"
             card.setdefault("history", []).append(
                 {"ts": now_iso(), "from": "delivered", "to": "evaluated",
                  "actor": actor, "via": "report"})
             dump_json(path, card)
-        levels = evidence.get("failure_levels", [])
-        ev = append_ledger(proj, {
-            "ts": now_iso(), "op": "report", "scenario_id": sid,
-            "reason": evidence.get("summary", ""), "evidence_ref": evidence,
-            "failure_level": levels[0] if levels else "",
-            "demand_id": args.demand, "report_ref": report_id})
-        out = {"ok": True, "demand": args.demand, "scenario_id": sid,
-               "report_id": report_id, "demand_status": "evaluated",
-               "ledgered": True, "ledger_event": ev["event_id"]}
-        if _autopr_failure_mode(proj, sid, evidence):
-            out["pr_created"] = True
-        print(json.dumps(out, ensure_ascii=False))
+        # 台账逐场景（recent_failures / 失败优先组卷按 scenario_id + failure_level 读台账）
+        for e in evals:
+            lv = e.get("failure_levels", [])
+            append_ledger(proj, {
+                "ts": now_iso(), "op": "report", "scenario_id": e.get("scenario_id", ""),
+                "reason": e.get("summary", ""), "evidence_ref": e,
+                "failure_level": lv[0] if lv else "",
+                "demand_id": args.demand, "report_ref": report_id})
+        # 逐场景失败回流（F1/F2 + new_failure_mode）
+        pr_for = [e["scenario_id"] for e in evals
+                  if _autopr_failure_mode(proj, e["scenario_id"], e)]
+        print(json.dumps({"ok": True, "demand": args.demand,
+                          "report_id": report_id, "demand_status": "evaluated",
+                          "evaluated": len(evals), "avg_total": avg_total,
+                          "failed_scenarios": failed, "prd_for": pr_for,
+                          "ledgered": True}, ensure_ascii=False))
         return
     # ---- 遗留路径：--scenario 仅挂台账（历史数据兼容） ----
     if not args.scenario:
@@ -1339,15 +1374,16 @@ def cmd_demand_delete(proj, args):
 
 
 def cmd_list_demands(proj, _args):
-    """列出需求卡（控制台 tasks 视图数据源）。"""
+    """列出需求卡（一卷一卡；控制台 demands 视图数据源）。"""
     items = []
     for p in sorted(proj.tasks.glob("DM-*.json")):
         card = load_json(p)
+        scenarios = card.get("scenarios", [])
         items.append({"demand_id": card["demand_id"], "suite_id": card.get("suite_id"),
-                      "scenario_id": card.get("scenario_id"),
-                      "task": (card.get("task") or "")[:60],
+                      "scenarios": len(scenarios),
+                      "sample_task": (scenarios[0].get("task", "") if scenarios else "")[:60],
                       "status": card.get("status", "derived"),
-                      "persona_anchor": card.get("persona_anchor")})
+                      "scenario_ids": [s.get("scenario_id") for s in scenarios][:5]})
     by_status = {}
     for it in items:
         by_status.setdefault(it["status"], []).append(it["demand_id"])
@@ -1368,9 +1404,13 @@ def cmd_reports(proj, args):
                                  ensure_ascii=False, indent=2))
                 return
             continue
-        items.append({k: r.get(k) for k in (
-            "report_id", "demand_id", "suite_id", "scenario_id",
-            "total", "failure_levels", "summary", "actor", "evaluated_at")})
+        items.append({"report_id": r.get("report_id"), "demand_id": r.get("demand_id"),
+                      "suite_id": r.get("suite_id"),
+                      "evaluated": len(r.get("scenario_evals", [])),
+                      "avg_total": r.get("avg_total"),
+                      "failed_scenarios": r.get("failed_scenarios", []),
+                      "summary": r.get("summary", ""),
+                      "actor": r.get("actor"), "evaluated_at": r.get("evaluated_at")})
     if args.demand:
         die(f"需求卡 {args.demand} 没有归档报告（report --demand 产生）", "NOT_FOUND",
             {"demand": args.demand})

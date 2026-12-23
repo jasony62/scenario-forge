@@ -1,0 +1,175 @@
+{
+  "report_id": "RPT-DM-SUITE-20261223-01",
+  "demand_id": "DM-SUITE-20261223-01",
+  "suite_id": "SUITE-20261223-01",
+  "actor": "eval-agent",
+  "evaluated_at": "2026-12-23T22:55:55+08:00",
+  "scenario_evals": [
+    {
+      "scenario_id": "SC-001",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-002",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [
+        "F2"
+      ],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-004",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-005",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-007",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-008",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-010",
+      "scores": {
+        "D1": 2,
+        "D2": 2,
+        "D3": 4,
+        "D4": 4,
+        "D5": 2
+      },
+      "total": 2.8,
+      "failure_levels": [
+        "F3"
+      ],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-011",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-013",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-014",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-016",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    },
+    {
+      "scenario_id": "SC-003",
+      "scores": {
+        "D1": 4,
+        "D2": 4,
+        "D3": 4,
+        "D4": 4,
+        "D5": 4
+      },
+      "total": 4,
+      "failure_levels": [],
+      "summary": ""
+    }
+  ],
+  "avg_total": 3.9,
+  "failed_scenarios": [
+    "SC-002",
+    "SC-010"
+  ],
+  "summary": "整卷评审：主链全部可完成，SC-002 恢复路径与 SC-010 效率问题打回"
+}

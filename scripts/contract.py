@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.8.3"
+VERSION = "0.9.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
 
@@ -504,8 +504,8 @@ ENDPOINTS = [
      "returns": ["ok", "demand", "from", "status", "ledger_event"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT", "VALIDATION"]},
     {"id": "report", "method": "POST", "path": "/api/report", "capability": "report",
-     "summary": "评估回写：demand_id 按需求卡归档独立报告（reports/RPT-*.json）并自动流转 delivered→evaluated；"
-                "scenario_id 为遗留路径仅挂台账；F1/F2 带 new_failure_mode 自动产低影响提案",
+     "summary": "评估回写（一卷一卡）：demand_id 对应卷级卡，evidence.scenario_evals 逐场景评分（须覆盖卡内全部场景），"
+                "归档卷级报告并自动流转 delivered→evaluated；逐场景记台账、逐场景 F1/F2 回流；scenario_id 为遗留路径仅挂台账",
      "params": {"body": {**Q_PROJECT,
                          "demand_id": {"type": "string", "required": False,
                                        "desc": "需求卡编号（推荐：报告归档+自动结单，与 scenario_id 二选一）"},
@@ -514,12 +514,12 @@ ENDPOINTS = [
                          "actor": {"type": "string", "required": False,
                                    "desc": "评估方，记入报告与流转历史"},
                          "evidence": {"type": "object", "required": True,
-                                      "desc": "{scores:{D1..D5}, total, failure_levels, summary, new_failure_mode}"}}},
-     "returns": ["ok", "demand", "scenario_id", "report_id", "demand_status",
-                 "ledgered", "ledger_event", "pr_created", "legacy_mode"],
+                                      "desc": "{scenario_evals:[{scenario_id,scores:{D1..D5},total,failure_levels,summary,new_failure_mode?}],summary}"}}},
+     "returns": ["ok", "demand", "report_id", "demand_status", "evaluated", "avg_total",
+                 "failed_scenarios", "prd_for", "ledgered", "legacy_mode"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"]},
     {"id": "close-suite", "method": "POST", "path": "/api/close-suite",
-     "capability": "close-suite", "summary": "关轮：suite 置 closed 并回写成员结论（优先取本卷需求卡的独立报告，遗留数据回落台账最近一条）",
+     "capability": "close-suite",      "summary": "关轮：suite 置 closed 并回写成员结论（优先取本卷卷级报告的逐场景评分，遗留数据回落台账最近一条）",
      "params": {"body": {**Q_PROJECT, "suite_id": {"type": "string", "required": True},
                          "note": {"type": "string", "required": False}}},
      "returns": ["ok", "suite_id", "status", "members", "passed", "ledger_event"],

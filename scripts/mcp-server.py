@@ -349,17 +349,17 @@ TOOLS = [
     },
     {
         "name": "sf_report",
-        "description": "评估智能体回写评分证据：evidence={scores:{D1..D5}, total, failure_levels:[F1..F4], "
-                       "summary, new_failure_mode?}。推荐传 demand_id：按需求卡归档独立报告（reports/RPT-*.json）"
-                       "并自动流转 delivered→evaluated，返回 {ok,demand,scenario_id,report_id,demand_status,"
-                       "ledger_event,pr_created?}；F1/F2 带 new_failure_mode 时自动产失败模式回流提案（低影响即生效）。"
-                       "scenario_id 为遗留路径（仅挂台账）。",
+        "description": "评估智能体回写评分证据（一卷一卡）：demand_id 对应卷级需求卡，"
+                       "evidence={scenario_evals:[{scenario_id,scores:{D1..D5},total,failure_levels:[F1..F4],"
+                       "summary,new_failure_mode?}],summary?}——须覆盖卡内全部场景。"
+                       "归档卷级报告（reports/RPT-DM-卷号.json）并自动流转 delivered→evaluated，"
+                       "逐场景记台账、F1/F2 场景各自回流失败模式。scenario_id 为遗留路径（仅挂台账）。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
-            "demand_id": _p("demand_id", "需求卡编号（推荐：报告归档+自动结单）"),
+            "demand_id": _p("demand_id", "卷级需求卡编号 DM-卷号（推荐：报告归档+自动结单）"),
             "scenario_id": _p("scenario_id", "场景编号（遗留路径，与 demand_id 二选一）"),
             "actor": _p("actor", "评估方，记入报告与流转历史"),
-            "evidence": {"type": "object", "description": "评分证据 JSON"},
+            "evidence": {"type": "object", "description": "评分证据 JSON（scenario_evals 数组）"},
         }, "required": ["evidence"]},
         "annotate": "write",
         "args": lambda kw: ["--project", kw.get("project") or "default", "report"]

@@ -132,12 +132,13 @@ def main():
     nonempty = sum(1 for v in g["cells"].values() if v)
     check("网格自动挂格 2 格", nonempty == 2, f"actual {nonempty}")
 
-    # 5) 组卷与派生
+    # 5) 组卷与派生（一卷一卡）
     r = run(*pa, "build-suite")
     suite_id = r.get("suite_id", "")
     check("build-suite", bool(suite_id), suite_id)
     r = run(*pa, "derive", "--suite", suite_id)
-    check("derive 2 需求卡", len(r.get("demands", [])) == 2)
+    check("derive 一卷一卡", len(r.get("demands", [])) == 1 and r.get("scenarios") == 2,
+          json.dumps(r, ensure_ascii=False)[:120])
 
     # 6) report 回写（F2 自动产低影响提案并生效）；rubric 校验（缺口3）
     ev = {"summary": "冒烟评估", "scores": {"D1": 5, "D2": 3, "D3": 4, "D4": 4, "D5": 4},
@@ -148,19 +149,36 @@ def main():
     sc = json.loads(pdir.joinpath("scenarios", "SC-901.json").read_text(encoding="utf-8"))
     check("F2 失败模式自动回流", "冒烟新增失败模式" in sc.get("failure_modes", []))
 
-    # 6a) 评估报告独立化：按需求卡归档（RPT 文件）并自动结单（目标形态）
+    # 6a) 评估报告独立化（一卷一卡）：卷级卡逐场景评分 → 归档报告并自动结单
     r = run(*pa, "demands")
-    dm = r["demands"][1]["demand_id"]
+    dm = r["demands"][0]["demand_id"]
+    check("derive 一卷一卡（demands 单卡）", r["demands"][0]["scenarios"] == 2, str(r["demands"][0]))
     run(*pa, "demand-status", "--demand", dm, "--actor", "dev-agent")
     run(*pa, "demand-status", "--demand", dm, "--actor", "dev-agent")
-    ev2 = {"summary": "按卡评估", "scores": {"D1": 5, "D2": 4, "D3": 4, "D4": 3, "D5": 5},
-           "total": 4.2, "failure_levels": []}
+    # 构造覆盖卡内全部场景的逐场景评分（SC-902 F2 带新失败模式回流）
+    det = run(*pa, "demand-detail", "--demand", dm)
+    evals = [{"scenario_id": s["scenario_id"],
+              "scores": {"D1": 5, "D2": 4, "D3": 4, "D4": 3, "D5": 5},
+              "total": 4.2 if s["scenario_id"] == "SC-901" else 3.1,
+              "failure_levels": [] if s["scenario_id"] == "SC-901" else ["F2"],
+              "summary": "冒烟逐场景",
+              **({"new_failure_mode": "冒烟逐场景新增失败模式"} if s["scenario_id"] != "SC-901" else {})}
+             for s in det["demand"]["scenarios"]]
     r = run(*pa, "report", "--demand", dm, "--actor", "eval-agent",
-            "--evidence", json.dumps(ev2, ensure_ascii=False))
-    check("report --demand 归档报告并自动结单",
-          r.get("report_id") == f"RPT-{dm}" and r.get("demand_status") == "evaluated")
+            "--evidence", json.dumps({"scenario_evals": evals, "summary": "卷级冒烟"}, ensure_ascii=False))
+    check("report --demand 卷级报告并自动结单",
+          r.get("report_id") == f"RPT-{dm}" and r.get("demand_status") == "evaluated"
+          and r.get("evaluated") == 2)
+    check("F2 场景逐场景回流", "SC-902" in (r.get("prd_for") or []))
     rpt = json.loads(pdir.joinpath("reports", f"RPT-{dm}.json").read_text(encoding="utf-8"))
-    check("RPT 报告文件落盘", rpt.get("total") == 4.2 and rpt.get("actor") == "eval-agent")
+    check("RPT 卷级报告落盘（逐场景）",
+          len(rpt.get("scenario_evals", [])) == 2 and "SC-902" in rpt.get("failed_scenarios", []))
+    sc = json.loads(pdir.joinpath("scenarios", "SC-902.json").read_text(encoding="utf-8"))
+    check("F2 失败模式自动回流场景卡", "冒烟逐场景新增失败模式" in sc.get("failure_modes", []))
+    # 部分评分拒收
+    run(*pa, "report", "--demand", dm, "--evidence",
+        json.dumps({"scenario_evals": evals[:1]}, ensure_ascii=False), expect_ok=False)
+    check("缺场景的评分拒收", True)
 
     # 7) 统计
     r = run(*pa, "stats")
@@ -208,10 +226,13 @@ def main():
                                              ensure_ascii=False), expect_ok=False)
     check("删除后 id 复用拒收", True)
 
-    # 6b) 需求卡状态机（缺口4）+ 一致性巡检（缺口7）+ 健康指标（缺口8）
+    # 6b) 需求卡状态机（缺口4）+ 一致性巡检（缺口7）+ 健康指标（缺口8）：另建一卷取未流转卡
+    r = run(*pa, "build-suite")
+    suite_b = r.get("suite_id", "")
+    run(*pa, "derive", "--suite", suite_b)
     r = run(*pa, "demands")
-    check("demands 列表返回", r.get("count", 0) >= 1)
-    first = r["demands"][0]["demand_id"]
+    check("demands 列表返回", r.get("count", 0) >= 2)
+    first = f"DM-{suite_b}"
     r = run(*pa, "demand-status", "--demand", first, "--actor", "dev-agent")
     check("需求卡 derived→claimed", r.get("status") == "claimed")
     r = run(*pa, "demand-status", "--demand", first, "--actor", "dev-agent")
@@ -264,7 +285,8 @@ def main():
     check("list 分页并置画像名", 0 < r.get("count", 0) <= 2
           and all("persona_name" in x and "task_axis" in x for x in r.get("scenarios", [])))
 
-    # 7d) 项目改名与删除 + default 不受影响
+    # 7d) 项目改名与删除 + default 不受影响（先收口 6b 的第二卷）
+    run(*pa, "close-suite", "--suite", suite_b, "--note", "smoke close 2")
     r = run("rename-project", "--old", TMP_PROJECT, "--new", TMP_PROJECT + "2")
     check("项目改名", r.get("ok") is True)
     check("改名后目录存在", (ROOT / "projects" / (TMP_PROJECT + "2")).is_dir())

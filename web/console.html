@@ -1013,19 +1013,19 @@ async function loadDemands() {
   const cardOf = d => {
     const r = RPT[d.demand_id];
     const reportHtml = r
-      ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportDetail('${esc(d.demand_id)}')">${esc(r.total==null?'看':r.total)} 分 · 看报告</a>`
+      ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportDetail('${esc(d.demand_id)}')">均 ${esc(r.avg_total==null?'—':r.avg_total)}${(r.failed_scenarios||[]).length ? ` · ${(r.failed_scenarios||[]).length} 场景失败` : ''} · 看报告</a>`
       : (d.status === 'delivered'
-          ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportForm('${esc(d.demand_id)}')">去评审</a>`
+          ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportForm('${esc(d.demand_id)}')">去评审（${esc(d.scenarios)} 场景）</a>`
           : '<span style="color:var(--sub)">未评估</span>');
     return `<div style="border:1px solid var(--line);border-radius:8px;padding:11px 13px;display:flex;flex-direction:column;gap:6px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <a href="javascript:void(0)" style="color:var(--accent);font-weight:600" onclick="uiDemandDetail('${esc(d.demand_id)}')">${esc(d.demand_id)}</a>
         <span class="badge ${badgeCls(d.status)}">${esc(STATUS_CN[d.status]||d.status)}</span>
       </div>
-      <div style="font-size:12px;color:var(--sub)">场景 <a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(d.scenario_id||'')}')">${esc(d.scenario_id||'—')}</a> · 画像 ${esc(PERSONA_NAMES[d.persona_anchor] || d.persona_anchor || '—')}</div>
-      <div style="font-size:13px">${esc(d.task||'—')}</div>
+      <div style="font-size:12px;color:var(--sub)">${esc(d.scenarios)} 个场景 · 画像由场景集冻结</div>
+      <div style="font-size:13px">${esc(d.sample_task||'—')}${esc(d.scenarios>1?' 等':'')}</div>
       <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px dashed var(--line);padding-top:6px">
-        <span style="font-size:12px;color:var(--sub)">${esc((d.demand_id.match(/^(DM-[^-]+-[^-]+-[^-]+)/)||[])[1] || '')}</span>
+        <span style="font-size:12px;color:var(--sub)">${esc(d.suite_id||'')}</span>
         <span style="font-size:13px;display:flex;gap:10px;align-items:center">${reportHtml}
           ${d.status === 'derived'
             ? `<a href="javascript:void(0)" style="color:var(--warn)" onclick="uiDeleteDemand('${esc(d.demand_id)}')">删除</a>`
@@ -1040,26 +1040,33 @@ async function loadDemands() {
   wrap.addEventListener('sf:repaginate', () => loadDemands(), {once: true});
 }
 
-// ---- 评估报告详情（按需求卡归档）
+// ---- 评估报告详情（卷级报告：逐场景成绩单）
 async function uiReportDetail(demandId) {
   try {
     const r = await api(`/api/reports?demand=${encodeURIComponent(demandId)}`);
     const rpt = r.report || {};
-    const scores = Object.entries(rpt.scores || {})
-      .map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(' · ') || '—';
-    const levels = (rpt.failure_levels || []).join('、') || '无';
+    const evRows = (rpt.scenario_evals || []).map(e =>
+      `<tr>
+        <td style="padding:5px 8px 5px 0"><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(e.scenario_id)}')">${esc(e.scenario_id)}</a></td>
+        <td style="padding:5px 8px 5px 0;font-size:12px;color:var(--sub)">${Object.entries(e.scores||{}).map(([k,v])=>esc(k)+':'+esc(v)).join(' ')}</td>
+        <td style="padding:5px 8px 5px 0"><b>${esc(e.total==null?'—':e.total)}</b></td>
+        <td style="padding:5px 8px 5px 0;color:${(e.failure_levels||[]).length?'var(--warn)':'inherit'}">${esc((e.failure_levels||[]).join('、')||'无')}</td>
+        <td style="padding:5px 0;font-size:12px;color:var(--sub)">${esc(e.summary||'—')}</td>
+      </tr>`).join('');
+    const failed = (rpt.failed_scenarios || []);
     await modal(`报告 ${rpt.report_id || ''}`,
       `<table style="width:100%;font-size:13px">
-        <tr><td style="width:88px;padding:4px 0;color:var(--muted)">需求卡</td><td>${esc(rpt.demand_id || '')}</td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">场景集 / 场景</td><td>${esc(rpt.suite_id || '')} / ${esc(rpt.scenario_id || '')}</td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">判据</td><td>${esc(rpt.rubric_ref || '—')}</td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">五维分</td><td>${scores}</td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">总分</td><td><b>${esc(rpt.total == null ? '—' : rpt.total)}</b></td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">失败分级</td><td>${esc(levels)}</td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">评估方</td><td>${esc(rpt.actor || '—')}</td></tr>
-        <tr><td style="padding:4px 0;color:var(--muted)">评估时间</td><td>${esc(rpt.evaluated_at || '—')}</td></tr>
-        <tr><td style="padding:4px 0;vertical-align:top;color:var(--muted)">结论</td><td>${esc(rpt.summary || '—')}</td></tr>
-      </table>`, { okText: '关闭' });
+        <tr><td style="width:88px;padding:4px 0;color:var(--muted)">需求卡 / 卷</td><td>${esc(rpt.demand_id || '')} · ${esc(rpt.suite_id || '')}</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">评估场景</td><td>${esc((rpt.scenario_evals||[]).length)} 个 · 平均分 <b>${esc(rpt.avg_total==null?'—':rpt.avg_total)}</b>${failed.length ? ` · 失败 ${esc(failed.length)} 个（${esc(failed.join('、'))}）` : ' · 无失败'}</td></tr>
+        <tr><td style="padding:4px 0;color:var(--muted)">评估方</td><td>${esc(rpt.actor || '—')} · ${esc(rpt.evaluated_at || '')}</td></tr>
+        <tr><td style="padding:4px 0;vertical-align:top;color:var(--muted)">卷级结论</td><td>${esc(rpt.summary || '—')}</td></tr>
+      </table>
+      <div style="margin-top:10px"><b>逐场景成绩单</b></div>
+      <div style="max-height:260px;overflow:auto">
+      <table style="width:100%;font-size:13px;border-collapse:collapse">
+        <tr style="color:var(--muted)"><th style="text-align:left;padding:4px 8px 4px 0;border-bottom:1px solid var(--line)">场景</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">五维分</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">总分</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">分级</th><th style="text-align:left;padding:4px 0;border-bottom:1px solid var(--line)">结论</th></tr>
+        ${evRows}
+      </table></div>`, { okText: '关闭' });
   } catch (e) { toast('读报告失败：' + e.message); }
 }
 window.uiReportDetail = uiReportDetail;
@@ -1076,7 +1083,7 @@ window.uiDeleteDemand = async (dm, opts = {}) => {
       ? `<div style="margin-top:8px;color:var(--warn)">该卡已流转到「${esc(STATUS_CN[status]||status)}」${hasRpt ? '且已归档报告' : ''}，是结算链凭证；删除将连带删除归档报告且不可恢复。确需删除请在下面输入卡编号确认。</div>`
       : `<div style="margin-top:8px;color:var(--sub)">未流转（无人认领、无报告），删除不破坏结算链。</div>`;
     const out = await modal(`删除需求卡 ${dm}`,
-      `<div>永久删除 <b>${esc(dm)}</b>（场景 ${esc(c.scenario_id||'—')} · 任务「${esc(String(c.task||'').slice(0,30))}…」）。${warning}</div>
+      `<div>永久删除 <b>${esc(dm)}</b>（${esc((c.scenarios||[]).length)} 个场景的迭代任务包${(c.scenarios||[]).length ? '，如「' + esc(String((c.scenarios[0]||{}).task||'').slice(0,24)) + '…」' : ''}）。${warning}</div>
        ${risky ? '<div style="margin-top:8px"><input type="text" id="del-confirm" placeholder="输入需求卡编号确认" style="width:100%"></div>' : ''}`,
       { okText: '永久删除', okClass: 'no',
         validate: f => !risky || f['del-confirm'] === dm ? '' : 'del-confirm：编号不一致',
@@ -1102,48 +1109,59 @@ async function uiReportForm(demandId) {
         {id: k, name: dims[k].name || k, weight: dims[k].weight != null ? dims[k].weight : 0.2}));
     }
     if (!RUBRIC_DIMS.length) { toast('项目未初始化判据集，无法评审（先 init-rubric）', 5000); return; }
-    const scoreRows = RUBRIC_DIMS.map(d =>
-      `<tr><td style="padding:4px 0"><b>${esc(d.id)}</b> ${esc(d.name)} <span style="color:var(--muted)">权重 ${esc(d.weight)}</span></td>
-       <td style="padding:4px 0 4px 8px;text-align:right"><select id="sc-${esc(d.id)}" style="padding:5px 8px">
+    // 取卡内场景清单（一卷一卡：逐场景评分）
+    const dd = await api(`/api/demand-detail?demand=${encodeURIComponent(demandId)}`);
+    const scenarios = (dd.demand && dd.demand.scenarios) || [];
+    if (!scenarios.length) { toast('卡内无场景清单', 4000); return; }
+    const selOpts = (pre) => RUBRIC_DIMS.map(d =>
+      `<select id="sc-${esc(d.id)}-${esc(pre)}" style="padding:4px 6px;font-size:12px" title="${esc(d.id)} ${esc(d.name)} 权重${esc(d.weight)}">
        ${[1,1.5,2,2.5,3,3.5,4,4.5,5].map(v => `<option value="${v}"${v===4?' selected':''}>${v}</option>`).join('')}
-       </select></td></tr>`).join('');
-    const out = await modal(`评审 · ${demandId}`,
-      `<table style="width:100%;font-size:13px">${scoreRows}</table>
-       <div style="margin-top:10px">
-         <div style="margin-bottom:4px">失败分级（F1/F2 为打回级，须附新失败模式回流）</div>
-         <select id="rpt-level" style="width:100%;padding:7px 10px">
-           <option value="">无（评估通过）</option>
-           <option value="F1">F1 致命</option><option value="F2">F2 严重</option>
-           <option value="F3">F3 一般</option><option value="F4">F4 轻微</option>
-         </select>
-       </div>
-       <div style="margin-top:8px"><input type="text" id="rpt-summary" placeholder="评估结论（必填），如：主链通畅，恢复提示偏弱" style="width:100%"></div>
-       <div style="margin-top:8px"><input type="text" id="rpt-fm" placeholder="新失败模式（可选；F1/F2 时自动回流到场景卡）" style="width:100%"></div>
-       <div style="margin-top:8px">评估方 <input type="text" id="rpt-actor" value="eval-agent" style="padding:7px 10px"></div>
-       <div style="margin-top:6px;color:var(--muted);font-size:12px">总分按判据权重自动计算；提交即归档报告并把需求卡置为已评估。</div>`,
+       </select>`).join(' ');
+    const evRows = scenarios.map(s =>
+      `<tr>
+        <td style="padding:5px 8px 5px 0"><b>${esc(s.scenario_id)}</b><div style="font-size:11px;color:var(--sub);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.task||'')}</div></td>
+        <td style="padding:5px 8px 5px 0">${selOpts(s.scenario_id)}</td>
+        <td style="padding:5px 8px 5px 0"><select id="lv-${esc(s.scenario_id)}" style="padding:4px 6px;font-size:12px">
+          <option value="">无</option><option value="F1">F1</option><option value="F2">F2</option>
+          <option value="F3">F3</option><option value="F4">F4</option></select></td>
+        <td style="padding:5px 0"><input type="text" id="fm-${esc(s.scenario_id)}" placeholder="F1/F2 时填" style="width:110px;padding:4px 6px;font-size:12px"></td>
+      </tr>`).join('');
+    const out = await modal(`评审 · ${demandId}（${scenarios.length} 个场景）`,
+      `<div style="margin-bottom:6px;color:var(--sub)">逐场景打分（默认 4；每个总分按判据权重自动计算）；F1/F2 场景填写新失败模式将自动回流到场景卡。</div>
+       <div style="max-height:300px;overflow:auto">
+       <table style="width:100%;font-size:12px;border-collapse:collapse">
+        <tr style="color:var(--muted)"><th style="text-align:left;padding:3px 8px 3px 0">场景</th><th style="text-align:left;padding:3px 8px">五维分</th><th style="text-align:left;padding:3px 8px">分级</th><th style="text-align:left;padding:3px 0">新失败模式</th></tr>
+        ${evRows}
+       </table></div>
+       <div style="margin-top:8px"><input type="text" id="rpt-summary" placeholder="卷级评估结论（必填）" style="width:100%"></div>
+       <div style="margin-top:8px">评估方 <input type="text" id="rpt-actor" value="eval-agent" style="padding:7px 10px"></div>`,
       { okText: '提交评审',
-        validate: f => (f['rpt-summary'] || '').trim() ? ''
-          : 'rpt-summary：请填写评估结论',
+        validate: f => (f['rpt-summary'] || '').trim() ? '' : 'rpt-summary：请填写卷级评估结论',
         valueGetter: f => {
-          const scores = {}; let total = 0;
-          RUBRIC_DIMS.forEach(d => {
-            const v = parseFloat(f['sc-' + d.id]);
-            scores[d.id] = v; total += v * d.weight;
+          const scenario_evals = scenarios.map(s => {
+            const scores = {}; let total = 0;
+            RUBRIC_DIMS.forEach(d => {
+              const v = parseFloat(f[`sc-${d.id}-${s.scenario_id}`]);
+              scores[d.id] = v; total += v * d.weight;
+            });
+            const lv = f[`lv-${s.scenario_id}`];
+            const ev = { scenario_id: s.scenario_id, scores,
+                         total: Math.round(total * 10) / 10,
+                         failure_levels: lv ? [lv] : [],
+                         summary: '' };
+            if ((lv === 'F1' || lv === 'F2') && (f[`fm-${s.scenario_id}`] || '').trim())
+              ev.new_failure_mode = f[`fm-${s.scenario_id}`].trim();
+            return ev;
           });
-          const lv = f['rpt-level'];
-          const evidence = { scores, total: Math.round(total * 10) / 10,
-                             failure_levels: lv ? [lv] : [],
-                             summary: f['rpt-summary'].trim() };
-          if ((lv === 'F1' || lv === 'F2') && (f['rpt-fm'] || '').trim())
-            evidence.new_failure_mode = f['rpt-fm'].trim();
-          return { evidence, actor: (f['rpt-actor'] || '').trim() || 'evaluator' };
+          return { evidence: { scenario_evals, summary: f['rpt-summary'].trim() },
+                   actor: (f['rpt-actor'] || '').trim() || 'evaluator' };
         } });
     if (!out) return;
     const r = await api('/api/report', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({project: PROJECT, demand_id: demandId,
                             actor: out.actor, evidence: out.evidence})});
-    toast(`评审已归档：总分 ${out.evidence.total}（${r.report_id}），需求卡已置为已评估`);
+    toast(`评审已归档：${r.evaluated} 场景 · 均分 ${r.avg_total}（${r.report_id}），需求卡已置为已评估`);
     loadDemands();
   } catch (e) { toast('评审失败：' + e.message); }
 }
@@ -1157,63 +1175,41 @@ window.uiDemandDeleteFromDetail = async (dm) => {
   uiDeleteDemand(dm);
 };
 
-// ---- 需求卡详情（独立对象：卡全文 + 状态流转历史 + 归属 + 最新报告）
+// ---- 需求卡详情（一卷一卡：卡全文 + 场景清单（含各自评分）+ 流转历史）
 window.uiDemandDetail = async (dm) => {
   try {
-    const r = await fetch(`/api/demand-detail?demand=${encodeURIComponent(dm)}&project=${PROJECT}`);
-    const d = await r.json();
-    if (!r.ok) { toast((d.error && d.error.message) || '加载失败'); return; }
+    const d = await api(`/api/demand-detail?demand=${encodeURIComponent(dm)}`);
     const c = d.demand || {};
     const rpt = d.report;
     const hist = (c.history || []).map(h =>
-      `<li>${esc(h.ts)} · ${esc(STATUS_CN[h.from]||h.from)} → ${esc(STATUS_CN[h.to]||h.to)}（${esc(h.actor)}${h.via ? '，由' + esc(h.via==='report'?'评审报告':'流转')+'触发' : ''}）</li>`).join('') || '<li>尚未流转（待开发领取）</li>';
+        `<li>${esc(h.ts)} · ${esc(STATUS_CN[h.from]||h.from)} → ${esc(STATUS_CN[h.to]||h.to)}（${esc(h.actor)}${h.via ? '，由' + esc(h.via==='report'?'评审报告':'流转')+'触发' : ''}）</li>`).join('') || '<li>尚未流转（待开发领取）</li>';
+    const evMap = {};
+    (rpt && rpt.scenario_evals || []).forEach(e => evMap[e.scenario_id] = e);
     const rptHtml = rpt
-      ? `<div class="row"><b>最新报告</b>${esc(rpt.total==null?'—':rpt.total)} 分 · 失败分级 ${esc((rpt.failure_levels||[]).join('、')||'无')} · ${esc(rpt.actor)} · ${esc(rpt.evaluated_at||'')}<br><span style="color:var(--sub)">结论：${esc(rpt.summary||'—')}</span></div>`
+      ? `<div class="row"><b>最新报告</b>均分 <b>${esc(rpt.avg_total==null?'—':rpt.avg_total)}</b> · 失败 ${esc((rpt.failed_scenarios||[]).length)} 个 · ${esc(rpt.actor)} · ${esc(rpt.evaluated_at||'')}${rpt.summary ? `<br><span style="color:var(--sub)">结论：${esc(rpt.summary)}</span>` : ''}</div>`
       : `<div class="row"><b>最新报告</b>尚未归档${c.status === 'delivered' ? '（已交付，可评审）' : ''}</div>`;
-    // 本卷场景清单与评估结果：成员来自场景集，评估优先本轮按卡归档报告，回退关轮快照
-    let suiteHtml = '';
-    if (c.suite_id) {
-      const [sd, rpAll] = await Promise.all([
-        fetch(`/api/suite-detail?suite=${encodeURIComponent(c.suite_id)}&project=${PROJECT}`).then(r => r.json()),
-        api('/api/reports')
-      ]);
-      const rmap = {}; (rpAll.reports || []).forEach(r => rmap[r.demand_id] = r);
-      const members = (sd.members || []);
-      const evalOf = m => {
-        const r = rmap[`DM-${c.suite_id}-${m.scenario_id}`];
-        if (r) return {html: `<b style="color:var(--accent)">${esc(r.total==null?'—':r.total)}</b> 分 · ${esc((r.failure_levels||[]).join('、')||'无失败')} <span style="color:var(--sub)">（本轮报告）</span>`, ok: (r.total||0) >= 4.0};
-        const le = m.last_eval;
-        if (le) return {html: `<b>${esc(le.total==null?'—':le.total)}</b> 分 · ${esc((le.failure_levels||[]).join('、')||'无失败')} <span style="color:var(--sub)">（关轮快照）</span>`, ok: (le.total||0) >= 4.0};
-        return {html: '<span style="color:var(--sub)">未评估</span>', ok: null};
-      };
-      const rows = members.map(m => {
-        const ev = evalOf(m);
-        const self = (m.scenario_id === c.scenario_id) ? ' <span class="badge built">本卡</span>' : '';
-        const mark = ev.ok === true ? 'style="color:var(--accent)"' : (ev.ok === false ? 'style="color:var(--warn)"' : '');
-        return `<tr ${self ? 'style="background:var(--hover,rgba(0,0,0,.03))"' : ''}>
-          <td style="padding:5px 8px 5px 0"><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(m.scenario_id)}')">${esc(m.scenario_id)}</a>${self}</td>
-          <td style="padding:5px 8px 5px 0;font-size:12px;color:var(--sub)">${esc(m.rubric_ref||'—')}</td>
-          <td style="padding:5px 8px 5px 0;font-size:12px;color:var(--sub)">${esc(String(m.selection_reason||'').slice(0,26))}</td>
-          <td style="padding:5px 0" ${mark ? '' : ''}><span ${mark}>${ev.html}</span></td></tr>`;
-      }).join('');
-      const done = members.filter(m => rmap[`DM-${c.suite_id}-${m.scenario_id}`] || m.last_eval).length;
-      const passed = members.filter(m => { const r = rmap[`DM-${c.suite_id}-${m.scenario_id}`]; const t = r ? (r.total||0) : ((m.last_eval||{}).total||0); return r || m.last_eval ? t >= 4.0 : false; }).length;
-      suiteHtml = `<div style="margin-top:10px"><b>所属场景集 ${esc(c.suite_id)}（${members.length} 个场景，已评估 ${done}，通过 ${passed}）</b></div>
-        <table style="width:100%;font-size:13px;border-collapse:collapse">
-        <tr style="color:var(--muted)"><th style="text-align:left;padding:4px 8px 4px 0;border-bottom:1px solid var(--line)">场景</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">判据锚</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">入选理由</th><th style="text-align:left;padding:4px 0;border-bottom:1px solid var(--line)">评估结果</th></tr>
-        ${rows}</table>`;
-    }
+    const scenRows = (c.scenarios || []).map(s => {
+      const e = evMap[s.scenario_id];
+      const evHtml = e
+        ? `<b style="color:${(e.failure_levels||[]).length?'var(--warn)':'var(--accent)'}">${esc(e.total==null?'—':e.total)}</b> · ${esc((e.failure_levels||[]).join('、')||'无失败')}`
+        : '<span style="color:var(--sub)">未评估</span>';
+      return `<tr>
+        <td style="padding:5px 8px 5px 0"><a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(s.scenario_id)}')">${esc(s.scenario_id)}</a></td>
+        <td style="padding:5px 8px 5px 0;font-size:12px">${esc(s.task||'—')}</td>
+        <td style="padding:5px 8px 5px 0;font-size:12px;color:var(--sub)">${esc((s.constraints||[]).join('；')||'—').slice(0,40)}</td>
+        <td style="padding:5px 8px 5px 0;font-size:12px;color:var(--sub)">${esc(s.acceptance_ref||'—')}</td>
+        <td style="padding:5px 0">${evHtml}</td></tr>`;
+    }).join('');
     await modal(`需求卡 ${dm} 详情`,
       `<div class="row"><b>状态</b>${esc(c.status)} ${esc(STATUS_CN[c.status]||'')}${d.suite_status ? ' · 归属卷 ' + esc(d.suite_status) : ''}</div>
-       <div class="row"><b>归属</b>场景集 ${esc(c.suite_id||'—')} · 场景 <a href="javascript:void(0)" style="color:var(--accent)" onclick="uiScenarioDetail('${esc(c.scenario_id||'')}')">${esc(c.scenario_id||'—')}</a></div>
-       <div class="row"><b>画像锚点</b>${esc(PERSONA_NAMES[c.persona_anchor] || c.persona_anchor || '—')}</div>
-       <div class="row"><b>任务</b>${esc(c.task||'—')}</div>
-       <div class="row"><b>验收约束（预判失败模式）</b>${(c.constraints||[]).map(esc).join('；')||'—'}</div>
-       <div class="row"><b>预期结果</b>${esc(c.expected_outcome||'—')}</div>
-       <div class="row"><b>评估判据</b>${esc(c.acceptance_ref||'—')}</div>
+       <div class="row"><b>归属</b>场景集 ${esc(c.suite_id||'—')}（一卷一卡：本卡即整轮迭代任务包，${esc((c.scenarios||[]).length)} 个场景）</div>
        <div class="row"><b>派生时间</b>${esc(c.derived_at||'—')}</div>
        ${rptHtml}
-       ${suiteHtml}
+       <div style="margin-top:10px"><b>场景清单与评估结果</b></div>
+       <table style="width:100%;font-size:13px;border-collapse:collapse">
+        <tr style="color:var(--muted)"><th style="text-align:left;padding:4px 8px 4px 0;border-bottom:1px solid var(--line)">场景</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">任务</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">验收约束</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)">判据</th><th style="text-align:left;padding:4px 0;border-bottom:1px solid var(--line)">评估</th></tr>
+        ${scenRows}
+       </table>
        <div style="margin-top:10px"><b>状态流转历史</b></div>
        <ul style="font-size:12px;color:var(--sub);max-height:150px;overflow:auto;padding-left:16px">${hist}</ul>
        <div style="margin-top:12px;display:flex;justify-content:flex-end">

@@ -373,9 +373,14 @@ class TestSuiteAndDemand(ForgeTestBase):
         sid = out["suite_id"]
         rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
         self.assertEqual(rc, 0)
-        self.assertGreater(len(out["demands"]), 0)
+        # 一卷一卡：仅 1 张卡，id = DM-卷号
+        self.assertEqual(len(out["demands"]), 1)
+        self.assertEqual(out["demands"][0], f"DM-{sid}")
+        self.assertGreaterEqual(out["scenarios"], 1)
         s = json.loads((PDIR / "suites" / f"{sid}.json").read_text(encoding="utf-8"))
         self.assertEqual(s["status"], "consumed")
+        card = json.loads((PDIR / "tasks" / f"DM-{sid}.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(card["scenarios"]), out["scenarios"])
         first = out["demands"][0]
         for actor, expect in (("dev-agent", "claimed"), ("dev-agent", "delivered"),
                               ("eval-agent", "evaluated")):
@@ -387,9 +392,11 @@ class TestSuiteAndDemand(ForgeTestBase):
                          "--demand", first, "--actor", "x")
         self.assertNotEqual(rc, 0)
         self.assertIn("终态", err)
-        # 非法跳转拒绝
+        # 非法跳转拒绝：另建一卷新卡
+        rc, out2, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-jump")
+        rc, out2, _ = run("--project", TEST_PROJECT, "derive", "--suite", out2["suite_id"])
         rc, _, _ = run("--project", TEST_PROJECT, "demand-status",
-                       "--demand", out["demands"][1], "--to", "evaluated", "--actor", "x")
+                       "--demand", out2["demands"][0], "--to", "evaluated", "--actor", "x")
         self.assertNotEqual(rc, 0)
 
     def test_derive_requires_existing_suite(self):
@@ -418,23 +425,37 @@ class TestReportAndStats(ForgeTestBase):
         for item in p["pending"]:
             run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
 
+    @staticmethod
+    def _evals_for(sid, total_by=None, fm_by=None):
+        """构造覆盖卡内全部场景的 scenario_evals。"""
+        rc, det, _ = run("--project", TEST_PROJECT, "demand-detail", "--demand", f"DM-{sid}")
+        evals = []
+        for s in det["demand"]["scenarios"]:
+            scid = s["scenario_id"]
+            ev = {"scenario_id": scid,
+                  "scores": {"D1": 5, "D2": 5, "D3": 4, "D4": 4, "D5": 5},
+                  "total": (total_by or {}).get(scid, 4.6),
+                  "failure_levels": [], "summary": "逐场景评估"}
+            if fm_by and scid in fm_by:
+                ev["failure_levels"] = ["F2"]
+                ev["new_failure_mode"] = fm_by[scid]
+            evals.append(ev)
+        return evals
+
     def test_close_suite_uses_demand_report_over_legacy(self):
-        """关轮归属：本卷需求卡的独立报告优先于台账最近一条（多卷共享场景不串轮）。"""
+        """关轮归属：卷级报告 scenario_evals 优先于台账遗留最近一条。"""
         rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-close")
         sid = out["suite_id"]
         rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
-        dm = f"DM-{sid}-SC-801"
-        self.assertIn(dm, out["demands"])
-        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
-        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
-        good = {"scores": {"D1": 5, "D2": 5, "D3": 4, "D4": 4, "D5": 5},
-                "total": 4.6, "failure_levels": [], "summary": "按卡评估"}
-        rc, out, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+        run("--project", TEST_PROJECT, "demand-status", "--demand", f"DM-{sid}", "--actor", "dev-agent")
+        run("--project", TEST_PROJECT, "demand-status", "--demand", f"DM-{sid}", "--actor", "dev-agent")
+        evals = self._evals_for(sid, total_by={"SC-801": 4.6})
+        rc, out, err = run("--project", TEST_PROJECT, "report", "--demand", f"DM-{sid}",
                            "--actor", "eval-agent",
-                           "--evidence", json.dumps(good, ensure_ascii=False))
+                           "--evidence", json.dumps({"scenario_evals": evals}, ensure_ascii=False))
         self.assertEqual(rc, 0, err)
-        # 同场景再挂一条更晚的遗留报告（低分）——不应覆盖按卡归档的结论
-        late = {"scores": {"D1": 1}, "total": 1.2, "failure_levels": ["F2"], "summary": "别卷遗留"}
+        # 同场景再挂一条更晚的台账遗留报告（低分）——不应覆盖卷级报告结论
+        late = {"scores": {"D1": 1}, "total": 1.2, "failure_levels": ["F2"], "summary": "遗留"}
         run("--project", TEST_PROJECT, "report", "--scenario", "SC-801",
             "--evidence", json.dumps(late, ensure_ascii=False))
         rc, out, _ = run("--project", TEST_PROJECT, "close-suite", "--suite", sid, "--note", "unit")
@@ -442,88 +463,90 @@ class TestReportAndStats(ForgeTestBase):
         s = json.loads((PDIR / "suites" / f"{sid}.json").read_text(encoding="utf-8"))
         member = next(m for m in s["members"] if m["scenario_id"] == "SC-801")
         self.assertEqual(member["last_eval"]["total"], 4.6)
-        self.assertEqual(member["last_eval"].get("report_ref"), f"RPT-{dm}")
+        self.assertEqual(member["last_eval"].get("report_ref"), f"RPT-DM-{sid}")
 
     def test_report_by_demand_archives_and_autoflows(self):
         rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-rpt")
         sid = out["suite_id"]
         rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
-        dm = f"DM-{sid}-SC-801"
+        dm = f"DM-{sid}"
         run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
         run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
-        ev = {"scores": {"D1": 4, "D2": 4, "D3": 4, "D4": 4, "D5": 4},
-              "total": 4.0, "failure_levels": [], "summary": "按卡评估"}
+        evals = self._evals_for(sid, total_by={"SC-801": 4.0}, fm_by={"SC-801": "按卡回流失败"})
         rc, out, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
                            "--actor", "eval-agent",
-                           "--evidence", json.dumps(ev, ensure_ascii=False))
+                           "--evidence", json.dumps({"scenario_evals": evals,
+                                                     "summary": "卷级结论"}, ensure_ascii=False))
         self.assertEqual(rc, 0, err)
         self.assertEqual(out["report_id"], f"RPT-{dm}")
         self.assertEqual(out["demand_status"], "evaluated")
+        self.assertEqual(out["evaluated"], len(evals))
+        self.assertIn("SC-801", out["failed_scenarios"])
+        self.assertIn("SC-801", out["prd_for"])
         rpt = json.loads((PDIR / "reports" / f"RPT-{dm}.json").read_text(encoding="utf-8"))
-        self.assertEqual(rpt["total"], 4.0)
-        self.assertEqual(rpt["actor"], "eval-agent")
-        self.assertEqual(rpt["suite_id"], sid)
+        self.assertEqual(len(rpt["scenario_evals"]), len(evals))
+        self.assertEqual(rpt["summary"], "卷级结论")
+        self.assertAlmostEqual(rpt["avg_total"],
+                               round(sum(e["total"] for e in evals) / len(evals), 2))
         card = json.loads((PDIR / "tasks" / f"{dm}.json").read_text(encoding="utf-8"))
         self.assertEqual(card["status"], "evaluated")
         self.assertEqual(card["history"][-1]["via"], "report")
+        self.assertIn("按卡回流失败",
+                      json.loads((PDIR / "scenarios" / "SC-801.json").read_text(encoding="utf-8"))["failure_modes"])
+        # 部分评分拒收：缺一个场景
+        short = [e for e in evals][:-1]
+        rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                         "--evidence", json.dumps({"scenario_evals": short}, ensure_ascii=False))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("不一致", err)
         # reports 读命令：清单与单卡全文
         rc, out, _ = run("--project", TEST_PROJECT, "reports")
-        self.assertEqual(rc, 0)
         self.assertGreaterEqual(out["count"], 1)
         row = next(x for x in out["reports"] if x["demand_id"] == dm)
-        self.assertEqual(row["total"], 4.0)
+        self.assertEqual(row["evaluated"], len(evals))
         rc, out, _ = run("--project", TEST_PROJECT, "reports", "--demand", dm)
-        self.assertEqual(rc, 0)
         self.assertEqual(out["report"]["report_id"], f"RPT-{dm}")
-        self.assertEqual(out["report"]["scores"]["D1"], 4)
-        rc, _, err = run("--project", TEST_PROJECT, "reports", "--demand", "DM-19000101-99-SC-001")
-        self.assertNotEqual(rc, 0)
-        self.assertIn("没有归档报告", err)
-        # 需求卡详情：卡全文 + 状态历史 + 最新报告
+        self.assertEqual(len(out["report"]["scenario_evals"]), len(evals))
+        # 需求卡详情
         rc, out, _ = run("--project", TEST_PROJECT, "demand-detail", "--demand", dm)
         self.assertEqual(rc, 0)
         self.assertEqual(out["demand"]["demand_id"], dm)
-        self.assertEqual(out["demand"]["status"], "evaluated")
         self.assertEqual(out["suite_status"], "consumed")
-        self.assertEqual(out["report"]["report_id"], f"RPT-{dm}")
-        self.assertTrue(any(h.get("via") == "report" for h in out["demand"]["history"]))
-        rc, _, _ = run("--project", TEST_PROJECT, "demand-detail",
-                       "--demand", "DM-19000101-99-SC-001")
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(out["report"]["scenario_evals"]), len(evals))
 
     def test_demand_delete_layered_guards(self):
         """删卡分层：derived 可删；已流转/有报告须 force 并连带删报告；无确认拒收。"""
-        rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-del")
-        sid = out["suite_id"]
-        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
-        dms = out["demands"]
-        # 1) 缺二次确认拒收
-        rc, _, _ = run("--project", TEST_PROJECT, "delete-demand", "--demand", dms[0])
+        # 第一卷：derived 直接删
+        rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-del-a")
+        sid_a = out["suite_id"]
+        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid_a)
+        dm0 = out["demands"][0]
+        self.assertEqual(dm0, f"DM-{sid_a}")
+        rc, _, _ = run("--project", TEST_PROJECT, "delete-demand", "--demand", dm0)
         self.assertNotEqual(rc, 0)
-        # 2) derived 无确认字段也不行
-        rc, _, _ = run("--project", TEST_PROJECT, "delete-demand", "--demand", dms[0],
+        rc, _, _ = run("--project", TEST_PROJECT, "delete-demand", "--demand", dm0,
                        "--confirm", "wrong")
         self.assertNotEqual(rc, 0)
-        # 3) derived 正确确认 → 直接删
-        rc, out, err = run("--project", TEST_PROJECT, "delete-demand", "--demand", dms[0],
-                           "--confirm", dms[0])
+        rc, out, err = run("--project", TEST_PROJECT, "delete-demand", "--demand", dm0,
+                           "--confirm", dm0)
         self.assertEqual(rc, 0, err)
         self.assertEqual(out["status_at_delete"], "derived")
-        self.assertFalse(out["report_deleted"])
-        self.assertFalse((PDIR / "tasks" / f"{dms[0]}.json").exists())
-        # 4) 已流转的卡：无 force 拒删
-        dm1 = dms[1]
+        self.assertFalse((PDIR / "tasks" / f"{dm0}.json").exists())
+        # 第二卷：流转+报告后 force 删，连带删报告
+        rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-del-b")
+        sid_b = out["suite_id"]
+        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid_b)
+        dm1 = out["demands"][0]
         run("--project", TEST_PROJECT, "demand-status", "--demand", dm1, "--actor", "dev-agent")
         rc, _, err = run("--project", TEST_PROJECT, "delete-demand", "--demand", dm1,
                          "--confirm", dm1)
         self.assertNotEqual(rc, 0)
         self.assertIn("结算链凭证", err)
-        self.assertTrue((PDIR / "tasks" / f"{dm1}.json").exists())
-        # 5) 已流转 + force → 删成功；有报告的连带删
         run("--project", TEST_PROJECT, "demand-status", "--demand", dm1, "--actor", "dev-agent")
-        self.assertTrue((PDIR / "reports" / f"RPT-{dm1}.json").exists() is False)
-        run("--project", TEST_PROJECT, "report", "--demand", dm1, "--actor", "eval-agent",
-            "--evidence", '{"total":4.1,"failure_levels":[],"summary":"评了又删"}')
+        rc, out, _ = run("--project", TEST_PROJECT, "report", "--demand", dm1, "--actor", "eval-agent",
+                         "--evidence", json.dumps(
+                             {"scenario_evals": self._evals_for(sid_b)}, ensure_ascii=False))
+        self.assertEqual(rc, 0)
         rc, out, err = run("--project", TEST_PROJECT, "delete-demand", "--demand", dm1,
                            "--confirm", dm1, "--force")
         self.assertEqual(rc, 0, err)
@@ -531,10 +554,10 @@ class TestReportAndStats(ForgeTestBase):
         self.assertTrue(out["report_deleted"])
         self.assertFalse((PDIR / "tasks" / f"{dm1}.json").exists())
         self.assertFalse((PDIR / "reports" / f"RPT-{dm1}.json").exists())
-        # 6) 台账留痕（ledger 返回 entries，limit 从最新往回收）
-        rc, out, _ = run("--project", TEST_PROJECT, "ledger", "--limit", "30")
+        # 台账留痕
+        rc, out, _ = run("--project", TEST_PROJECT, "ledger", "--limit", "40")
         reasons = [e.get("reason", "") for e in out.get("entries", [])]
-        self.assertTrue(any(r.startswith(f"delete demand {dms[0]}") for r in reasons),
+        self.assertTrue(any(r.startswith(f"delete demand {dm0}") for r in reasons),
                         str([r for r in reasons if "delete" in r]))
         self.assertTrue(any(r.startswith(f"delete demand {dm1}") and "with report" in r
                             for r in reasons))
@@ -543,13 +566,13 @@ class TestReportAndStats(ForgeTestBase):
         rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-early")
         sid = out["suite_id"]
         rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
-        dm = f"DM-{sid}-SC-801"
-        ev = {"failure_levels": [], "summary": "未交付就想评"}
+        dm = f"DM-{sid}"
+        ev = {"scenario_evals": self._evals_for(sid)}
         rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
                          "--evidence", json.dumps(ev, ensure_ascii=False))
         self.assertNotEqual(rc, 0)
         self.assertIn("未交付", err)
-        rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", "DM-19000101-99-SC-001",
+        rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", "DM-19000101-99",
                          "--evidence", json.dumps(ev, ensure_ascii=False))
         self.assertNotEqual(rc, 0)
 

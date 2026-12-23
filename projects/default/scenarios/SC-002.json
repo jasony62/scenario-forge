@@ -6,7 +6,8 @@
   "failure_modes": [
     "依赖装不上",
     "说明与实际不符",
-    "步骤顺序有歧义"
+    "步骤顺序有歧义",
+    "多场景联评发现的恢复路径缺失"
   ],
   "acceptance_ref": "rubric-v1#D3",
   "status": "active",
