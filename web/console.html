@@ -1017,7 +1017,9 @@ async function loadDemands() {
       <td>${esc(PERSONA_NAMES[d.persona_anchor] || d.persona_anchor || '')}</td><td>${esc(d.task)}</td>
       <td>${RPT[d.demand_id]
         ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportDetail('${esc(d.demand_id)}')">${esc(RPT[d.demand_id].total==null?'看':RPT[d.demand_id].total)} 分 · 看报告</a>`
-        : '—'}</td></tr>`).join('') + '</table>';
+        : (d.status === 'delivered'
+            ? `<a href="javascript:void(0)" style="color:var(--accent)" onclick="uiReportForm('${esc(d.demand_id)}')">去评审</a>`
+            : '—')}</td></tr>`).join('') + '</table>';
   // 倒序（新卡在前）+ 分页
   paginate({items: j.demands.slice().reverse(), pageKey: 'demands',
             render: renderRows, wrap, total: j.count});
@@ -1047,6 +1049,65 @@ async function uiReportDetail(demandId) {
   } catch (e) { toast('读报告失败：' + e.message); }
 }
 window.uiReportDetail = uiReportDetail;
+
+// ---- 界面评审（已交付的卡：评估表单 → 归档报告并自动结单）
+let RUBRIC_DIMS = null;   // 判据维度缓存（含权重，实时读 API 不硬编码）
+async function uiReportForm(demandId) {
+  try {
+    if (!RUBRIC_DIMS) {
+      const r = await api('/api/rubrics');
+      const rub = (r.rubrics || [])[0] || {};
+      const dims = rub.dimensions || {};
+      RUBRIC_DIMS = Object.keys(dims).sort().map(k => (
+        {id: k, name: dims[k].name || k, weight: dims[k].weight != null ? dims[k].weight : 0.2}));
+    }
+    if (!RUBRIC_DIMS.length) { toast('项目未初始化判据集，无法评审（先 init-rubric）', 5000); return; }
+    const scoreRows = RUBRIC_DIMS.map(d =>
+      `<tr><td style="padding:4px 0"><b>${esc(d.id)}</b> ${esc(d.name)} <span style="color:var(--muted)">权重 ${esc(d.weight)}</span></td>
+       <td style="padding:4px 0 4px 8px;text-align:right"><select id="sc-${esc(d.id)}" style="padding:5px 8px">
+       ${[1,1.5,2,2.5,3,3.5,4,4.5,5].map(v => `<option value="${v}"${v===4?' selected':''}>${v}</option>`).join('')}
+       </select></td></tr>`).join('');
+    const out = await modal(`评审 · ${demandId}`,
+      `<table style="width:100%;font-size:13px">${scoreRows}</table>
+       <div style="margin-top:10px">
+         <div style="margin-bottom:4px">失败分级（F1/F2 为打回级，须附新失败模式回流）</div>
+         <select id="rpt-level" style="width:100%;padding:7px 10px">
+           <option value="">无（评估通过）</option>
+           <option value="F1">F1 致命</option><option value="F2">F2 严重</option>
+           <option value="F3">F3 一般</option><option value="F4">F4 轻微</option>
+         </select>
+       </div>
+       <div style="margin-top:8px"><input type="text" id="rpt-summary" placeholder="评估结论（必填），如：主链通畅，恢复提示偏弱" style="width:100%"></div>
+       <div style="margin-top:8px"><input type="text" id="rpt-fm" placeholder="新失败模式（可选；F1/F2 时自动回流到场景卡）" style="width:100%"></div>
+       <div style="margin-top:8px">评估方 <input type="text" id="rpt-actor" value="eval-agent" style="padding:7px 10px"></div>
+       <div style="margin-top:6px;color:var(--muted);font-size:12px">总分按判据权重自动计算；提交即归档报告并把需求卡置为已评估。</div>`,
+      { okText: '提交评审',
+        validate: f => (f['rpt-summary'] || '').trim() ? ''
+          : 'rpt-summary：请填写评估结论',
+        valueGetter: f => {
+          const scores = {}; let total = 0;
+          RUBRIC_DIMS.forEach(d => {
+            const v = parseFloat(f['sc-' + d.id]);
+            scores[d.id] = v; total += v * d.weight;
+          });
+          const lv = f['rpt-level'];
+          const evidence = { scores, total: Math.round(total * 10) / 10,
+                             failure_levels: lv ? [lv] : [],
+                             summary: f['rpt-summary'].trim() };
+          if ((lv === 'F1' || lv === 'F2') && (f['rpt-fm'] || '').trim())
+            evidence.new_failure_mode = f['rpt-fm'].trim();
+          return { evidence, actor: (f['rpt-actor'] || '').trim() || 'evaluator' };
+        } });
+    if (!out) return;
+    const r = await api('/api/report', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({project: PROJECT, demand_id: demandId,
+                            actor: out.actor, evidence: out.evidence})});
+    toast(`评审已归档：总分 ${out.evidence.total}（${r.report_id}），需求卡已置为已评估`);
+    loadDemands();
+  } catch (e) { toast('评审失败：' + e.message); }
+}
+window.uiReportForm = uiReportForm;
 
 // ---- 通用分页器（持续新增数据的表格共用：台账/场景库/需求卡/待审变更）
 // 用法：paginate({items, pageKey, render: pageItems => html, wrap, count: N, total, extraHtml})
