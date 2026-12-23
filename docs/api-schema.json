@@ -1,5 +1,5 @@
 {
-  "version": "0.9.1",
+  "version": "0.9.2",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -494,7 +494,7 @@
     }
   },
   "capabilities": {
-    "version": "0.9.1",
+    "version": "0.9.2",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -606,6 +606,12 @@
         "mcp": "sf_build_suite"
       },
       {
+        "capability": "custom-suite",
+        "cli": "custom-suite",
+        "http": "POST /api/custom-suite",
+        "mcp": "sf_custom_suite"
+      },
+      {
         "capability": "derive",
         "cli": "derive",
         "http": "POST /api/derive",
@@ -696,7 +702,7 @@
         "mcp": "sf_enums"
       }
     ],
-    "count": 33,
+    "count": 34,
     "diff": {
       "cli_missing": [],
       "http_missing": [],
@@ -1699,6 +1705,58 @@
       ]
     },
     {
+      "id": "custom-suite",
+      "method": "POST",
+      "path": "/api/custom-suite",
+      "capability": "custom-suite",
+      "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "scenario_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "required": true,
+            "desc": "入选场景编号列表"
+          },
+          "iteration_ref": {
+            "type": "string",
+            "required": false
+          },
+          "note": {
+            "type": "string",
+            "required": false,
+            "desc": "特卷说明"
+          },
+          "client_ref": {
+            "type": "string",
+            "required": false,
+            "desc": "幂等键"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "suite_id",
+        "members",
+        "build_mode",
+        "non_active",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "VALIDATION",
+        "CONFLICT"
+      ]
+    },
+    {
       "id": "report",
       "method": "POST",
       "path": "/api/report",
@@ -1800,7 +1858,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.9.1",
+      "version": "0.9.2",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -2645,7 +2703,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2766,7 +2824,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2829,7 +2887,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3103,7 +3161,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3259,7 +3317,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3593,7 +3651,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3640,6 +3698,83 @@
           }
         }
       },
+      "/api/custom-suite": {
+        "post": {
+          "operationId": "custom_suite",
+          "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构",
+          "tags": [
+            "custom-suite"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "suite_id",
+                      "members",
+                      "build_mode",
+                      "non_active",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "scenario_ids": {
+                      "type": "array",
+                      "description": "入选场景编号列表"
+                    },
+                    "iteration_ref": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "特卷说明"
+                    },
+                    "client_ref": {
+                      "type": "string",
+                      "description": "幂等键"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "scenario_ids"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
       "/api/report": {
         "post": {
           "operationId": "report",
@@ -3671,7 +3806,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3880,7 +4015,7 @@
         }
       }
     },
-    "x-sf-version": "0.9.1",
+    "x-sf-version": "0.9.2",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -4703,7 +4838,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.9.1",
+      "version": "0.9.2",
       "contract_version": "1.0",
       "matrix": [
         {
@@ -4815,6 +4950,12 @@
           "mcp": "sf_build_suite"
         },
         {
+          "capability": "custom-suite",
+          "cli": "custom-suite",
+          "http": "POST /api/custom-suite",
+          "mcp": "sf_custom_suite"
+        },
+        {
           "capability": "derive",
           "cli": "derive",
           "http": "POST /api/derive",
@@ -4905,7 +5046,7 @@
           "mcp": "sf_enums"
         }
       ],
-      "count": 33,
+      "count": 34,
       "diff": {
         "cli_missing": [],
         "http_missing": [],

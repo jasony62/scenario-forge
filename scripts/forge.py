@@ -838,6 +838,75 @@ def cmd_derive(proj, args):
                       "ledger_event": ev["event_id"]}, ensure_ascii=False, indent=2))
 
 
+# ---------------------------------------------------------------- custom-suite
+
+def cmd_custom_suite(proj, args):
+    """人工特卷：不经组卷规则，由人自选场景清单成卷。与规则组卷并存——
+    派生/评估/关轮全链路复用；场景须存在且非淘汰，非活跃入选会标注。"""
+    sids = args.scenario or []
+    if not sids:
+        die("custom-suite 需要 --scenario SC-xxx（可多次）", "MISSING_FIELD",
+            {"missing": ["scenario"]})
+    # 幂等
+    cref = getattr(args, "client_ref", "") or ""
+    if cref:
+        for p in sorted(proj.suites.glob("SUITE-*.json")):
+            s = load_json(p)
+            if s.get("client_ref") == cref:
+                print(json.dumps({"ok": True, "duplicate": True, "suite_id": s["suite_id"],
+                                  "members": len(s.get("members", []))}, ensure_ascii=False))
+                return
+    seen = set()
+    members, non_active = [], []
+    for sid in sids:
+        if sid in seen:
+            continue
+        seen.add(sid)
+        sc = read_scenario(proj, sid)
+        if sc is None:
+            die(f"场景 {sid} 不存在", "NOT_FOUND", {"scenario": sid})
+        if sc.get("status") == "deprecated":
+            die(f"场景 {sid} 已淘汰，不可入选（如需保留考查请先恢复 active）", "CONFLICT",
+                {"scenario": sid})
+        if sc.get("status") != "active":
+            non_active.append(f"{sid}({sc.get('status')})")
+        reason = "manual:人工自选" if sc.get("status") == "active" \
+            else f"manual:人工自选（状态 {sc.get('status')}）"
+        members.append({"scenario_id": sid,
+                        "rubric_ref": sc.get("acceptance_ref"),
+                        "selection_reason": reason})
+    if not members:
+        die("自选清单为空", "VALIDATION")
+    rules = load_json(proj.rules)
+    date = datetime.now().strftime("%Y%m%d")
+    existing = [p.name for p in proj.suites.glob(f"SUITE-{date}-*.json")]
+    suite_id = f"SUITE-{date}-{len(existing) + 1:02d}"
+    suite = {
+        "suite_id": suite_id,
+        "built_at": now_iso(),
+        "rules_version": rules.get("version"),
+        "members": members,
+        "status": "built",
+        "iteration_ref": args.iteration_ref or "",
+        "build_mode": "custom",
+        "custom_note": args.note or "",
+    }
+    if cref:
+        suite["client_ref"] = cref
+    dump_json(proj.suites / f"{suite_id}.json", suite)
+    last_ev = None
+    for m in members:
+        last_ev = append_ledger(proj, {"ts": now_iso(), "op": "suite_built",
+                                       "scenario_id": m["scenario_id"],
+                                       "reason": "manual_suite:人工自选特卷",
+                                       "evidence_ref": suite_id, "suite_id": suite_id})
+    print(json.dumps({"ok": True, "project": proj.name, "suite_id": suite_id,
+                      "members": len(members), "build_mode": "custom",
+                      "non_active": non_active,
+                      "ledger_event": last_ev["event_id"] if last_ev else ""},
+                     ensure_ascii=False))
+
+
 # ---------------------------------------------------------------- close-suite
 
 def cmd_close_suite(proj, args):
@@ -1924,6 +1993,14 @@ def main():
     p.add_argument("--iteration-ref", default="")
     p.add_argument("--client-ref", default="", help="幂等键：同键重试返回既有场景集")
     p.set_defaults(func=cmd_build_suite)
+
+    p = sub.add_parser("custom-suite", help="人工特卷：自选场景清单成卷（不经规则）")
+    p.add_argument("--scenario", action="append", default=[],
+                   help="入选场景编号 SC-xxx，可多次")
+    p.add_argument("--iteration-ref", default="")
+    p.add_argument("--note", default="", help="特卷说明（如：专项复测 SC-002")
+    p.add_argument("--client-ref", default="", help="幂等键")
+    p.set_defaults(func=cmd_custom_suite)
 
     p = sub.add_parser("derive", help="从场景集派生需求卡")
     p.add_argument("--suite", required=True)

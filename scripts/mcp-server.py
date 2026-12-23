@@ -383,6 +383,26 @@ TOOLS = [
                        + (["--force"] if kw.get("force") else []),
     },
     {
+        "name": "sf_custom_suite",
+        "description": "人工特卷：不经组卷规则自选场景清单成卷（人裁定的专项卷，如复测指定场景）。"
+                       "场景须存在且非淘汰；与规则卷同构，派生/评估/关轮链路一致。"
+                       "返回 {ok,suite_id,members,build_mode:custom,non_active,ledger_event}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "scenario_ids": {"type": "array", "items": {"type": "string"},
+                             "description": "入选场景编号列表，如 [\"SC-001\",\"SC-002\"]"},
+            "iteration_ref": _p("iteration_ref", "迭代标识（可选）"),
+            "note": _p("note", "特卷说明（可选）"),
+            "client_ref": _p("client_ref", "幂等键（可选）"),
+        }, "required": ["scenario_ids"]},
+        "annotate": "write",
+        "args": lambda kw: ["--project", kw.get("project") or "default", "custom-suite"]
+                       + [x for s in kw["scenario_ids"] for x in ("--scenario", s)]
+                       + (["--iteration-ref", kw["iteration_ref"]] if kw.get("iteration_ref") else [])
+                       + (["--note", kw["note"]] if kw.get("note") else [])
+                       + (["--client-ref", kw["client_ref"]] if kw.get("client_ref") else []),
+    },
+    {
         "name": "sf_close_suite",
         "description": "关轮：suite 置 closed，回写各成员评估结论。迭代完成后执行。"
                        "返回 {ok,suite_id,status,members,passed,ledger_event}。",

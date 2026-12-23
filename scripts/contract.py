@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
 
@@ -280,6 +280,7 @@ CAPABILITIES = [
     ("approve", "approve", "POST /api/approve", "sf_approve"),
     ("reject", "reject", "POST /api/reject", "sf_reject"),
     ("build-suite", "build-suite", "POST /api/build-suite", "sf_build_suite"),
+    ("custom-suite", "custom-suite", "POST /api/custom-suite", "sf_custom_suite"),
     ("derive", "derive", "POST /api/derive", "sf_derive"),
     ("demand-status", "demand-status", "POST /api/demand-status", "sf_demand_status"),
     ("report", "report", "POST /api/report", "sf_report"),
@@ -504,6 +505,16 @@ ENDPOINTS = [
                          "actor": {"type": "string", "required": True}}},
      "returns": ["ok", "demand", "from", "status", "ledger_event"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT", "VALIDATION"]},
+    {"id": "custom-suite", "method": "POST", "path": "/api/custom-suite", "capability": "custom-suite",
+     "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构",
+     "params": {"body": {**Q_PROJECT,
+                          "scenario_ids": {"type": "array", "items": {"type": "string"},
+                                           "required": True, "desc": "入选场景编号列表"},
+                          "iteration_ref": {"type": "string", "required": False},
+                          "note": {"type": "string", "required": False, "desc": "特卷说明"},
+                          "client_ref": {"type": "string", "required": False, "desc": "幂等键"}}},
+     "returns": ["ok", "suite_id", "members", "build_mode", "non_active", "ledger_event"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"]},
     {"id": "report", "method": "POST", "path": "/api/report", "capability": "report",
      "summary": "评估回写（一卷一卡）：demand_id 对应卷级卡，evidence.scenario_evals 逐场景评分（须覆盖卡内全部场景），"
                 "归档卷级报告并自动流转 delivered→evaluated；逐场景记台账、逐场景 F1/F2 回流；scenario_id 为遗留路径仅挂台账",

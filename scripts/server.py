@@ -369,6 +369,21 @@ class Handler(BaseHTTPRequestHandler):
             if payload.get("force"):
                 args += ["--force"]
             return self._send(*run_forge(args))
+        if path == "/api/custom-suite":
+            sids = payload.get("scenario_ids", [])
+            if not sids or not isinstance(sids, list):
+                return self._err("MISSING_FIELD", "缺少 scenario_ids（非空数组）",
+                                 {"missing": ["scenario_ids"]})
+            args = pa + ["custom-suite"]
+            for s in sids:
+                args += ["--scenario", str(s)]
+            if payload.get("iteration_ref"):
+                args += ["--iteration-ref", payload["iteration_ref"]]
+            if payload.get("note"):
+                args += ["--note", payload["note"]]
+            if payload.get("client_ref"):
+                args += ["--client-ref", payload["client_ref"]]
+            return self._send(*run_forge(args))
         if path == "/api/build-suite":
             args = pa + ["build-suite"]
             if payload.get("iteration_ref"):

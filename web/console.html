@@ -170,7 +170,8 @@
     <div class="hint">场景集 = 从活库按规则抽出的快照（组卷产物），是一次迭代的冻结输入；组卷由场景管理智能体或人在此触发。</div>
     <div class="toolbar">
       <button class="btn" id="suite-build">按规则组卷（build-suite）</button>
-      <span class="hint" style="margin:0">组卷后场景冻结，交需求发生智能体派生需求卡。</span>
+      <button class="btn" id="suite-custom">自选组卷（人工特卷）</button>
+      <span class="hint" style="margin:0">规则卷保证抽样公平（失败优先/画像保底/轴配比）；自选卷用于人工点名专项考查（如复测指定场景）。组卷后场景冻结，交派生生成需求卡。</span>
     </div>
     <div id="suite-list"></div>
   </section>
@@ -1084,6 +1085,38 @@ async function loadSuites() {
       <td style="white-space:nowrap">${x.members === 0 ? '<span style="color:var(--sub);font-size:12px">无场景</span>' : `<button class="btn" style="padding:3px 10px" onclick="uiSuiteDetail('${esc(x.suite_id)}')">看场景</button>`}
         ${x.status !== 'closed' && x.members > 0 ? `<button class="btn" style="padding:3px 10px;margin-left:4px" onclick="uiCloseSuite('${esc(x.suite_id)}')">关闭本轮</button>` : ''}</td></tr>`).join('') + '</table>';
 }
+// 自选组卷（人工特卷）：勾选场景清单 → 确认成卷（不经规则；与规则卷同构）
+$('#suite-custom').onclick = async () => {
+  try {
+    const [sj, pj] = await Promise.all([
+      api('/api/scenarios'), api('/api/personas')]);
+    const all = sj.scenarios || [];
+    const usable = all.filter(s => s.status !== 'deprecated');
+    if (!usable.length) { toast('没有可选场景（先提场景并批准入库）', 5000); return; }
+    const pname = id => { const p = (pj.personas||[]).find(x => x.id === id); return p ? p.name || p.id : id; };
+    const rows = usable.map(s => `
+      <label style="display:flex;align-items:flex-start;gap:6px;padding:3px 0;cursor:pointer;font-weight:normal">
+        <input type="checkbox" class="cs-pick" value="${esc(s.id)}" style="margin-top:3px">
+        <span style="font-size:12.5px"><b>${esc(s.id)}</b>
+          <span class="badge ${esc(s.status)}" title="${esc(s.status)}" style="font-size:10px">${esc(STATUS_CN[s.status]||s.status)}</span>
+          <span style="color:var(--sub)">${esc(pname(s.persona_anchor))} · ${esc(String(s.task||'').slice(0,30))}</span></span>
+      </label>`).join('');
+    const out = await modal('自选组卷（人工特卷）',
+      `<div>勾选要考查的场景（默认不选；淘汰场景不可选；非活跃场景入选会标注）：</div>
+       <div style="max-height:260px;overflow:auto;border:1px dashed var(--line);border-radius:6px;padding:6px 10px;margin-top:8px">${rows}</div>
+       <div style="margin-top:8px">特卷说明（可选）：</div><input type="text" id="cs-note" placeholder="如：专项复测 SC-002 的恢复路径">`,
+      { okText: '生成特卷', valueGetter: () => true });
+    if (!out) return;
+    const picked = [...document.querySelectorAll('.cs-pick:checked')].map(c => c.value);
+    if (!picked.length) { toast('未勾选任何场景'); return; }
+    const r = await api('/api/custom-suite', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({scenario_ids: picked, project: PROJECT,
+                            note: ($('#cs-note') && $('#cs-note').value.trim()) || ''})});
+    toast(`特卷已生成：${r.suite_id}（${r.members} 条${(r.non_active||[]).length ? '；含非活跃 ' + r.non_active.join('、') : ''}）`);
+    loadSuites();
+  } catch(e) { toast('自选组卷失败：'+e.message); }
+};
 // 关轮（界面入口：确认后 POST close-suite；关轮后卷解冻、结论回写成员）
 window.uiCloseSuite = async (sid) => {
   const ok = await modal(`关闭本轮 ${sid}`,

@@ -399,6 +399,43 @@ class TestSuiteAndDemand(ForgeTestBase):
                        "--demand", out2["demands"][0], "--to", "evaluated", "--actor", "x")
         self.assertNotEqual(rc, 0)
 
+    def test_custom_suite_manual_selection(self):
+        """人工特卷：自选清单成卷；缺场景拒收；幂等；与规则卷同构可派生。"""
+        rc, out, _ = run("--project", TEST_PROJECT, "custom-suite",
+                         "--scenario", "SC-411", "--scenario", "SC-412",
+                         "--note", "专项复测")
+        self.assertEqual(rc, 0)
+        sid = out["suite_id"]
+        self.assertEqual(out["members"], 2)
+        self.assertEqual(out["build_mode"], "custom")
+        s = json.loads((PDIR / "suites" / f"{sid}.json").read_text(encoding="utf-8"))
+        self.assertEqual(s["build_mode"], "custom")
+        self.assertEqual([m["scenario_id"] for m in s["members"]], ["SC-411", "SC-412"])
+        self.assertTrue(all(m["selection_reason"].startswith("manual:") for m in s["members"]))
+        # 不存在的场景拒收
+        rc, _, _ = run("--project", TEST_PROJECT, "custom-suite", "--scenario", "SC-999")
+        self.assertNotEqual(rc, 0)
+        # 无场景参数拒收
+        rc, _, _ = run("--project", TEST_PROJECT, "custom-suite")
+        self.assertNotEqual(rc, 0)
+        # 特卷可派生（与规则卷同构）
+        rc, out, _ = run("--project", TEST_PROJECT, "derive", "--suite", sid)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["demands"], [f"DM-{sid}"])
+        self.assertEqual(out["scenarios"], 2)
+        # 幂等
+        rc, out, _ = run("--project", TEST_PROJECT, "custom-suite",
+                         "--scenario", "SC-411", "--client-ref", "unit-custom-1")
+        self.assertEqual(rc, 0)
+        sid2 = out["suite_id"]
+        rc, out, _ = run("--project", TEST_PROJECT, "custom-suite",
+                         "--scenario", "SC-411", "--client-ref", "unit-custom-1")
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.get("duplicate"))
+        self.assertEqual(out["suite_id"], sid2)
+        # 特卷关轮正常
+        run("--project", TEST_PROJECT, "close-suite", "--suite", sid2, "--note", "unit")
+
     def test_derive_requires_existing_suite(self):
         rc, _, err = run("--project", TEST_PROJECT, "derive", "--suite", "SUITE-19000101-99")
         self.assertNotEqual(rc, 0)

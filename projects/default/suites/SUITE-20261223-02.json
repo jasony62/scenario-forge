@@ -1,0 +1,33 @@
+{
+  "suite_id": "SUITE-20261223-02",
+  "built_at": "2026-12-23T23:44:48+08:00",
+  "rules_version": "1.0",
+  "members": [
+    {
+      "scenario_id": "SC-001",
+      "rubric_ref": "rubric-v1#D1",
+      "selection_reason": "manual:人工自选",
+      "last_eval": {
+        "total": 4,
+        "failure_levels": []
+      }
+    },
+    {
+      "scenario_id": "SC-002",
+      "rubric_ref": "rubric-v1#D3",
+      "selection_reason": "manual:人工自选",
+      "last_eval": {
+        "total": 4,
+        "failure_levels": [
+          "F2"
+        ]
+      }
+    }
+  ],
+  "status": "closed",
+  "iteration_ref": "",
+  "build_mode": "custom",
+  "custom_note": "界面验证：SC-002 专项复测",
+  "closed_at": "2026-12-23T23:45:05+08:00",
+  "close_note": "界面验证收口"
+}
