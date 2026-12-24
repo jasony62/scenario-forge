@@ -7,9 +7,10 @@
     "依赖装不上",
     "说明与实际不符",
     "步骤顺序有歧义",
-    "多场景联评发现的恢复路径缺失"
+    "多场景联评发现的恢复路径缺失",
+    "判分口径模糊：expected_outcome 未指定要复现的『已知问题』是哪一个，执行者需自行挑选，导致 D1/D4 判分口径不一致"
   ],
   "acceptance_ref": "rubric-v1#D3",
-  "status": "active",
+  "status": "deprecated",
   "task_axis": "T2"
 }

@@ -1,0 +1,14 @@
+{
+  "pr_id": "PR-0036",
+  "op": "append_failure_mode",
+  "proposed_at": "2026-12-24T21:24:45+08:00",
+  "proposed_by": "scenario-agnent-01",
+  "scenario_id": "SC-007",
+  "failure_mode": "判分口径模糊：expected_outcome 用『限定时间内/限定步数』但未写死具体阈值，D2 完成效率判分依赖执行者自定义标准",
+  "evidence_ref": "",
+  "status": "auto_approved",
+  "reason": "场景管理智能体独立走查发现：效率类判据缺量化阈值，补录以收紧验收口径（rubric F4 处置路径）",
+  "approved_at": "2026-12-24T21:24:45+08:00",
+  "approved_by": "auto:rule",
+  "client_ref": "sf-walkthrough-20261224-SC007"
+}

@@ -5,9 +5,10 @@
   "expected_outcome": "限定步数内完成改动且结果正确",
   "failure_modes": [
     "为赶工跳过自查",
-    "改动范围失控"
+    "改动范围失控",
+    "判分口径模糊：expected_outcome 用『限定时间内/限定步数』但未写死具体阈值，D2 完成效率判分依赖执行者自定义标准"
   ],
   "acceptance_ref": "rubric-v1#D2",
-  "status": "active",
+  "status": "deprecated",
   "task_axis": "T1"
 }
