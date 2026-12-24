@@ -1,0 +1,134 @@
+// 智能体子页共享：术语表、契约缓存、跨子页状态、接入包 Markdown 拼装
+import { esc } from '../core/dom.js';
+import { rawGet } from '../core/api.js';
+import { getProject } from '../core/project.js';
+
+export const ROLE_CN = {
+  scene_manage: '场景管理智能体', demand_flow: '需求发生智能体',
+  dev: '开发智能体', eval: '评估智能体', custom: '自定义',
+};
+// 各角色「会写什么数据」的界面口径（角色卡与接入包共用）
+export const ROLE_WRITES = {
+  scene_manage: '提交场景提案（不直接改活库）、初始化画像/任务轴/判据、组卷与关轮',
+  demand_flow: '消费场景集派生需求卡（不改场景库）',
+  dev: '流转需求卡状态（领取/交付），不写场景库',
+  eval: '回写卷级评估报告（含逐场景评分与失败回流）',
+  custom: '按勾选的能力组决定，最小授权原则',
+};
+export const GROUP_CN = {
+  read: '只读查询', scenario_edit: '场景提案', suite: '组卷关卷',
+  demand: '需求卡流转', eval: '评估回写', admin: '（管理）',
+};
+export const RUN_CN = { running: '运行中', completed: '已完成', failed: '已失败', stalled: '疑似中断' };
+export const EVENT_CN = { ok: '成功', fail: '失败', denied: '被拒' };
+export const AGENT_ONLINE_MS = 5 * 60 * 1000;      // 在线判定窗口
+export const ACTIVITY_FETCH_LIMIT = 500;            // 调用记录一次拉取上限（前端筛选+分页）
+
+// 跨子页共享状态（render 各自刷新本子页）
+export const state = {
+  sub: 'connect',            // 当前子页（默认接入配置，见设计文档 §7.1）
+  kitRole: 'scene_manage',   // 接入配置页当前角色
+  connectTab: 'generic',     // 客户端 Tab
+  promptRole: 'dev',         // 提示词页当前角色
+  promptProject: '',         // 提示词页作用项目（缺省当前项目）
+  filterAgentId: '',         // 运行监控调用记录筛选：智能体（可由业务页「查看记录」带入）
+  filterProject: '', filterStatus: '', filterRange: '24h',
+};
+
+let _contract = null;
+export async function ensureContract() {
+  if (_contract) return _contract;
+  const j = await rawGet('/openapi.json');
+  _contract = {
+    rolePresets: j['x-sf-role-presets'] || {},
+    toolGroups: j['x-sf-tool-groups'] || {},
+    groups: Object.keys(j['x-sf-tool-groups'] || {}),
+    humanOnly: j['x-sf-human-only-tools'] || [],
+  };
+  return _contract;
+}
+
+// toolsOf(groups)：能力组并集（剔除人专属）——权限预览与提示词渲染共用
+export async function toolsPreview(groups) {
+  const c = await ensureContract();
+  const tools = new Set();
+  (groups || []).forEach(g => (c.toolGroups[g] || []).forEach(t => tools.add(t)));
+  c.humanOnly.forEach(t => tools.delete(t));
+  return [...tools].sort();
+}
+
+export async function fetchKit(role, project) {
+  return rawGet('/api/agent-kit', { role, project: project || getProject() });
+}
+
+// 生成完整接入包 Markdown（设计文档 §8.3）
+export async function buildAgentKitMarkdown(role) {
+  const c = await ensureContract();
+  const preset = c.rolePresets[role] || {};
+  const kit = await fetchKit(role);
+  const health = await fetch('/health').then(r => r.json()).catch(() => ({}));
+  const roleCn = ROLE_CN[role] || role;
+  const lines = [
+    `# Scenario Forge 智能体接入包 · ${roleCn}`,
+    '',
+    `> 生成时间：${new Date().toLocaleString('zh-CN')} · 服务版本：${health.version || ''} · 当前项目：${getProject()}`,
+    '',
+    '## 1. 角色与权限摘要',
+    '',
+    `- 角色预设：${roleCn}${preset.desc ? ' —— ' + preset.desc : ''}`,
+    `- 会写什么数据：${ROLE_WRITES[role] || '—'}`,
+    `- 授权范围：${kit.scope_summary || ''}`,
+    `- 可用工具（${(kit.tool_list || []).length} 个）：${(kit.tool_list || []).join('、')}`,
+    '- 不可执行（人专属，调用会得 403 HUMAN_ONLY）：审批提案、驳回提案、删除项目、删除画像、删除需求卡',
+    '',
+    '## 2. MCP 配置',
+    '',
+    '把下方 JSON 按客户端要求放入配置（`SF_AGENT_TOKEN` 换成「权限与令牌」页创建智能体时拿到的一次性令牌）：',
+    '',
+    '```json',
+    kit.mcp_json,
+    '```',
+    '',
+    '## 3. 提示词（渲染后，可直接粘贴给智能体系统提示词）',
+    '',
+    '```markdown',
+    kit.rendered_prompt,
+    '```',
+    '',
+    '## 4. 三步接入',
+    '',
+    '1. 在 MCP 客户端配置上面的 JSON（替换令牌与路径）并重启客户端；',
+    '2. 把第 3 节提示词设为该智能体的系统提示词；',
+    '3. 让智能体调用 `sf_whoami` 自检身份与工具，再开始干活（首次先 `sf_contract` 读契约）。',
+    '',
+    '## 5. 常见问题',
+    '',
+    '- `command not found`：command 字段用 Python 绝对路径（配置里已带 `sys.executable`）；',
+    '- stdio 客户端没有输出：先手动 `python3 scripts/mcp-server.py` 看 stderr 的模式横幅；',
+    '- `--token` 模式下控制台：浏览器打开会出现「管理员令牌」配对框，输入启动令牌即可（12 小时免再输）。',
+    '',
+    '## 6. 安全边界',
+    '',
+    '令牌按智能体发放，仅能访问勾选项目与能力组；越权调用会被服务端拒绝并记入调用记录。本系统是协作约束，不是多租户强隔离：对不可信方部署须开启 `--token`、MCP 只走 HTTP 网关、数据目录收权。',
+  ];
+  return lines.join('\n');
+}
+
+export const downloadText = (filename, text) => {
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+};
+
+// 复制到剪贴板（统一 toast 反馈）
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}

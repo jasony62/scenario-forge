@@ -19,9 +19,9 @@ export function navigateTo(panel, { params = null, updateHash = true } = {}) {
   currentSub = (params && params.sub) || '';
   $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.p === panel));
   $$('.panel').forEach(el => el.classList.toggle('on', el.id === 'p-' + panel));
-  // 子页签高亮（仅智能体页有 subtabs）
+  // 子页签高亮（仅智能体页有 subtabs；默认接入配置，见设计文档 §7.1）
   $$('#agent-subtabs button').forEach(b =>
-    b.classList.toggle('on', b.dataset.sub === (currentSub || 'access')));
+    b.classList.toggle('on', b.dataset.sub === (currentSub || 'connect')));
   if (updateHash) {
     history.replaceState(null, '', '#' + panel + (currentSub ? '/' + currentSub : ''));
   }

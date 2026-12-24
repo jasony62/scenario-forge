@@ -32,7 +32,7 @@ export async function loadOverview() {
     <div class="row"><b>状态分布</b>${esc(dist)}</div>
     <div class="row"><b>台账事件</b>${esc(s.ledger_events)} 条</div>
     ${frRow}${healthRow}</div>`;
-  // 智能体接入状态卡：未接入时引导，已接入且有近期调用时显示状态
+  // 智能体接入状态卡（§7.1）：未接入时三按钮引导卡，已接入时状态卡（点击进运行监控）
   try {
     const aj = await api('/api/agents');
     const agents = aj.agents || [];
@@ -40,19 +40,27 @@ export async function loadOverview() {
     const dayAgo = Date.now() - 24 * 3600 * 1000;
     const recent = (ev.items || []).filter(e => new Date(e.ts) >= dayAgo && e.agent_id && e.agent_id !== 'admin' && e.agent_id !== 'local-anon');
     if (agents.length) {
-      const activeN = new Set(recent.map(e => e.agent_id)).size;
+      const denied = recent.filter(e => e.status === 'denied').length;
       const last = recent[0];
-      $('#agent-wizard').innerHTML = `<div class="detail" style="border-style:dashed">
-        <h3>🤖 智能体接入状态</h3>
-        <div class="row"><b>已接入</b>${agents.length} 个智能体（启用 ${agents.filter(a => a.status === 'active').length} 个）</div>
-        <div class="row"><b>近 24h 调用</b>${recent.length} 次${activeN ? ` · 活跃 ${activeN} 个` : ''}${last ? ` · 最近 ${esc(last.tool)}（${esc(relTime(last.ts))} 前）` : ' · 近期无调用'}</div>
-        <div class="row"><b>去查看</b><button class="btn" style="padding:1px 10px" data-action="nav:go-agents-runs">运行监控 →</button></div>
-      </div>`;
+      const card = document.createElement('div');
+      card.className = 'detail';
+      card.style.borderStyle = 'dashed';
+      card.style.cursor = 'pointer';
+      card.dataset.action = 'nav:go-agents-runs';
+      card.innerHTML = `<h3>🤖 智能体接入状态</h3>
+        <div class="row"><b>已接入</b>${agents.length} 个智能体（启用 ${agents.filter(a => a.status === 'active').length} 个）· 近 24h ${recent.length} 次调用${denied ? ` · <span style="color:var(--warn)">${denied} 次被拒</span>` : ''}${last ? ` · 最近 ${esc(last.tool)}（${esc(relTime(last.ts))}）` : ''}</div>
+        <div class="row"><b>去查看</b>点击本卡进入运行监控</div>`;
+      $('#agent-wizard').innerHTML = '';
+      $('#agent-wizard').appendChild(card);
     } else {
       $('#agent-wizard').innerHTML = `<div class="detail" style="border-style:dashed">
-        <h3>🤖 接入外部智能体（可选）</h3>
-        <div class="row"><b>是什么</b>给外部智能体（MCP/HTTP 客户端）发令牌，按项目授权能力组；服务端统一鉴权、记日志与运行轨迹。</div>
-        <div class="row"><b>开始</b><button class="btn" style="padding:1px 10px" data-action="nav:go-agents-access">去智能体页创建 →</button></div>
+        <h3>🤖 接入外部智能体</h3>
+        <div class="row">数据大多由智能体写入。完成 3 步后，智能体即可经 MCP 提交提案、领取需求卡并回写评估。</div>
+        <div class="row" style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn" style="padding:1px 12px" data-action="nav:go-agents-connect">生成接入配置</button>
+          <button class="btn" style="padding:1px 12px" data-action="nav:go-agents-access">管理权限</button>
+          <button class="btn" style="padding:1px 12px" data-action="nav:go-agents-runs">查看调用记录</button>
+        </div>
       </div>`;
     }
   } catch (_) { /* 智能体接口不可用不影响总览 */ }

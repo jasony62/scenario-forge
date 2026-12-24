@@ -142,6 +142,11 @@ for _cap, _cli, _http, _tool in C.CAPABILITIES:
         if _p.startswith("/api/"):
             PATH_TO_TOOL[_p] = _tool
             PATH_TO_GROUP[_p] = C.TOOL_TO_GROUP.get(_tool)
+# 元端点事件也记工具名（不裸露内部路径）
+PATH_TO_TOOL["/api/whoami"] = "sf_whoami"
+PATH_TO_TOOL["/api/run-heartbeat"] = "sf_heartbeat"
+PATH_TO_TOOL["/api/agent-kit"] = "agent-kit（接入包生成）"
+PATH_TO_TOOL["/api/agent-activity"] = "agent-activity（调用记录查询）"
 
 # 智能体可调的元端点（任何有效令牌；会话端口点除外）与禁调的管理端点
 AGENT_META_PATHS = ({e["path"] for e in C.AGENT_ENDPOINTS}

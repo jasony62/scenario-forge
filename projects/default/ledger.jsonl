@@ -265,3 +265,6 @@
 {"ts": "2026-12-24T09:06:34+08:00", "op": "suite_built", "scenario_id": "SC-006", "reason": "axis_quota:T3", "evidence_ref": "SUITE-20261224-04", "suite_id": "SUITE-20261224-04", "event_id": "LE-00265"}
 {"ts": "2026-12-24T09:12:14+08:00", "op": "updated", "scenario_id": "SC-999", "reason": "reject: P0e 冒烟清理", "evidence_ref": "PR-0030", "pr_id": "PR-0030", "event_id": "LE-00266"}
 {"ts": "2026-12-24T09:14:04+08:00", "op": "updated", "scenario_id": "SC-001", "reason": "append_failure_mode(auto)", "evidence_ref": "", "pr_id": "PR-0031", "actor_type": "agent", "actor_id": "agt-56378c", "actor_name": "p0f-actor-test", "run_id": "run_p0f_1", "via": "mcp", "event_id": "LE-00267"}
+{"ts": "2026-12-24T10:26:16+08:00", "op": "updated", "scenario_id": "SC-003", "reason": "append_failure_mode(auto)", "evidence_ref": "", "pr_id": "PR-0033", "event_id": "LE-00268"}
+{"ts": "2026-12-24T10:28:02+08:00", "op": "updated", "scenario_id": "SC-002", "reason": "reject: P1e 联动验证后清理", "evidence_ref": "PR-0032", "pr_id": "PR-0032", "event_id": "LE-00269"}
+{"ts": "2026-12-24T10:28:02+08:00", "op": "updated", "scenario_id": "SC-003", "reason": "reject: P1e 旧记录分支验证后清理", "evidence_ref": "PR-0034", "pr_id": "PR-0034", "event_id": "LE-00270"}

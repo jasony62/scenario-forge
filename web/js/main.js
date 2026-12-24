@@ -97,17 +97,30 @@ async function openGlossary() {
      </table>`, { okText: '关闭', noCancel: true });
 }
 
+// 项目设置弹窗尾部的「已授权智能体」行（§7.4：点击跳权限与令牌）
+async function authorizedAgentsLine(PROJECT) {
+  try {
+    const j = await api('/api/agents');
+    const list = (j.agents || []).filter(a => (a.scopes || {})[PROJECT]);
+    if (!list.length) return `<div style="margin-top:10px;color:var(--sub);font-size:12.5px">已授权智能体：0 个</div>`;
+    return `<div style="margin-top:10px;font-size:12.5px;border-top:1px dashed var(--line);padding-top:8px">已授权智能体：${list.length} 个
+      <a href="javascript:void(0)" style="color:var(--accent)" data-action="nav:go-agents-access">[查看/管理]</a>
+      <span style="color:var(--sub)">（${esc(list.map(a => a.display_name || a.name).join('、'))}）</span></div>`;
+  } catch (_) { return ''; }
+}
+
 async function openProjectSettings() {
   const PROJECT = getProject();
   if (PROJECT === 'default') {
     await modal('项目设置',
-      `<div>当前是 <b>default</b>（缺省项目，不可改名/删除）。</div>`, { okText: '知道了', noCancel: true });
+      `<div>当前是 <b>default</b>（缺省项目，不可改名/删除）。</div>
+       ${await authorizedAgentsLine(PROJECT)}`, { okText: '知道了', noCancel: true });
     return;
   }
   // 改名弹窗：留空点「执行改名」＝确认不改名（不提交空值）；删除是下方独立入口
   const act = await modal(`管理项目 ${PROJECT}`,
     `<div>改名：输入新名后点「执行改名」；删除请使用下方独立入口。</div>
-     <div style="margin-top:8px">新名字（可选）：</div><input type="text" id="m-pr-new" placeholder="留空则保持原名不变">
+     <div style="margin-top:8px">新名字（可选）：</div><input type="text" id="m-pr-new" placeholder="留空则保持原名不变">${await authorizedAgentsLine(PROJECT)}
      <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line);display:flex;justify-content:flex-end">
        <button class="btn no" style="border:none;background:none;text-decoration:underline;padding:0" data-action="project:delete-from-settings">删除此项目…</button>
      </div>`,

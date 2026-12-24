@@ -46,6 +46,65 @@ pre.mono {
 }
 #agent-body table { margin-top: 6px; }
 #agent-body textarea { resize: vertical; color: inherit; }
+
+/* ---- 接入配置：三步引导与角色卡（§7.2） */
+.connect-steps { display: grid; gap: 10px; }
+.connect-steps .step-title { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.connect-steps .step.dim { color: var(--sub); }
+.role-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+.role-card {
+  display: block; position: relative; padding: 10px 12px; cursor: pointer;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; line-height: 1.7;
+}
+.role-card.on { border-color: var(--accent, #2a6); box-shadow: 0 0 0 1px var(--accent, #2a6); }
+.role-card .rc-name { font-weight: 600; font-size: 13.5px; }
+.role-card .rc-desc { color: var(--sub); }
+.role-card .rc-groups { color: var(--sub); }
+.role-card .rc-writes { margin-top: 2px; }
+.role-card .rc-prompt-link { position: static; color: var(--accent); font-size: 12px; }
+pre.mono.dimmed { opacity: .62; }
+.ok-line { color: var(--accent, #2a6); font-weight: 600; }
+.warn-line { color: var(--warn); font-weight: 600; }
+
+/* ---- 提示词：两栏布局（窄屏上下） */
+.prompt-layout { display: grid; grid-template-columns: 210px 1fr; gap: 12px; margin-top: 4px; }
+.prompt-left { display: flex; flex-direction: column; gap: 4px; }
+.prompt-role {
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+  font-size: 13px; background: var(--card); display: flex; flex-direction: column; gap: 3px;
+}
+.prompt-role.on { border-color: var(--accent, #2a6); box-shadow: 0 0 0 1px var(--accent, #2a6); }
+.prompt-role .badge { font-size: 11px; padding: 0 6px; border-radius: 8px; width: max-content; }
+.prompt-role .badge.override { border: 1px solid var(--warn); color: var(--warn); }
+.prompt-role .badge.builtin { border: 1px solid var(--sub); color: var(--sub); }
+.var-pill { cursor: pointer; padding: 0 4px; }
+.var-pill:hover { background: rgba(42, 170, 102, 0.12); border-radius: 4px; }
+
+/* ---- 运行监控：状态徽章 / 告警条 / 行展开 / 筛选（§7.5） */
+.st-badge { display: inline-block; padding: 0 8px; border-radius: 9px; font-size: 12px; border: 1px solid var(--sub); color: var(--sub); white-space: nowrap; }
+.st-badge.run { border-color: var(--accent, #2a6); color: var(--accent, #2a6); }
+.st-badge.ok { border-color: var(--accent, #2a6); color: var(--accent, #2a6); }
+.st-badge.idle { border-color: var(--sub); color: var(--sub); }
+.st-badge.old { border-color: var(--warn); color: var(--warn); }
+.st-badge.off { border-color: var(--warn); color: var(--warn); text-decoration: line-through; }
+.st-badge.fail { border-color: var(--warn); color: var(--warn); }
+.st-badge.denied { border-color: var(--warn); color: var(--warn); background: rgba(214, 158, 46, 0.1); }
+.alert-bar {
+  background: rgba(214, 158, 46, 0.12); border: 1px solid rgba(214, 158, 46, 0.55);
+  border-radius: 6px; padding: 8px 12px; font-size: 13px; margin-bottom: 10px; color: var(--warn);
+}
+.activity-table .ev-row { cursor: pointer; }
+.activity-table .ev-row:hover { background: var(--card); }
+.activity-table .ev-row.expanded { background: var(--card); }
+.activity-table .ev-detail td { background: var(--card); border-top: 1px dashed var(--line); }
+.activity-filter select, .prompt-right select {
+  padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--card); font-size: 12.5px;
+}
+#agent-body .kpi { text-align: left; }
 @media (max-width: 760px) {
+  .prompt-layout { grid-template-columns: 1fr; }
+  .prompt-left { flex-direction: row; flex-wrap: wrap; }
   #agent-body .toolbar { flex-wrap: wrap; }
+  .role-cards { grid-template-columns: 1fr; }
 }

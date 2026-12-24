@@ -1,0 +1,13 @@
+{
+  "pr_id": "PR-0033",
+  "op": "append_failure_mode",
+  "proposed_at": "2026-12-24T10:26:16+08:00",
+  "proposed_by": "agent",
+  "scenario_id": "SC-003",
+  "failure_mode": "旧记录分支验证（随后驳回）",
+  "evidence_ref": "",
+  "status": "auto_approved",
+  "reason": "P1e 验证旧记录展示",
+  "approved_at": "2026-12-24T10:26:16+08:00",
+  "approved_by": "auto:rule"
+}

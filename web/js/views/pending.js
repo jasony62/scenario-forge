@@ -6,7 +6,7 @@ import { toast } from '../core/toast.js';
 import { paginate } from '../core/pagination.js';
 import { registerAction } from '../core/actions.js';
 import {
-  FIELD_CN, OP_PROPS_CN, PROPS_BY_CN, STATUS_CN, valTxt,
+  FIELD_CN, OP_PROPS_CN, PROPS_BY_CN, STATUS_CN, valTxt, relTime,
 } from '../core/labels.js';
 
 let pendingMap = {};
@@ -58,7 +58,10 @@ export async function loadPending() {
     <div class="detail">
       <h3>${esc(p.pr_id)} <span class="badge pending" title="${esc(p.op)}">${esc(OP_PROPS_CN[p.op] || p.op)}</span></h3>
       ${body}
-      <div class="row"><b>提案时间</b>${esc(p.proposed_at)}；执行者 ${esc(p.actor_name || PROPS_BY_CN[p.proposed_by] || p.proposed_by)}${p.actor_id && p.actor_name && p.actor_id !== 'admin' ? ' · ' + esc(p.actor_id) : ''}${p.via === 'mcp' ? ' · 经 MCP' : ''}</div>
+      ${p.actor_name
+        ? `<div class="row"><b>执行者</b>${esc(p.actor_name)}${p.actor_id && p.actor_id !== 'admin' ? ' · ' + esc(p.actor_id) : ''} · ${esc(relTime(p.proposed_at))} · <a href="javascript:void(0)" style="color:var(--accent)" data-action="agents:view-records" data-agent="${esc(p.actor_id || '')}">查看记录</a>${p.via === 'mcp' ? ' · 经 MCP' : ''}</div>`
+        : `<div class="row"><b>执行者</b><span style="color:var(--sub)">${esc(PROPS_BY_CN[p.proposed_by] || p.proposed_by || 'agent')}（旧记录）</span></div>`}
+      <div class="row"><b>提案时间</b>${esc(p.proposed_at)}（${esc(relTime(p.proposed_at))}）</div>
       ${p.reason ? `<div class="row"><b>理由</b>${esc(p.reason)}</div>` : ''}
       <div class="row" style="margin-top:8px">
         <button class="btn ok" data-action="pending:approve" data-pr="${esc(p.pr_id)}">批准</button>
