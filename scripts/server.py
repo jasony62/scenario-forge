@@ -722,7 +722,10 @@ class Handler(BaseHTTPRequestHandler):
                 args += ["--offset", q["offset"]]
             return self._send(*self._forge(args))
         if path == "/api/pending":
-            return self._send(*self._forge(pa + ["pending"]))
+            args = pa + ["pending"]
+            if q.get("status"):
+                args += ["--status", q["status"]]
+            return self._send(*self._forge(args))
         if path == "/api/demands":
             return self._send(*self._forge(pa + ["demands"]))
         if path == "/api/reports":
@@ -861,8 +864,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(body) if body else {}
         except json.JSONDecodeError:
             return self._err("VALIDATION", "请求体不是合法 JSON")
-        self._q, self._payload, self._ev = {}, payload, None
-        proj = self._project_of({}, payload)
+        # 查询串在 POST 也生效（与 GET 同口径：体 project > 查询串 project > default），
+        # 否则 /api/propose?project=x 会静默落默认项目
+        self._q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        self._payload, self._ev = payload, None
+        proj = self._project_of(self._q, payload)
         pa = project_arg(proj)
         path = u.path
 
@@ -1008,6 +1014,9 @@ class Handler(BaseHTTPRequestHandler):
                 args += ["--note", payload["note"]]
             if payload.get("client_ref"):
                 args += ["--client-ref", payload["client_ref"]]
+            if payload.get("confirm") is True or \
+                    str(payload.get("confirm", "")).lower() in ("true", "1", "yes", "on"):
+                args += ["--confirm"]
             return self._send(*self._forge(args))
         if path == "/api/build-suite":
             args = pa + ["build-suite"]

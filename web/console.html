@@ -83,7 +83,13 @@
   </section>
 
   <section class="panel" id="p-pending">
-    <div class="hint">变更申请（新建/改/删/合并等）由智能体或人在场景库页提交，落在待审区；人批准后入库并记台账，驳回必填理由。本页即审批闸门。</div>
+    <div class="hint">变更申请（新建/改/删/淘/合并等）由智能体或人在场景库页提交，落在待审区；人批准后入库并记台账，驳回必填理由。本页即审批闸门，四个子标签覆盖全部记录：待审、自动生效、已通过、已驳回（历史可查全量内容与审批结论）。</div>
+    <div class="toolbar subtabs" id="pending-subtabs" role="tablist" aria-label="待审变更子标签">
+      <button class="btn on" id="pending-tab-pending" role="tab" data-action="pending:tab" data-tab="pending">待审 (0)</button>
+      <button class="btn" id="pending-tab-auto" role="tab" data-action="pending:tab" data-tab="auto">自动生效 (0)</button>
+      <button class="btn" id="pending-tab-approved" role="tab" data-action="pending:tab" data-tab="approved">已通过 (0)</button>
+      <button class="btn" id="pending-tab-rejected" role="tab" data-action="pending:tab" data-tab="rejected">已驳回 (0)</button>
+    </div>
     <div id="pending-list"></div>
   </section>
 

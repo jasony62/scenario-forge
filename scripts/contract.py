@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -21,7 +21,7 @@ ERROR_CODES = {
     "MISSING_FIELD": {"http": 400, "desc": "缺少必填参数/字段，details.missing 给出缺失项"},
     "VALIDATION": {"http": 400, "desc": "参数格式或业务规则校验未通过，details 给出修正提示"},
     "NOT_FOUND": {"http": 404, "desc": "项目/场景/提案/需求卡/场景集/路径不存在"},
-    "CONFLICT": {"http": 409, "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删"},
+    "CONFLICT": {"http": 409, "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删、存在未关闭等价场景集（details 带 existing_suite_id/existing_status/fingerprint）"},
     "UNAUTHORIZED": {"http": 401, "desc": "未提供凭据或凭据无效：令牌缺失/停用/过期/轮换后失效；开启 --token 时无凭据访问"},
     "FORBIDDEN_SCOPE": {"http": 403, "desc": "智能体越权：目标项目不在其 scope，或工具所属能力组未被授予（details 给出 project/allowed）"},
     "HUMAN_ONLY": {"http": 403, "desc": "人专属操作（审批、删除项目/画像/需求卡），任何令牌均不可调用，须人在控制台执行"},
@@ -586,8 +586,15 @@ ENDPOINTS = [
      "returns": ["project", "total", "count", "offset", "limit", "truncated", "entries"],
      "errors": ["NOT_FOUND"]},
     {"id": "pending", "method": "GET", "path": "/api/pending", "capability": "pending",
-     "summary": "待审提案（带全量内容供审核判断）", "params": {"query": Q_PROJECT},
-     "returns": ["project", "count", "pending"], "errors": ["NOT_FOUND"]},
+     "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态过滤；"
+                "带全量内容与审批人/审批时间/驳回理由",
+     "params": {"query": {**Q_PROJECT,
+                          "status": {"type": "string", "required": False,
+                                     "desc": "pending（默认，含自动生效）｜auto_approved｜approved｜rejected｜all",
+                                     "enum": ["pending", "auto_approved", "approved",
+                                              "rejected", "all"]}}},
+     "returns": ["project", "status", "count", "pending", "auto_count", "auto",
+                 "history_count", "history", "counts"], "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "demands", "method": "GET", "path": "/api/demands", "capability": "demands",
      "summary": "需求卡与状态分布", "params": {"query": Q_PROJECT},
      "returns": ["project", "count", "by_status", "demands"], "errors": ["NOT_FOUND"]},
@@ -693,13 +700,15 @@ ENDPOINTS = [
      "returns": ["ok", "pr_id", "status", "ledger_event"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT"]},
     {"id": "build-suite", "method": "POST", "path": "/api/build-suite",
-     "capability": "build-suite", "summary": "按规则组卷（支持 client_ref 幂等）",
+     "capability": "build-suite",
+     "summary": "按规则组卷（支持 client_ref 幂等；存在未关闭等价卷返回 CONFLICT/409，"
+                "details 含 existing_suite_id/existing_status/fingerprint；已关闭等价卷允许跨轮复测）",
      "params": {"body": {**Q_PROJECT,
                          "iteration_ref": {"type": "string", "required": False},
                          "client_ref": {"type": "string", "required": False}}},
      "returns": ["ok", "suite_id", "members", "cap", "over_cap", "persona_unmet",
-                 "empty_cells", "duplicate", "ledger_event"],
-     "errors": ["NOT_FOUND", "VALIDATION"]},
+                 "empty_cells", "duplicate", "ledger_event", "build_mode", "fingerprint"],
+     "errors": ["NOT_FOUND", "VALIDATION", "CONFLICT"]},
     {"id": "derive", "method": "POST", "path": "/api/derive", "capability": "derive",
      "summary": "派生需求卡（重复派生返回已有需求卡，不重复建）",
      "params": {"body": {**Q_PROJECT, "suite_id": {"type": "string", "required": True},
@@ -714,14 +723,19 @@ ENDPOINTS = [
      "returns": ["ok", "demand", "from", "status", "ledger_event"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT", "VALIDATION"]},
     {"id": "custom-suite", "method": "POST", "path": "/api/custom-suite", "capability": "custom-suite",
-     "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构",
+     "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构。"
+                "30 分钟滑窗内相同成员指纹再次提交返回 CONFLICT/409（details.confirm_required=true，"
+                "含既有卷编号），带 confirm=true 或新 client_ref 二次确认后放行",
      "params": {"body": {**Q_PROJECT,
                           "scenario_ids": {"type": "array", "items": {"type": "string"},
                                            "required": True, "desc": "入选场景编号列表"},
                           "iteration_ref": {"type": "string", "required": False},
                           "note": {"type": "string", "required": False, "desc": "特卷说明"},
-                          "client_ref": {"type": "string", "required": False, "desc": "幂等键"}}},
-     "returns": ["ok", "suite_id", "members", "build_mode", "non_active", "ledger_event"],
+                          "client_ref": {"type": "string", "required": False, "desc": "幂等键"},
+                          "confirm": {"type": "boolean", "required": False,
+                                      "desc": "二次确认：30 分钟滑窗内已组过同成员特卷时确认继续"}}},
+     "returns": ["ok", "suite_id", "members", "build_mode", "non_active", "ledger_event",
+                 "fingerprint"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"]},
     {"id": "report", "method": "POST", "path": "/api/report", "capability": "report",
      "summary": "评估回写（一卷一卡）：demand_id 对应卷级卡，evidence.scenario_evals 逐场景评分（须覆盖卡内全部场景），"

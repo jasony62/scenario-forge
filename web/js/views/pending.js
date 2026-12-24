@@ -1,26 +1,156 @@
-// 待审变更面板：审核全量内容展示（不盲批）、批准/驳回（分页）
+// 待审变更面板：审核全量内容展示（不盲批）、批准/驳回（分页）；自动生效子标签只读可检索
 import { $, esc } from '../core/dom.js';
 import { api, apiPost } from '../core/api.js';
 import { modal } from '../core/modal.js';
 import { toast } from '../core/toast.js';
-import { paginate } from '../core/pagination.js';
+import { PAGES, paginate } from '../core/pagination.js';
 import { registerAction } from '../core/actions.js';
+import { navigateTo } from '../core/router.js';
 import {
   FIELD_CN, OP_PROPS_CN, PROPS_BY_CN, STATUS_CN, valTxt, relTime,
 } from '../core/labels.js';
 
 let pendingMap = {};
 let scenarioMapReady = {};
+let activeTab = 'pending';
+let autoFilters = { kw: '', op: '' };
 
-export async function loadPending() {
-  const [j, sj] = await Promise.all([api('/api/pending'), api('/api/scenarios')]);
+const fmtTs = ts => {
+  const s = String(ts || '');
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : (s || '—');
+};
+const truncTxt = (s, n) => {
+  const t = String(s || '');
+  return t.length > n ? t.slice(0, n) + '…' : t;
+};
+
+// 子标签：待审 / 自动生效 / 已通过 / 已驳回（历史可查，四类都在 pending/ 里）
+const TAB_KEYS = ['pending', 'auto', 'approved', 'rejected'];
+const STATUS_BY_TAB = { pending: 'pending', auto: 'auto_approved', approved: 'approved', rejected: 'rejected' };
+const TABS = [
+  { key: 'pending', id: 'pending-tab-pending', text: n => `待审 (${n})`, pick: (c, j) => c.pending ?? j.count ?? 0 },
+  { key: 'auto', id: 'pending-tab-auto', text: n => `自动生效 (${n})`, pick: (c, j) => c.auto_approved ?? j.auto_count ?? 0 },
+  { key: 'approved', id: 'pending-tab-approved', text: n => `已通过 (${n})`, pick: c => c.approved ?? 0 },
+  { key: 'rejected', id: 'pending-tab-rejected', text: n => `已驳回 (${n})`, pick: c => c.rejected ?? 0 },
+];
+
+function renderPendingTabs(j) {
+  const counts = j.counts || {};
+  TABS.forEach(t => {
+    const el = $('#' + t.id);
+    if (!el) return;
+    el.textContent = t.text(t.pick(counts, j));
+    el.classList.toggle('on', activeTab === t.key);
+  });
+}
+
+function renderAutoList(j, wrap) {
+  const all = Array.isArray(j.auto) ? j.auto.slice() : [];
+  all.sort((a, b) => {
+    const ta = String(a.created_at || a.proposed_at || '');
+    const tb = String(b.created_at || b.proposed_at || '');
+    return tb.localeCompare(ta) || String(b.pr_id || '').localeCompare(String(a.pr_id || ''));
+  });
+  const ops = [...new Set(all.map(a => a.op).filter(Boolean))];
+  if (autoFilters.op && !ops.includes(autoFilters.op)) autoFilters.op = '';
+  const kw = autoFilters.kw;
+  const kwLow = kw.toLowerCase();
+  const filtered = all.filter(a => {
+    if (autoFilters.op && a.op !== autoFilters.op) return false;
+    if (!kwLow) return true;
+    return [a.pr_id, a.scenario_id, a.op, OP_PROPS_CN[a.op] || '',
+      a.reason, a.client_ref, a.ledger_event]
+      .some(v => String(v || '').toLowerCase().includes(kwLow));
+  });
+  const headHtml = `
+    <div class="hint" style="margin-top:0">低影响提案（如追加失败模式）按规则自动生效，无需审批；完整审计见台账。</div>
+    <div class="toolbar">
+      <select id="pending-auto-op" title="按操作类型过滤">
+        <option value="">全部操作类型</option>
+        ${ops.map(o => `<option value="${esc(o)}"${o === autoFilters.op ? ' selected' : ''}>${esc(OP_PROPS_CN[o] || o)}（${esc(o)}）</option>`).join('')}
+      </select>
+      <input type="text" id="pending-auto-search" placeholder="检索：场景 id / 提案号 / op 类型" value="${esc(kw)}"
+        style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:240px">
+      <span class="hint" style="margin:0">当前筛选 ${filtered.length} / ${all.length} 条 · 点行展开完整提案内容</span>
+    </div>`;
+  const renderRows = list => `<table><tr><th>提案号</th><th>时间</th><th>操作类型</th><th>目标对象</th><th>理由</th><th>幂等键</th><th>台账事件</th></tr>` +
+    list.map(a => {
+      const target = a.scenario_id || '';
+      const rowId = `pending-auto-detail-${esc(a.pr_id || '')}`;
+      const payload = a.payload || a;
+      const reason = a.reason || '';
+      const clientRef = a.client_ref || '';
+      const ledgerEv = a.ledger_event || '';
+      const targetCell = target
+        ? `<a href="javascript:void(0)" style="color:var(--accent)" data-action="scenario:detail" data-scenario="${esc(target)}">${esc(target)}</a>`
+        : '—';
+      return `<tr class="auto-row" data-action="pending:auto-expand" data-row="${esc(rowId)}">
+        <td style="white-space:nowrap"><b>${esc(a.pr_id || '')}</b></td>
+        <td style="white-space:nowrap" title="${esc(a.created_at || a.proposed_at || '')}">${esc(fmtTs(a.created_at || a.proposed_at))}</td>
+        <td style="white-space:nowrap"><span class="badge auto_approved" title="${esc(a.op || '')}">${esc(OP_PROPS_CN[a.op] || a.op || '')}</span><div style="font-size:11px;color:var(--sub)">${esc(a.op || '')}</div></td>
+        <td style="white-space:nowrap">${targetCell}</td>
+        <td title="${esc(reason)}">${esc(truncTxt(reason, 70))}</td>
+        <td title="${esc(clientRef)}" style="font-size:12px;color:var(--sub);white-space:nowrap">${clientRef ? esc(truncTxt(clientRef, 18)) : '—'}</td>
+        <td style="white-space:nowrap">${ledgerEv
+          ? `<a href="javascript:void(0)" style="color:var(--accent)" data-action="pending:open-ledger" data-event="${esc(ledgerEv)}">${esc(ledgerEv)}</a>`
+          : '<span style="color:var(--sub)">—</span>'}</td>
+      </tr>
+      <tr class="auto-detail" id="${esc(rowId)}" style="display:none">
+        <td colspan="7">
+          <div class="hint" style="margin:0 0 4px">完整提案内容（payload 原文）</div>
+          <pre class="mono auto-payload">${esc(JSON.stringify(payload, null, 2))}</pre>
+        </td>
+      </tr>`;
+    }).join('') + '</table>';
+  paginate({ items: filtered, pageKey: 'pending-auto',
+    render: renderRows, wrap, total: filtered.length, headHtml,
+    emptyHtml: `<div class="empty-note">${all.length ? '无匹配的自动生效提案（换筛选项或清空检索框）。' : '暂无自动生效的提案。'}</div>`,
+    onPageChange: () => loadPending() });
+  const opSel = $('#pending-auto-op');
+  if (opSel) {
+    opSel.onchange = () => {
+      autoFilters.op = opSel.value;
+      PAGES['pending-auto'] = 1;
+      loadPending();
+    };
+  }
+  const search = $('#pending-auto-search');
+  if (search) {
+    search.oninput = () => { autoFilters.kw = search.value.trim(); };
+    search.onkeydown = e => {
+      if (e.key === 'Enter') {
+        autoFilters.kw = search.value.trim();
+        PAGES['pending-auto'] = 1;
+        loadPending();
+      }
+    };
+  }
+}
+
+export async function loadPending(params) {
+  if (params) {
+    const tab = params.tab || params.sub;
+    if (TAB_KEYS.includes(tab)) activeTab = tab;
+  }
+  const statusQ = encodeURIComponent(STATUS_BY_TAB[activeTab] || 'pending');
+  const [j, sj] = await Promise.all([
+    api('/api/pending?status=' + statusQ),
+    api('/api/scenarios'),
+  ]);
   const S_MAP = {};
   (sj.scenarios || []).forEach(s => { S_MAP[s.id] = s; });
   pendingMap = Object.fromEntries((j.pending || []).map(x => [x.pr_id, x]));
   scenarioMapReady = S_MAP;
+  renderPendingTabs(j);
   const wrap = $('#pending-list');
-  if (!j.count) { wrap.innerHTML = `<div class="empty-note">没有待审的变更申请。</div>`; return; }
-  const cardOf = p => {
+  if (activeTab === 'auto') {
+    renderAutoList(j, wrap);
+    return;
+  }
+  const isHistory = activeTab === 'approved' || activeTab === 'rejected';
+  // 卡片渲染：待审与历史共用（历史模式不渲染审批按钮，改显审批结论）
+  const cardOf = (p, history) => {
     const target = p.scenario_id || (p.scenario && p.scenario.id) || '';
     const targetHtml = target
       ? `<div class="row"><b>目标场景</b><a href="javascript:void(0)" style="color:var(--accent)" data-action="scenario:detail" data-scenario="${esc(target)}">${esc(target)}</a>${target && !S_MAP[target] ? ' <span style="color:var(--sub)">(待新建)</span>' : ''}</div>` : '';
@@ -50,28 +180,46 @@ export async function loadPending() {
     } else if (p.new_status) {
       body = `${targetHtml}
         <div class="row"><b>新状态</b>${esc(STATUS_CN[p.new_status] || p.new_status)}</div>`;
+    } else if (p.op === 'deprecate') {
+      body = `${targetHtml}
+        <div class="row"><b>操作</b>软淘汰（状态置为已淘汰 deprecated，保留可查、不可组卷）</div>`;
     } else if (p.target_scenario_id) {
       body = `${targetHtml}
         <div class="row"><b>合并目标</b>${esc(p.target_scenario_id)}（源 ${esc(p.scenario_id)} 标记已淘汰）</div>`;
     }
     return `
     <div class="detail">
-      <h3>${esc(p.pr_id)} <span class="badge pending" title="${esc(p.op)}">${esc(OP_PROPS_CN[p.op] || p.op)}</span></h3>
+      <h3>${esc(p.pr_id)} <span class="badge pending" title="${esc(p.op)}">${esc(OP_PROPS_CN[p.op] || p.op)}</span>${history
+        ? ` <span class="badge ${esc(p.status)}">${p.status === 'approved' ? '已通过' : '已驳回'}</span>` : ''}</h3>
       ${body}
+      ${history
+        ? `<div class="row"><b>审批结果</b><span class="badge ${esc(p.status)}">${p.status === 'approved' ? '已通过（已入活库）' : '已驳回（未入活库）'}</span> · ${esc(fmtTs(p.decided_at))}（${esc(relTime(p.decided_at))}） · 审批人 ${esc(p.decided_by === 'human' ? '人' : (p.decided_by || '人'))}</div>
+      ${p.reject_reason ? `<div class="row"><b>驳回理由</b>${esc(p.reject_reason)}</div>` : ''}` : ''}
       ${p.actor_name
         ? `<div class="row"><b>执行者</b>${esc(p.actor_name)}${p.actor_id && p.actor_id !== 'admin' ? ' · ' + esc(p.actor_id) : ''} · ${esc(relTime(p.proposed_at))} · <a href="javascript:void(0)" style="color:var(--accent)" data-action="agents:view-records" data-agent="${esc(p.actor_id || '')}">查看记录</a>${p.via === 'mcp' ? ' · 经 MCP' : ''}</div>`
         : `<div class="row"><b>执行者</b><span style="color:var(--sub)">${esc(PROPS_BY_CN[p.proposed_by] || p.proposed_by || 'agent')}（旧记录）</span></div>`}
       <div class="row"><b>提案时间</b>${esc(p.proposed_at)}（${esc(relTime(p.proposed_at))}）</div>
       ${p.reason ? `<div class="row"><b>理由</b>${esc(p.reason)}</div>` : ''}
-      <div class="row" style="margin-top:8px">
+      ${history ? '' : `<div class="row" style="margin-top:8px">
         <button class="btn ok" data-action="pending:approve" data-pr="${esc(p.pr_id)}">批准</button>
         <button class="btn no" data-action="pending:reject" data-pr="${esc(p.pr_id)}" style="margin-left:8px">驳回</button>
-      </div>
+      </div>`}
     </div>`;
   };
-  paginate({ items: j.pending, pageKey: 'pending',
-    render: list => list.map(cardOf).join(''), wrap, total: j.count,
-    onPageChange: () => loadPending() });
+  const items = isHistory ? (j.history || []) : (j.pending || []);
+  if (!items.length) {
+    wrap.innerHTML = `<div class="empty-note">${isHistory
+      ? `暂无${activeTab === 'approved' ? '已通过' : '已驳回'}的提案记录。`
+      : '没有待审的变更申请。'}</div>`;
+    return;
+  }
+  const headHtml = isHistory
+    ? `<div class="hint" style="margin-top:0">历史记录：${activeTab === 'approved'
+        ? '已通过（已入活库，可点目标场景回看）' : '已驳回（未入活库，驳回理由可据此复议）'}，共 ${items.length} 条，按审批时间倒序；完整内容与提案理由同样可查。</div>`
+    : '';
+  paginate({ items, pageKey: isHistory ? 'pending-' + activeTab : 'pending',
+    render: list => list.map(x => cardOf(x, isHistory)).join(''), wrap, total: items.length,
+    headHtml, onPageChange: () => loadPending() });
 }
 
 async function actApprove(pr) {
@@ -93,13 +241,19 @@ async function actApprove(pr) {
       rows.push(`<div class="row"><b>追加失败模式</b>${esc(p.failure_mode)}</div>`);
     } else if (p.new_status) {
       rows.push(`<div class="row"><b>新状态</b>${esc(STATUS_CN[p.new_status] || p.new_status)}</div>`);
+    } else if (p.op === 'deprecate') {
+      rows.push(`<div class="row"><b>新状态</b>${esc(STATUS_CN.deprecated)}（deprecated）</div>`);
     } else if (p.target_scenario_id) {
       rows.push(`<div class="row"><b>合并</b>${esc(p.scenario_id)} → ${esc(p.target_scenario_id)}（源场景标记已淘汰）</div>`);
     }
     if (p.reason) rows.push(`<div class="row"><b>提案理由</b>${esc(p.reason)}</div>`);
-    const risky = p.op === 'delete_scenario' || p.op === 'merge_scenarios' || p.op === 'status_change';
+    const riskyOps = ['delete_scenario', 'merge', 'merge_scenarios', 'status_change', 'deprecate'];
+    const risky = riskyOps.includes(p.op);
+    const riskyCn = p.op === 'delete_scenario' ? '物理删除'
+      : (p.op === 'merge' || p.op === 'merge_scenarios') ? '合并'
+      : p.op === 'deprecate' ? '软淘汰' : '状态变更';
     summary = `<div style="border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin-bottom:10px;background:#fff">${rows.filter(Boolean).join('')}</div>` +
-      (risky ? `<div style="color:var(--warn);font-size:12.5px;margin-bottom:10px">⚠️ 这是${p.op === 'delete_scenario' ? '物理删除' : p.op === 'merge_scenarios' ? '合并' : '状态变更'}提案：批准后立即生效且不可撤销（台账留痕）。</div>` : '');
+      (risky ? `<div style="color:var(--warn);font-size:12.5px;margin-bottom:10px">⚠️ 这是${riskyCn}提案：批准后立即生效且不可撤销（台账留痕）。</div>` : '');
   } else {
     summary = `<div style="color:var(--sub);font-size:12.5px;margin-bottom:10px">（提案摘要未加载，请回列表确认内容后再批准）</div>`;
   }
@@ -129,5 +283,17 @@ async function actReject(pr) {
   } catch (e) { toast('驳回失败：' + e.message); }
 }
 
+registerAction('pending:tab', d => {
+  activeTab = TAB_KEYS.includes(d.tab) ? d.tab : 'pending';
+  return loadPending();
+});
+registerAction('pending:auto-expand', (d, el) => {
+  const detail = document.getElementById(d.row);
+  if (!detail) return;
+  const open = detail.style.display === 'none';
+  detail.style.display = open ? '' : 'none';
+  el.classList.toggle('expanded', open);
+});
+registerAction('pending:open-ledger', d => navigateTo('ledger', { params: { event: d.event || '' } }));
 registerAction('pending:approve', d => actApprove(d.pr));
 registerAction('pending:reject', d => actReject(d.pr));

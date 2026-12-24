@@ -258,12 +258,15 @@ TOOLS = [
     },
     {
         "name": "sf_pending",
-        "description": "列出待审提案（含全量内容：场景卡字段/修改对照等，供审核判断，不盲批）。只读。"
-                       "返回 {project,count,pending}。",
+        "description": "列出提案清单（含全量内容：场景卡字段/修改对照等，供审核判断，不盲批）。只读。"
+                       "status 可选 pending（默认，含自动生效）| auto_approved | approved | rejected | all；"
+                       "返回 {project,status,count,pending,auto_count,auto,history_count,history,counts}。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
+            "status": _p("status", "pending（默认，含自动生效）| auto_approved | approved | rejected | all"),
         }},
-        "args": lambda kw: ["--project", kw.get("project") or "default", "pending"],
+        "args": lambda kw: (["--project", kw.get("project") or "default", "pending"]
+                            + (["--status", kw["status"]] if kw.get("status") else [])),
         "annotate": "read",
     },
     {
@@ -420,13 +423,16 @@ TOOLS = [
             "iteration_ref": _p("iteration_ref", "迭代标识（可选）"),
             "note": _p("note", "特卷说明（可选）"),
             "client_ref": _p("client_ref", "幂等键（可选）"),
+            "confirm": _p("confirm", "二次确认：30 分钟滑窗内同成员特卷确认继续（可选）"),
         }, "required": ["scenario_ids"]},
         "annotate": "write",
         "args": lambda kw: ["--project", kw.get("project") or "default", "custom-suite"]
                        + [x for s in kw["scenario_ids"] for x in ("--scenario", s)]
                        + (["--iteration-ref", kw["iteration_ref"]] if kw.get("iteration_ref") else [])
                        + (["--note", kw["note"]] if kw.get("note") else [])
-                       + (["--client-ref", kw["client_ref"]] if kw.get("client_ref") else []),
+                       + (["--client-ref", kw["client_ref"]] if kw.get("client_ref") else [])
+                       + (["--confirm"] if kw.get("confirm") is True or
+                          str(kw.get("confirm", "")).lower() in ("true", "1", "yes", "on") else []),
     },
     {
         "name": "sf_close_suite",
@@ -591,7 +597,8 @@ def _g(path, qfields=None, qbuilder=None):
         q = {"project": _pj(kw)}
         if qbuilder:
             q.update(qbuilder(kw))
-        q.update({k: v for k, v in (qfields or {}).items() if kw.get(v) not in (None, "")})
+        q.update({k: kw[v] for k, v in (qfields or {}).items()
+                  if kw.get(v) not in (None, "")})
         return q, None
     return build
 
@@ -629,7 +636,7 @@ TOOL_HTTP = {
         qbuilder=lambda kw: {"suite": kw.get("suite_id")})),
     "sf_ledger": ("GET", "/api/ledger", _g("/api/ledger",
         qbuilder=lambda kw: _pick(kw, limit="limit", offset="offset"))),
-    "sf_pending": ("GET", "/api/pending", _g("/api/pending")),
+    "sf_pending": ("GET", "/api/pending", _g("/api/pending", {"status": "status"})),
     "sf_demands": ("GET", "/api/demands", _g("/api/demands")),
     "sf_reports": ("GET", "/api/reports", _g("/api/reports",
         qbuilder=lambda kw: {"demand": kw.get("demand_id")} if kw.get("demand_id") else {})),
@@ -643,7 +650,7 @@ TOOL_HTTP = {
         {"iteration_ref": "iteration_ref", "client_ref": "client_ref"})),
     "sf_custom_suite": ("POST", "/api/custom-suite", _p_post("/api/custom-suite",
         {"scenario_ids": "scenario_ids", "iteration_ref": "iteration_ref",
-         "note": "note", "client_ref": "client_ref"})),
+         "note": "note", "client_ref": "client_ref", "confirm": "confirm"})),
     "sf_derive": ("POST", "/api/derive", _p_post("/api/derive", {"suite_id": "suite_id", "client_ref": "client_ref"})),
     "sf_demand_status": ("POST", "/api/demand-status", _p_post("/api/demand-status",
         {"demand_id": "demand_id", "to": "to", "actor": "actor"})),

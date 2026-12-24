@@ -1,5 +1,5 @@
 {
-  "version": "0.11.0",
+  "version": "0.11.1",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -18,7 +18,7 @@
     },
     "CONFLICT": {
       "http": 409,
-      "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删"
+      "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删、存在未关闭等价场景集（details 带 existing_suite_id/existing_status/fingerprint）"
     },
     "UNAUTHORIZED": {
       "http": 401,
@@ -91,7 +91,7 @@
       "MISSING_FIELD": "缺少必填参数/字段，details.missing 给出缺失项",
       "VALIDATION": "参数格式或业务规则校验未通过，details 给出修正提示",
       "NOT_FOUND": "项目/场景/提案/需求卡/场景集/路径不存在",
-      "CONFLICT": "状态冲突：重复提交、重复批准、已终态、被引用不可删",
+      "CONFLICT": "状态冲突：重复提交、重复批准、已终态、被引用不可删、存在未关闭等价场景集（details 带 existing_suite_id/existing_status/fingerprint）",
       "UNAUTHORIZED": "未提供凭据或凭据无效：令牌缺失/停用/过期/轮换后失效；开启 --token 时无凭据访问",
       "FORBIDDEN_SCOPE": "智能体越权：目标项目不在其 scope，或工具所属能力组未被授予（details 给出 project/allowed）",
       "HUMAN_ONLY": "人专属操作（审批、删除项目/画像/需求卡），任何令牌均不可调用，须人在控制台执行",
@@ -509,7 +509,7 @@
     }
   },
   "capabilities": {
-    "version": "0.11.0",
+    "version": "0.11.1",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -1102,23 +1102,42 @@
       "method": "GET",
       "path": "/api/pending",
       "capability": "pending",
-      "summary": "待审提案（带全量内容供审核判断）",
+      "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态过滤；带全量内容与审批人/审批时间/驳回理由",
       "params": {
         "query": {
           "project": {
             "type": "string",
             "required": false,
             "desc": "项目名，缺省 default"
+          },
+          "status": {
+            "type": "string",
+            "required": false,
+            "desc": "pending（默认，含自动生效）｜auto_approved｜approved｜rejected｜all",
+            "enum": [
+              "pending",
+              "auto_approved",
+              "approved",
+              "rejected",
+              "all"
+            ]
           }
         }
       },
       "returns": [
         "project",
+        "status",
         "count",
-        "pending"
+        "pending",
+        "auto_count",
+        "auto",
+        "history_count",
+        "history",
+        "counts"
       ],
       "errors": [
-        "NOT_FOUND"
+        "NOT_FOUND",
+        "VALIDATION"
       ]
     },
     {
@@ -1641,7 +1660,7 @@
       "method": "POST",
       "path": "/api/build-suite",
       "capability": "build-suite",
-      "summary": "按规则组卷（支持 client_ref 幂等）",
+      "summary": "按规则组卷（支持 client_ref 幂等；存在未关闭等价卷返回 CONFLICT/409，details 含 existing_suite_id/existing_status/fingerprint；已关闭等价卷允许跨轮复测）",
       "params": {
         "body": {
           "project": {
@@ -1668,11 +1687,14 @@
         "persona_unmet",
         "empty_cells",
         "duplicate",
-        "ledger_event"
+        "ledger_event",
+        "build_mode",
+        "fingerprint"
       ],
       "errors": [
         "NOT_FOUND",
-        "VALIDATION"
+        "VALIDATION",
+        "CONFLICT"
       ]
     },
     {
@@ -1757,7 +1779,7 @@
       "method": "POST",
       "path": "/api/custom-suite",
       "capability": "custom-suite",
-      "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构",
+      "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构。30 分钟滑窗内相同成员指纹再次提交返回 CONFLICT/409（details.confirm_required=true，含既有卷编号），带 confirm=true 或新 client_ref 二次确认后放行",
       "params": {
         "body": {
           "project": {
@@ -1786,6 +1808,11 @@
             "type": "string",
             "required": false,
             "desc": "幂等键"
+          },
+          "confirm": {
+            "type": "boolean",
+            "required": false,
+            "desc": "二次确认：30 分钟滑窗内已组过同成员特卷时确认继续"
           }
         }
       },
@@ -1795,7 +1822,8 @@
         "members",
         "build_mode",
         "non_active",
-        "ledger_event"
+        "ledger_event",
+        "fingerprint"
       ],
       "errors": [
         "MISSING_FIELD",
@@ -2354,7 +2382,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -2980,7 +3008,7 @@
       "/api/pending": {
         "get": {
           "operationId": "pending",
-          "summary": "待审提案（带全量内容供审核判断）",
+          "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态过滤；带全量内容与审批人/审批时间/驳回理由",
           "tags": [
             "pending"
           ],
@@ -2993,12 +3021,21 @@
                     "type": "object",
                     "x-returns": [
                       "project",
+                      "status",
                       "count",
-                      "pending"
+                      "pending",
+                      "auto_count",
+                      "auto",
+                      "history_count",
+                      "history",
+                      "counts"
                     ]
                   }
                 }
               }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3016,6 +3053,22 @@
                 "type": "string"
               },
               "description": "项目名，缺省 default"
+            },
+            {
+              "name": "status",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "auto_approved",
+                  "approved",
+                  "rejected",
+                  "all"
+                ]
+              },
+              "description": "pending（默认，含自动生效）｜auto_approved｜approved｜rejected｜all"
             }
           ]
         }
@@ -3199,7 +3252,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3320,7 +3373,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3383,7 +3436,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3657,7 +3710,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3813,7 +3866,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3990,7 +4043,7 @@
       "/api/build-suite": {
         "post": {
           "operationId": "build_suite",
-          "summary": "按规则组卷（支持 client_ref 幂等）",
+          "summary": "按规则组卷（支持 client_ref 幂等；存在未关闭等价卷返回 CONFLICT/409，details 含 existing_suite_id/existing_status/fingerprint；已关闭等价卷允许跨轮复测）",
           "tags": [
             "build-suite"
           ],
@@ -4010,7 +4063,9 @@
                       "persona_unmet",
                       "empty_cells",
                       "duplicate",
-                      "ledger_event"
+                      "ledger_event",
+                      "build_mode",
+                      "fingerprint"
                     ]
                   }
                 }
@@ -4021,6 +4076,9 @@
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
             },
             "default": {
               "description": "结构化错误：见 components.schemas.Error"
@@ -4147,7 +4205,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4197,7 +4255,7 @@
       "/api/custom-suite": {
         "post": {
           "operationId": "custom_suite",
-          "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构",
+          "summary": "人工特卷：自选场景清单成卷（不经规则）；场景须存在且非淘汰，与规则卷同构。30 分钟滑窗内相同成员指纹再次提交返回 CONFLICT/409（details.confirm_required=true，含既有卷编号），带 confirm=true 或新 client_ref 二次确认后放行",
           "tags": [
             "custom-suite"
           ],
@@ -4214,14 +4272,15 @@
                       "members",
                       "build_mode",
                       "non_active",
-                      "ledger_event"
+                      "ledger_event",
+                      "fingerprint"
                     ]
                   }
                 }
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4259,6 +4318,10 @@
                     "client_ref": {
                       "type": "string",
                       "description": "幂等键"
+                    },
+                    "confirm": {
+                      "type": "boolean",
+                      "description": "二次确认：30 分钟滑窗内已组过同成员特卷时确认继续"
                     }
                   },
                   "additionalProperties": false,
@@ -4302,7 +4365,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4752,7 +4815,7 @@
               }
             },
             "400": {
-              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
             },
             "401": {
               "description": "UNAUTHORIZED: UNAUTHORIZED"
@@ -5416,7 +5479,7 @@
         }
       }
     },
-    "x-sf-version": "0.11.0",
+    "x-sf-version": "0.11.1",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -5433,7 +5496,7 @@
       },
       "CONFLICT": {
         "http": 409,
-        "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删"
+        "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删、存在未关闭等价场景集（details 带 existing_suite_id/existing_status/fingerprint）"
       },
       "UNAUTHORIZED": {
         "http": 401,
@@ -5506,7 +5569,7 @@
         "MISSING_FIELD": "缺少必填参数/字段，details.missing 给出缺失项",
         "VALIDATION": "参数格式或业务规则校验未通过，details 给出修正提示",
         "NOT_FOUND": "项目/场景/提案/需求卡/场景集/路径不存在",
-        "CONFLICT": "状态冲突：重复提交、重复批准、已终态、被引用不可删",
+        "CONFLICT": "状态冲突：重复提交、重复批准、已终态、被引用不可删、存在未关闭等价场景集（details 带 existing_suite_id/existing_status/fingerprint）",
         "UNAUTHORIZED": "未提供凭据或凭据无效：令牌缺失/停用/过期/轮换后失效；开启 --token 时无凭据访问",
         "FORBIDDEN_SCOPE": "智能体越权：目标项目不在其 scope，或工具所属能力组未被授予（details 给出 project/allowed）",
         "HUMAN_ONLY": "人专属操作（审批、删除项目/画像/需求卡），任何令牌均不可调用，须人在控制台执行",
@@ -6254,7 +6317,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.11.0",
+      "version": "0.11.1",
       "contract_version": "1.0",
       "matrix": [
         {

@@ -18,7 +18,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 57 + server 21 + agents 13 + mcp_http 19 + mcp 13 + contract 9 = 132）
+# 4. 全量单元测试（forge 57 + server 24 + agents 13 + mcp_http 20 + mcp 13 + contract 9 = 136）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -43,7 +43,7 @@ python3 scripts/acceptance.py --project default
 | 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具（元工具单独对账）、落盘 api-schema.json 与代码同源（防漂移） |
 | 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，18 项 |
 
-统一入口 `python3 tests/run_tests.py`（132 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（136 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -152,7 +152,7 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 | 分组 | 工具 |
 |---|---|
 | 自省（接入第一步） | sf_contract（完整契约）/ sf_enums（枚举+状态机） |
-| 只读（read 组，16） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_demand_detail / sf_personas / sf_grid / sf_suite_detail / sf_ledger / sf_pending / sf_demands / sf_reports / sf_rubrics … |
+| 只读（read 组，16） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_demand_detail / sf_personas / sf_grid / sf_suite_detail / sf_ledger / sf_pending（含 status）/ sf_demands / sf_reports / sf_rubrics … |
 | 初始化写入（scenario_edit 组） | sf_add_persona / sf_update_persona / sf_set_grid / sf_init_rubric / sf_propose |
 | 组卷关卷（suite 组） | sf_build_suite / sf_custom_suite / sf_close_suite |
 | 需求卡流转（demand 组） | sf_derive / sf_demand_status |
@@ -192,7 +192,7 @@ scenario-forge/
     mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
-  tests/                   # 132 用例：forge / server / agents / mcp_http / mcp / contract
+  tests/                   # 136 用例：forge / server / agents / mcp_http / mcp / contract
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
   web/
@@ -250,7 +250,7 @@ merge / deprecate）必须经人批准。哪些自动，规则文件说了算，
 | `rename-project --old A --new B` | 重命名项目（default 不可改名） | 维护者 |
 | `delete-project --name X --confirm X` | 删除项目（不可恢复，default 不可删，未关闭场景集拒删） | 维护者 |
 | `propose --json '{...}'` | 新建提案（七字段校验，缺字段拒收） | 场景管理智能体 |
-| `pending` | 列出待审提案 | 人 / Web |
+| `pending` | 列出提案（待审/已通过/已驳回/自动生效，`--status` 过滤） | 人 / Web |
 | `list --status active [--limit N --offset M]` | 按状态过滤活库（并置画像名/任务轴名，支持分页） | 只读 |
 | `personas` / `grid` | 画像清单 / 网格原文 | 只读 |
 | `scenario-detail --scenario SC-x` | 场景详情（卡+画像+判据+台账+场景集） | 只读 |
@@ -329,5 +329,9 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
   Mcp-Session-Id 会话与 `?stateless=1` 无状态模式，DELETE 结束会话）；工具表与 scope/事件日志复用既有单点
   （tools/call 回环调用 /api/*，`via=mcp-http`）；控制台「接入配置」新增「HTTP 远程」Tab 与接入包 2.2 节；
   未开 `--token` 时 /mcp 仅本机可连；契约升 0.11.0（`x-sf-mcp-http` 随 OpenAPI 下发），测试 132 用例全过
+- v0.11.1（本次）：待审变更页支持全部历史——`/api/pending?status=`（pending/auto_approved/approved/rejected/all），
+  已通过/已驳回记录带全量内容 + 审批人/审批时间/驳回理由，四类计数随响应下发；
+  MCP `sf_pending` 同步 `status` 参数；顺手修两处：POST 也认查询串 `project`（否则 `?project=` 静默落默认项目）、
+  `_g()` 的 qfields 映射从「写死字段名」改为「取参数值」；测试 136 用例全过
 
 > AI生成

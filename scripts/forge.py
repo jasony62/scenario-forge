@@ -517,45 +517,122 @@ def cmd_propose(proj, args):
 
 # ---------------------------------------------------------------- pending / list
 
-def cmd_pending(proj, _args):
-    """待审提案列表：带全量内容（供人审核判断，不盲批）。"""
-    prs = []
+def _pr_item(pr, name_map, decision=None):
+    """提案文件 → 控制台可渲染条目（与状态无关）。
+
+    审核者要看的实质内容全量带上；decision 为已决提案补审批信息
+    （decided_at / decided_by / reject_reason），待审条目不带。
+    """
+    item = {"pr_id": pr["pr_id"], "op": pr["op"],
+            "status": pr.get("status", "pending"),
+            "proposed_at": pr.get("proposed_at", ""),
+            "proposed_by": pr.get("proposed_by", ""),
+            "actor_id": pr.get("actor_id", ""), "actor_name": pr.get("actor_name", ""),
+            "via": pr.get("via", ""),
+            "reason": pr.get("reason", ""),
+            "scenario_id": pr.get("scenario_id") or (pr.get("scenario") or {}).get("id", "")}
+    # 审核者要看的实质内容全量带上
+    if pr["op"] == "new_scenario":
+        sc = pr["scenario"]
+        item["scenario"] = {
+            "id": sc["id"],
+            "persona": f"{sc['persona_anchor']}（{name_map.get(sc['persona_anchor'], '')}）",
+            "task": sc["task"],
+            "expected_outcome": sc["expected_outcome"],
+            "failure_modes": sc["failure_modes"],
+            "acceptance_ref": sc["acceptance_ref"],
+            "status": sc["status"],
+            "task_axis": sc.get("task_axis", ""),
+        }
+    elif pr["op"] == "update_scenario":
+        item["changes"] = pr.get("changes", {})
+    elif pr["op"] == "append_failure_mode":
+        item["failure_mode"] = pr.get("failure_mode", "")
+        item["evidence_ref"] = pr.get("evidence_ref", "")
+    elif pr["op"] == "status_change":
+        item["new_status"] = pr.get("new_status", "")
+    elif pr["op"] == "merge":
+        item["target_scenario_id"] = pr.get("target_scenario_id", "")
+    # delete_scenario / deprecate：scenario_id + reason 已够
+    if decision:
+        item.update(decision)
+    return item
+
+
+PENDING_STATUSES = ("pending", "approved", "rejected", "auto_approved")
+
+
+def cmd_pending(proj, args):
+    """提案清单（历史可查），默认仍是「待审 + 自动生效」。
+
+    --status：pending（默认）｜auto_approved｜approved｜rejected｜all。
+    批准/驳回只改 status、不删文件，所以「待审变更」页能按状态回看全部历史
+    （含全量内容与审批人/审批时间/驳回理由）；四类计数随每次返回，供子标签用。
+    """
+    status = (getattr(args, "status", "") or "").strip()
+    if status and status != "all" and status not in PENDING_STATUSES:
+        die(f"未知 status：{status}", "VALIDATION",
+            {"allowed": ["all", *PENDING_STATUSES]})
+    want = ({"pending", "auto_approved"} if not status
+            else (set(PENDING_STATUSES) if status == "all" else {status}))
+    prs, autos, hist = [], [], []
+    counts = {k: 0 for k in PENDING_STATUSES}
     name_map = anchor_to_name_map(proj)
+    ledger_by_pr = {}
+    for e in load_ledger(proj):
+        if e.get("pr_id"):
+            ledger_by_pr[e["pr_id"]] = e
     for p in sorted(proj.pending.glob("PR-*.json")):
         pr = load_json(p)
-        if pr.get("status") != "pending":
-            continue
-        item = {"pr_id": pr["pr_id"], "op": pr["op"],
-                "proposed_at": pr["proposed_at"],
+        st = pr.get("status") or "pending"
+        counts[st] = counts.get(st, 0) + 1
+        if st == "auto_approved":
+            if "auto_approved" not in want:
+                continue
+            ev = ledger_by_pr.get(pr["pr_id"], {})
+            target = pr.get("scenario_id") or (pr.get("scenario") or {}).get("id") or ""
+            autos.append({
+                "pr_id": pr["pr_id"],
+                "op": pr["op"],
+                "created_at": pr.get("proposed_at") or pr.get("approved_at") or "",
+                "proposed_at": pr.get("proposed_at", ""),
+                "approved_at": pr.get("approved_at", ""),
                 "proposed_by": pr.get("proposed_by", ""),
-                "actor_id": pr.get("actor_id", ""), "actor_name": pr.get("actor_name", ""),
+                "actor_id": pr.get("actor_id") or ev.get("actor_id", ""),
+                "actor_name": pr.get("actor_name") or ev.get("actor_name", ""),
+                "via": pr.get("via") or ev.get("via", ""),
                 "reason": pr.get("reason", ""),
-                "scenario_id": pr.get("scenario_id") or pr.get("scenario", {}).get("id")}
-        # 审核者要看的实质内容全量带上
-        if pr["op"] == "new_scenario":
-            sc = pr["scenario"]
-            item["scenario"] = {
-                "id": sc["id"],
-                "persona": f"{sc['persona_anchor']}（{name_map.get(sc['persona_anchor'], '')}）",
-                "task": sc["task"],
-                "expected_outcome": sc["expected_outcome"],
-                "failure_modes": sc["failure_modes"],
-                "acceptance_ref": sc["acceptance_ref"],
-                "status": sc["status"],
-                "task_axis": sc.get("task_axis", ""),
-            }
-        elif pr["op"] == "update_scenario":
-            item["changes"] = pr.get("changes", {})
-        elif pr["op"] == "append_failure_mode":
-            item["failure_mode"] = pr.get("failure_mode", "")
-            item["evidence_ref"] = pr.get("evidence_ref", "")
-        elif pr["op"] == "status_change":
-            item["new_status"] = pr.get("new_status", "")
-        elif pr["op"] == "merge":
-            item["target_scenario_id"] = pr.get("target_scenario_id", "")
-        # delete_scenario / deprecate：scenario_id + reason 已够
-        prs.append(item)
-    print(json.dumps({"project": proj.name, "count": len(prs), "pending": prs},
+                "scenario_id": target,
+                "client_ref": pr.get("client_ref", ""),
+                "ledger_event": pr.get("ledger_event") or ev.get("event_id", ""),
+                "approval_required": "auto",
+                "auto_approved": True,
+                "failure_mode": pr.get("failure_mode", ""),
+                "evidence_ref": pr.get("evidence_ref", ""),
+                "payload": pr,
+            })
+            continue
+        if st == "pending":
+            if "pending" in want:
+                prs.append(_pr_item(pr, name_map))
+            continue
+        # approved / rejected → 历史记录（审批人、审批时间、驳回理由）
+        if st in want:
+            hist.append(_pr_item(pr, name_map, {
+                "decided_at": pr.get("approved_at") or pr.get("rejected_at") or "",
+                "decided_by": pr.get("approved_by") or pr.get("rejected_by") or "",
+                "reject_reason": pr.get("reject_reason", ""),
+            }))
+    autos.sort(key=lambda x: (x.get("created_at") or "", x.get("pr_id") or ""),
+               reverse=True)
+    hist.sort(key=lambda x: (x.get("decided_at") or "", x.get("pr_id") or ""),
+              reverse=True)
+    counts["total"] = sum(counts.values())
+    print(json.dumps({"project": proj.name, "status": status or "pending",
+                      "count": len(prs), "pending": prs,
+                      "auto_count": len(autos), "auto": autos,
+                      "history_count": len(hist), "history": hist,
+                      "counts": counts},
                      ensure_ascii=False, indent=2))
 
 
@@ -659,6 +736,45 @@ def cmd_scenario_detail(proj, args):
 
 
 # ---------------------------------------------------------------- build-suite
+
+CUSTOM_SUITE_CONFIRM_WINDOW = 30 * 60   # 人工特卷同成员确认滑窗（秒）
+
+
+def suite_fingerprint(rules_version, member_ids, build_mode):
+    """等价卷指纹：rules_version + 升序成员集合 + 组卷模式（rule|custom）。"""
+    ids = sorted({str(x) for x in member_ids if x})
+    rv = "" if rules_version is None else str(rules_version)
+    mode = build_mode or "rule"
+    return f"{mode}-{rv}:[{','.join(ids)}]:{mode}"
+
+
+def suite_build_mode(suite):
+    """旧规则卷没有 build_mode 字段，缺省按 rule 处理。"""
+    return suite.get("build_mode") or "rule"
+
+
+def suite_record_fingerprint(suite):
+    return suite_fingerprint(
+        suite.get("rules_version"),
+        [m.get("scenario_id") for m in suite.get("members", [])],
+        suite_build_mode(suite))
+
+
+def _suite_built_ts(path, suite):
+    raw = suite.get("built_at")
+    if raw:
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.astimezone()
+            return dt.timestamp()
+        except (ValueError, TypeError, OSError):
+            pass
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
 
 def recent_failures(proj, rounds=2, levels=None):
     """近 rounds 轮评估中产生指定等级失败的 scenario_id 集合（从台账读）。
@@ -786,6 +902,21 @@ def cmd_build_suite(proj, args):
     if not members:
         die("活库没有 active 场景，无可组之卷（先提场景并批准入库）", "CONFLICT")
 
+    # 等价卷防重（策略 A）：存在未关闭的等价卷拒绝新建；已关闭等价卷允许跨轮复测
+    fp = suite_fingerprint(rules.get("version"),
+                           [m["scenario_id"] for m in members], "rule")
+    open_match = None
+    for p in sorted(proj.suites.glob("SUITE-*.json")):
+        s = load_json(p)
+        if suite_record_fingerprint(s) == fp and s.get("status") != "closed":
+            open_match = s
+    if open_match:
+        die("存在未关闭的等价场景集", "CONFLICT", {
+            "existing_suite_id": open_match["suite_id"],
+            "existing_status": open_match.get("status"),
+            "fingerprint": fp,
+        })
+
     date = datetime.now().strftime("%Y%m%d")
     existing = [p.name for p in proj.suites.glob(f"SUITE-{date}-*.json")]
     suite_id = f"SUITE-{date}-{len(existing) + 1:02d}"
@@ -798,6 +929,8 @@ def cmd_build_suite(proj, args):
         "status": "built",
         "iteration_ref": args.iteration_ref or "",
         "empty_cells_hint": empty_cells[:10],
+        "build_mode": "rule",
+        "fingerprint": fp,
     }
     if cref:
         suite["client_ref"] = cref
@@ -814,7 +947,9 @@ def cmd_build_suite(proj, args):
                       "persona_unmet": unmet,
                       "duplicate": False,
                       "ledger_event": last_ev["event_id"] if last_ev else "",
-                      "empty_cells": len(empty_cells)}, ensure_ascii=False))
+                      "empty_cells": len(empty_cells),
+                      "build_mode": "rule", "fingerprint": fp},
+                     ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- derive
@@ -914,6 +1049,30 @@ def cmd_custom_suite(proj, args):
     if not members:
         die("自选清单为空", "VALIDATION")
     rules = load_json(proj.rules)
+    fp = suite_fingerprint(rules.get("version"),
+                           [m["scenario_id"] for m in members], "custom")
+    # 策略 C：30 分钟滑窗内同成员特卷给出确认提示；confirm=true 或带 client_ref 视为二次确认
+    confirm = bool(getattr(args, "confirm", False))
+    if not confirm and not cref:
+        now_ts = datetime.now(timezone.utc).timestamp()
+        recent = []
+        for p in sorted(proj.suites.glob("SUITE-*.json")):
+            s = load_json(p)
+            if suite_record_fingerprint(s) != fp:
+                continue
+            ts = _suite_built_ts(p, s)
+            if ts is not None and 0 <= now_ts - ts <= CUSTOM_SUITE_CONFIRM_WINDOW:
+                recent.append((ts, s))
+        if recent:
+            existing = max(recent, key=lambda x: (x[0], x[1].get("suite_id", "")))[1]
+            die(f"30 分钟内已组过相同成员的特卷 {existing['suite_id']}，确认继续？",
+                "CONFLICT", {
+                    "existing_suite_id": existing["suite_id"],
+                    "existing_status": existing.get("status"),
+                    "fingerprint": fp,
+                    "confirm_required": True,
+                    "window_minutes": 30,
+                })
     date = datetime.now().strftime("%Y%m%d")
     existing = [p.name for p in proj.suites.glob(f"SUITE-{date}-*.json")]
     suite_id = f"SUITE-{date}-{len(existing) + 1:02d}"
@@ -926,6 +1085,7 @@ def cmd_custom_suite(proj, args):
         "iteration_ref": args.iteration_ref or "",
         "build_mode": "custom",
         "custom_note": args.note or "",
+        "fingerprint": fp,
     }
     if cref:
         suite["client_ref"] = cref
@@ -939,7 +1099,8 @@ def cmd_custom_suite(proj, args):
     print(json.dumps({"ok": True, "project": proj.name, "suite_id": suite_id,
                       "members": len(members), "build_mode": "custom",
                       "non_active": non_active,
-                      "ledger_event": last_ev["event_id"] if last_ev else ""},
+                      "ledger_event": last_ev["event_id"] if last_ev else "",
+                      "fingerprint": fp},
                      ensure_ascii=False))
 
 
@@ -1263,6 +1424,12 @@ def cmd_approve(proj, args):
             die(f"场景 {sid} 不存在", "NOT_FOUND")
         sc["status"] = "deprecated"
         dump_json(proj.scenarios / f"{sid}.json", sc)
+        # 软淘汰保留场景卡可查，但从网格格子除名（空格子进入派生任务清单）
+        grid = load_json(proj.grid)
+        for key, ids in grid.setdefault("cells", {}).items():
+            if sid in ids:
+                ids.remove(sid)
+        dump_json(proj.grid, grid)
         ev = append_ledger(proj, {"ts": now_iso(), "op": "deprecated", "scenario_id": sid,
                                   "reason": pr.get("reason", ""),
                                   "evidence_ref": pr.get("evidence_ref", ""),
@@ -2020,7 +2187,9 @@ def main():
     p.add_argument("--json", help="提案载荷 JSON 字符串；缺省从 stdin 读")
     p.set_defaults(func=cmd_propose)
 
-    p = sub.add_parser("pending", help="列出待审提案")
+    p = sub.add_parser("pending", help="列出提案（待审/已通过/已驳回/自动生效/全部）")
+    p.add_argument("--status", default="",
+                   help="过滤：pending（默认，含自动生效）｜auto_approved｜approved｜rejected｜all")
     p.set_defaults(func=cmd_pending)
 
     p = sub.add_parser("list", help="按状态过滤活库")
@@ -2040,6 +2209,8 @@ def main():
     p.add_argument("--iteration-ref", default="")
     p.add_argument("--note", default="", help="特卷说明（如：专项复测 SC-002")
     p.add_argument("--client-ref", default="", help="幂等键")
+    p.add_argument("--confirm", action="store_true",
+                   help="二次确认：30 分钟滑窗内已组过同成员特卷时确认继续")
     p.set_defaults(func=cmd_custom_suite)
 
     p = sub.add_parser("derive", help="从场景集派生需求卡")

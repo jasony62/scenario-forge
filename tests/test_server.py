@@ -258,6 +258,84 @@ class TestServerAPI(unittest.TestCase):
         s, d = post("/api/init-rubric", {"project": TEST_PROJECT})
         self.assertEqual(s, 200)
 
+    def test_24_pending_history_via_api(self):
+        """待审变更页要能回看全部历史：已通过/已驳回都在 /api/pending?status= 里。"""
+        # 造一条将被驳回的提案
+        s, d = post("/api/propose", {
+            "project": TEST_PROJECT,
+            "op": "new_scenario", "proposed_by": "unittest",
+            "scenario": {"id": "SC-602", "persona_anchor": "P-001", "task": "将被驳回的场景",
+                         "expected_outcome": "x", "failure_modes": ["y"],
+                         "acceptance_ref": "rubric-v1#D1", "status": "candidate",
+                         "task_axis": "T1"}})
+        self.assertEqual(s, 200, d)
+        pr2 = d["pr_id"]
+        s, d = post("/api/reject", {"project": TEST_PROJECT, "pr_id": pr2, "reason": "与 SC-601 重复"})
+        self.assertEqual(s, 200, d)
+
+        q = "?project=" + TEST_PROJECT
+        # 已通过（PR-0001 在 test_20 批准）
+        s, d = get("/api/pending" + q + "&status=approved")
+        self.assertEqual(s, 200)
+        self.assertEqual(d["status"], "approved")
+        self.assertEqual(d["history_count"], 1)
+        h = d["history"][0]
+        self.assertEqual(h["status"], "approved")
+        self.assertTrue(h["decided_at"])
+        self.assertEqual(h["decided_by"], "human")
+        self.assertIn("scenario", h)                       # 全量内容可回看
+        self.assertEqual(d["pending"], [])                 # 非本状态不混入
+        # 已驳回
+        s, d = get("/api/pending" + q + "&status=rejected")
+        self.assertEqual(d["history_count"], 1)
+        self.assertEqual(d["history"][0]["pr_id"], pr2)
+        self.assertEqual(d["history"][0]["reject_reason"], "与 SC-601 重复")
+        # 计数随每次返回（四类 + 总数），供子标签显示
+        self.assertEqual(d["counts"]["approved"], 1)
+        self.assertEqual(d["counts"]["rejected"], 1)
+        self.assertEqual(d["counts"]["pending"], 0)
+        self.assertEqual(d["counts"]["total"], 2)
+        # all：两类历史一起给
+        s, d = get("/api/pending" + q + "&status=all")
+        self.assertEqual(d["history_count"], 2)
+        # 默认行为不变：只给待审 + 自动生效
+        s, d = get("/api/pending" + q)
+        self.assertEqual(d["status"], "pending")
+        self.assertEqual(d["count"], 0)
+        self.assertEqual(d["history_count"], 0)
+        # 未知 status → 结构化校验错误
+        s, d = get("/api/pending" + q + "&status=nope")
+        self.assertEqual(s, 400)
+        self.assertEqual(d["error"]["code"], "VALIDATION")
+        self.assertIn("approved", d["error"]["details"]["allowed"])
+
+    def test_25_pending_status_mcp_tool(self):
+        """sf_pending 带上 status 参数后能查历史（MCP 侧同一口径）。"""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import mcp_http as MH
+        tool = MH.tool_for("sf_pending")
+        self.assertIn("status", (tool["inputSchema"].get("properties") or {}))
+        method, path, build = tool.get("http") or MH.TOOL_HTTP["sf_pending"]
+        q, body = build({"project": TEST_PROJECT, "status": "rejected"})
+        self.assertEqual(method, "GET")
+        self.assertEqual(path, "/api/pending")
+        self.assertEqual(q["status"], "rejected")
+        self.assertIsNone(body)
+
+    def test_26_post_query_project_applies(self):
+        """POST 也认查询串 project：否则 /api/propose?project=x 会静默写进默认项目。"""
+        s, d = post("/api/propose?project=" + TEST_PROJECT, {
+            "op": "new_scenario", "proposed_by": "unittest",
+            "scenario": {"id": "SC-603", "persona_anchor": "P-001", "task": "查询串定向项目",
+                         "expected_outcome": "x", "failure_modes": ["y"],
+                         "acceptance_ref": "rubric-v1#D1", "status": "candidate",
+                         "task_axis": "T1"}})
+        self.assertEqual(s, 200, d)
+        self.assertTrue(d.get("pr_id"))
+        s, d = get("/api/pending?project=" + TEST_PROJECT + "&status=pending")
+        self.assertEqual(d["history_count"], 0)          # 待审不走 history
+        self.assertIn("SC-603", json.dumps(d, ensure_ascii=False))
+
     def test_30_build_suite_and_derive_via_api(self):
         s, d = post("/api/build-suite", {"project": TEST_PROJECT,
                                          "client_ref": "srv-run-1"})
@@ -290,6 +368,47 @@ class TestServerAPI(unittest.TestCase):
         # 重复关轮 → CONFLICT
         s, d5 = post("/api/close-suite", {"project": TEST_PROJECT, "suite_id": sid})
         self.assertEqual(s, 409)
+
+    def test_30b_build_suite_dedup_and_custom_confirm_via_api(self):
+        # 规则组卷：连续两次 -> 第二次 409 CONFLICT，details 含既有卷编号；不新增卷
+        s, first = post("/api/build-suite", {"project": TEST_PROJECT})
+        self.assertEqual(s, 200, first)
+        sid = first["suite_id"]
+        s, stats_before = get("/api/stats?project=" + TEST_PROJECT)
+        s, d = post("/api/build-suite", {"project": TEST_PROJECT})
+        self.assertEqual(s, 409, d)
+        self.assertEqual(d["error"]["code"], "CONFLICT")
+        self.assertEqual(d["error"]["details"]["existing_suite_id"], sid)
+        self.assertEqual(d["error"]["details"]["existing_status"], "built")
+        self.assertTrue(d["error"]["details"]["fingerprint"])
+        s, stats_after = get("/api/stats?project=" + TEST_PROJECT)
+        self.assertEqual(len(stats_after["suites"]), len(stats_before["suites"]))
+        # 关轮后允许新建
+        s, _ = post("/api/close-suite", {"project": TEST_PROJECT, "suite_id": sid})
+        self.assertEqual(s, 200)
+        s, reopened = post("/api/build-suite", {"project": TEST_PROJECT})
+        self.assertEqual(s, 200, reopened)
+        self.assertNotEqual(reopened["suite_id"], sid)
+        post("/api/close-suite", {"project": TEST_PROJECT, "suite_id": reopened["suite_id"]})
+
+        # 人工特卷：30 分钟滑窗内重复同成员 -> 确认提示（409 details.confirm_required）
+        payload = {"project": TEST_PROJECT, "scenario_ids": ["SC-601"]}
+        s, c1 = post("/api/custom-suite", payload)
+        self.assertEqual(s, 200, c1)
+        s, c2 = post("/api/custom-suite", payload)
+        self.assertEqual(s, 409, c2)
+        self.assertEqual(c2["error"]["code"], "CONFLICT")
+        self.assertTrue(c2["error"]["details"]["confirm_required"])
+        self.assertEqual(c2["error"]["details"]["existing_suite_id"], c1["suite_id"])
+        # confirm=true 二次确认后放行
+        s, c3 = post("/api/custom-suite", {"project": TEST_PROJECT,
+                                           "scenario_ids": ["SC-601"], "confirm": True})
+        self.assertEqual(s, 200, c3)
+        self.assertNotEqual(c3["suite_id"], c1["suite_id"])
+        # 清理：关轮，避免 tearDownClass 删除项目被未关闭场景集阻断
+        for sid in (c1["suite_id"], c3["suite_id"]):
+            s, _ = post("/api/close-suite", {"project": TEST_PROJECT, "suite_id": sid})
+            self.assertEqual(s, 200)
 
     def test_31_report_via_api(self):
         s, d = post("/api/report", {"project": TEST_PROJECT, "scenario_id": "SC-601",
