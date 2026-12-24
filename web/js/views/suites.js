@@ -1,4 +1,4 @@
-// 场景集面板：列表、规则组卷、自选组卷、关轮、派生需求卡
+// 场景集面板：列表（服务端分页）、规则组卷、自选组卷、关轮、派生需求卡
 import { $, esc } from '../core/dom.js';
 import { api, apiPost } from '../core/api.js';
 import { modal } from '../core/modal.js';
@@ -6,29 +6,40 @@ import { toast, toastHtml } from '../core/toast.js';
 import { registerAction } from '../core/actions.js';
 import { STATUS_CN, SUITE_CN } from '../core/labels.js';
 import { navigateTo } from '../core/router.js';
+import { PAGE_SIZE, paginate, fetchPage, fetchAllPaged } from '../core/pagination.js';
 
 export async function loadSuites() {
-  const s = await api('/api/stats');
+  const [s, page] = await Promise.all([
+    api('/api/stats'),
+    fetchPage('suites', PAGE_SIZE, j => j.total, (pg, offset) =>
+      api(`/api/suites?limit=${PAGE_SIZE}&offset=${offset}`)),
+  ]);
   const wrap = $('#suite-list');
   const btn = $('#suite-build');
   const activeCount = s.status_distribution.active ?? 0;
   btn.disabled = activeCount === 0;
   btn.title = activeCount === 0 ? '活库无活跃场景，无可组之卷（先提场景并批准）' : '';
-  if (!s.suites.length) { wrap.innerHTML = `<div class="empty-note">尚无场景集。有活跃场景后点上方按钮按组卷规则生成。</div>`; return; }
-  wrap.innerHTML = `<table><tr><th>场景集</th><th>状态</th><th>场景数</th><th>操作</th></tr>` +
-    s.suites.map(x => `<tr><td>${esc(x.suite_id)}</td>
+  const j = page.res;
+  const renderRows = list => `<table><tr><th>场景集</th><th>状态</th><th>场景数</th><th>操作</th></tr>` +
+    list.map(x => `<tr><td>${esc(x.suite_id)}</td>
       <td style="white-space:nowrap"><span class="badge ${esc(x.status)}" title="${esc(x.status)}">${esc(SUITE_CN[x.status] || x.status)}</span></td>
       <td style="white-space:nowrap">${esc(x.members)}${x.members === 0 ? '（空卷）' : ''}</td>
       <td style="white-space:nowrap">${x.members === 0 ? '<span style="color:var(--sub);font-size:12px">无场景</span>' : `<button class="btn" style="padding:3px 10px" data-action="suite:detail" data-suite="${esc(x.suite_id)}">看场景</button>`}
         ${x.status !== 'closed' && x.members > 0 ? `<button class="btn" style="padding:3px 10px;margin-left:4px" data-action="suite:close" data-suite="${esc(x.suite_id)}">关闭本轮</button>` : ''}</td></tr>`).join('') + '</table>';
+  paginate({ mode: 'server', items: j.suites || [], pageKey: 'suites', limit: PAGE_SIZE,
+    total: page.total, render: renderRows, wrap,
+    emptyHtml: `<div class="empty-note">尚无场景集。有活跃场景后点上方按钮按组卷规则生成。</div>`,
+    onPageChange: () => loadSuites() });
 }
 
 async function openBuildSuite() {
   // 组卷预览：活跃场景分布 + 各画像保底（每画像≥2）预检，确认后才生成（生成即冻结）
   try {
-    const [sj, pj] = await Promise.all([
-      api('/api/scenarios?status=active'), api('/api/personas')]);
-    const acts = sj.scenarios || [];
+    const [acts, pj] = await Promise.all([
+      fetchAllPaged((limit, offset) =>
+        api(`/api/scenarios?status=active&limit=${limit}&offset=${offset}`),
+        j => j.scenarios || [], 500),
+      api('/api/personas')]);
     if (!acts.length) { toast('没有活跃场景可组（先提场景并批准）', 5000); return; }
     const byPersona = {};
     acts.forEach(s => { byPersona[s.persona_anchor] = (byPersona[s.persona_anchor] || 0) + 1; });
@@ -71,9 +82,11 @@ async function openBuildSuite() {
 async function openCustomSuite() {
   // 自选组卷（人工特卷）：勾选场景清单 → 确认成卷（不经规则；与规则卷同构）
   try {
-    const [sj, pj] = await Promise.all([
-      api('/api/scenarios'), api('/api/personas')]);
-    const all = sj.scenarios || [];
+    const [all, pj] = await Promise.all([
+      fetchAllPaged((limit, offset) =>
+        api(`/api/scenarios?limit=${limit}&offset=${offset}`),
+        j => j.scenarios || [], 500),
+      api('/api/personas')]);
     const usable = all.filter(s => s.status !== 'deprecated');
     if (!usable.length) { toast('没有可选场景（先提场景并批准入库）', 5000); return; }
     const pname = id => { const p = (pj.personas || []).find(x => x.id === id); return p ? p.name || p.id : id; };
@@ -133,9 +146,13 @@ async function openCloseSuite(sid) {
 }
 
 async function openDerive() {
-  // 派生（需求发生卡消费入口；可选任意未关闭场景集）
-  const s = await api('/api/stats');
-  const candidates = s.suites.filter(x => x.status === 'built' || x.status === 'consumed').reverse(); // 最新在前
+  // 派生（需求发生卡消费入口；可选任意未关闭场景集；后端已按 suite_id 倒序）
+  const fetchStatus = st => fetchAllPaged((limit, offset) =>
+    api(`/api/suites?status=${st}&limit=${limit}&offset=${offset}`),
+    j => j.suites || [], 500);
+  const [built, consumed] = await Promise.all([fetchStatus('built'), fetchStatus('consumed')]);
+  const candidates = [...built, ...consumed]
+    .sort((a, b) => String(b.suite_id || '').localeCompare(String(a.suite_id || '')));
   if (!candidates.length) { toast('没有可派生的场景集（先组卷；已关闭的场景集不可再派生）', 5000); return; }
   const picked = await modal('派生需求卡',
     `<div style="margin-bottom:8px">选择要消费的场景集（派生后场景集状态变为已消费，收录场景冻结；需求卡建成后归属不可改）：</div>

@@ -1,0 +1,23 @@
+# scenario-forge 项目约定
+
+本文件为本项目的自身约定，优先于全局 `~/.config/opencode/AGENTS.md`。本项目未配置 codebase-memory-mcp，代码检索直接使用本地文件读取与文本搜索，不要调用知识图谱工具。
+
+## 技术栈与边界
+- 仅用 Python 3 标准库，零第三方依赖；`web/` 为原生 ES 模块静态前端，由 `scripts/server.py` 托管。
+- `scripts/contract.py` 是端点、枚举、错误码、状态机、能力矩阵、能力组、角色预设的单点定义。
+- `scripts/forge.py` 是业务逻辑与提案提交、活库写入的唯一入口；`server.py` 只做 subprocess 转接，不重复实现业务；`mcp-server.py` 与 `mcp_http.py` 复用同一工具表与 scope 规则。
+- 任何行为定义先查 `forge.py` 对应子命令函数（`cmd_propose` / `cmd_approve` / `cmd_build_suite` …），不要在多处复制逻辑。
+
+## 数据与权限红线
+- 不直接编辑 `projects/` 下的数据文件（活库、台账、待审、提案、注册表）。正常路径是「提案 → 人经 Web 控制台 approve/reject」；`ledger.jsonl` 追加写，不改历史。
+- `approve` / `reject` / `delete-project` / `delete-persona` / `delete-demand` 为人专属操作，任何令牌均返回 403 `HUMAN_ONLY`；`admin` 能力组永不对智能体开放。
+- `_agents.json` 中令牌只存 sha256，禁止明文落盘。
+- 保持幂等语义（`propose` 与 `build-suite` 的 `client_ref`、`derive` 重复消费）与统一错误模型（HTTP / MCP / CLI 同一套码）。
+
+## 变更同步与验证
+- 改动契约、端点、能力矩阵或 MCP 工具时，同步更新 `docs/api-schema.json` 与对应测试断言：`python3 scripts/forge.py contract --out docs/api-schema.json`。
+- 修改后依次验证：
+  - `python3 tests/run_tests.py`（136 用例，自动清理临时测试项目）
+  - `python3 scripts/smoke.py`（端到端全链，临时项目跑完即清理）
+  - 涉及智能体接入面时加跑 `python3 scripts/acceptance.py --project default`
+- 详细契约、目录结构、数据流与角色纪律以根目录 `README.md` 为准。

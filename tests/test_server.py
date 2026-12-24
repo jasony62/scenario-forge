@@ -432,6 +432,315 @@ class TestServerAPI(unittest.TestCase):
         self.assertTrue(all(str(e.get("event_id", "")).startswith("LE-")
                             for e in d["history"]))
 
+    def test_33_pagination_all_endpoints(self):
+        """HTTP 分页协议：全部增长型列表 limit/offset、总数/截断、筛选先于分页。"""
+        proj = "unittest-page"
+        agent_id = None
+
+        def req_json(method, path, body=None, headers=None):
+            h = {"Content-Type": "application/json"}
+            h.update(headers or {})
+            req = urllib.request.Request(
+                BASE + path,
+                data=json.dumps(body).encode() if body is not None else None,
+                headers=h, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        def must_forge(*args):
+            rc, out, err = forge(*args)
+            self.assertEqual(rc, 0, f"{args}: {err}")
+            return json.loads(out)
+
+        def make_report(scid):
+            suite_id = must_forge("--project", proj, "custom-suite",
+                                  "--scenario", scid)["suite_id"]
+            must_forge("--project", proj, "derive", "--suite", suite_id)
+            dm = f"DM-{suite_id}"
+            for _ in range(2):
+                must_forge("--project", proj, "demand-status",
+                           "--demand", dm, "--actor", "dev-agent")
+            det = must_forge("--project", proj, "demand-detail", "--demand", dm)
+            evals = [{"scenario_id": s["scenario_id"],
+                      "scores": {"D1": 5, "D2": 5, "D3": 4, "D4": 4, "D5": 4},
+                      "total": 4.4, "failure_levels": [], "summary": "分页测试"}
+                     for s in det["demand"]["scenarios"]]
+            must_forge("--project", proj, "report", "--demand", dm,
+                       "--actor", "eval-agent",
+                       "--evidence", json.dumps({"scenario_evals": evals},
+                                                ensure_ascii=False))
+            must_forge("--project", proj, "close-suite", "--suite", suite_id)
+            return suite_id
+
+        forge("delete-project", "--name", proj, "--confirm", proj)
+        try:
+            must_forge("new-project", "--name", proj)
+            must_forge("--project", proj, "add-persona", "--name", "分页画像",
+                       "--anchor", "分页锚")
+            must_forge("--project", proj, "set-grid", "--tasks", "T1:核心:5")
+            must_forge("--project", proj, "init-rubric")
+            for sid in ("SC-961", "SC-962"):
+                out = must_forge("--project", proj, "propose", "--json", json.dumps({
+                    "op": "new_scenario", "proposed_by": "unittest-http",
+                    "scenario": {"id": sid, "persona_anchor": "P-001",
+                                 "task": f"分页场景 {sid}", "expected_outcome": "x",
+                                 "failure_modes": ["y"], "acceptance_ref": "rubric-v1#D1",
+                                 "status": "active", "task_axis": "T1"}},
+                    ensure_ascii=False))
+                must_forge("--project", proj, "approve", "--pr", out["pr_id"])
+            # 两条待审提案（历史里已有 2 条 approved）
+            for sid in ("SC-971", "SC-972"):
+                must_forge("--project", proj, "propose", "--json", json.dumps({
+                    "op": "new_scenario", "proposed_by": "unittest-http",
+                    "scenario": {"id": sid, "persona_anchor": "P-001",
+                                 "task": f"待审场景 {sid}", "expected_outcome": "x",
+                                 "failure_modes": ["y"], "acceptance_ref": "rubric-v1#D1",
+                                 "status": "candidate", "task_axis": "T1"}},
+                    ensure_ascii=False))
+            make_report("SC-961")
+            make_report("SC-962")
+
+            base_q = f"project={proj}"
+            # ---- suites（倒序 + status 过滤）
+            s, d = get(f"/api/suites?{base_q}&limit=1&offset=0")
+            self.assertEqual(s, 200, d)
+            self.assertEqual((d["total"], d["count"], d["limit"], d["offset"]), (2, 1, 1, 0))
+            self.assertTrue(d["truncated"])
+            s, d2 = get(f"/api/suites?{base_q}&limit=1&offset=1")
+            self.assertEqual(s, 200, d2)
+            self.assertFalse(d2["truncated"])
+            self.assertNotEqual(d["suites"][0]["suite_id"], d2["suites"][0]["suite_id"])
+            self.assertGreater(d["suites"][0]["suite_id"], d2["suites"][0]["suite_id"])
+            s, d = get(f"/api/suites?{base_q}&status=closed")
+            self.assertEqual((s, d["total"]), (200, 2))
+            s, d = get(f"/api/suites?{base_q}&status=built")
+            self.assertEqual((s, d["total"], d["suites"]), (200, 0, []))
+            for bad in ("limit=0", "limit=abc", "offset=-1", "status=open"):
+                s, d = get(f"/api/suites?{base_q}&{bad}")
+                self.assertEqual(s, 400, (bad, d))
+                self.assertEqual(d["error"]["code"], "VALIDATION", bad)
+
+            # ---- demands / reports（分页 + by_status 全量 + 详情模式）
+            s, d = get(f"/api/demands?{base_q}&limit=1")
+            self.assertEqual(s, 200, d)
+            self.assertEqual((d["total"], d["count"], d["limit"], d["offset"]), (2, 1, 1, 0))
+            self.assertTrue(d["truncated"])
+            self.assertEqual(sum(len(v) for v in d["by_status"].values()), 2)
+            s, d2 = get(f"/api/demands?{base_q}&limit=1&offset=1")
+            self.assertEqual((s, d2["count"]), (200, 1))
+            self.assertEqual(d["by_status"], d2["by_status"])
+            for bad in ("limit=0", "offset=-1"):
+                s, d = get(f"/api/demands?{base_q}&{bad}")
+                self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"))
+            s, dall = get(f"/api/demands?{base_q}&limit=500")
+            self.assertEqual(s, 200, dall)
+            dids = [x["demand_id"] for x in dall["demands"]]
+            self.assertEqual(dids, sorted(dids, reverse=True))
+            self.assertTrue(all("report" in x for x in dall["demands"]))
+            self.assertTrue(all(x["report"] for x in dall["demands"]))
+            self.assertIn("avg_total", dall["demands"][0]["report"])
+
+            s, d = get(f"/api/reports?{base_q}&limit=1&offset=0")
+            self.assertEqual(s, 200, d)
+            self.assertEqual((d["total"], d["count"], d["limit"], d["offset"]), (2, 1, 1, 0))
+            self.assertTrue(d["truncated"])
+            s, d2 = get(f"/api/reports?{base_q}&limit=1&offset=1")
+            self.assertEqual((s, d2["count"]), (200, 1))
+            dm = d["reports"][0]["demand_id"]
+            s, det = get(f"/api/reports?{base_q}&demand={dm}")
+            self.assertEqual(s, 200, det)
+            self.assertEqual(det["report"]["report_id"], d["reports"][0]["report_id"])
+            s, d = get(f"/api/reports?{base_q}&limit=0")
+            self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"))
+
+            # ---- pending（三个结果集分别分页；旧计数与 counts 全量口径）
+            s, d = get(f"/api/pending?{base_q}&status=all&limit=1")
+            self.assertEqual(s, 200, d)
+            self.assertEqual((d["limit"], d["offset"]), (1, 0))
+            self.assertEqual((d["pending_total"], d["auto_total"], d["history_total"]),
+                             (2, 0, 2))
+            self.assertEqual((d["count"], d["auto_count"], d["history_count"]), (2, 0, 2))
+            self.assertEqual(len(d["pending"]), 1)
+            self.assertEqual(len(d["history"]), 1)
+            self.assertTrue(d["pending_truncated"] and d["history_truncated"])
+            self.assertEqual(d["counts"]["pending"], 2)
+            self.assertEqual(d["counts"]["approved"], 2)
+            s, d2 = get(f"/api/pending?{base_q}&status=all&limit=1&offset=1")
+            self.assertEqual(s, 200, d2)
+            self.assertNotEqual(d["pending"][0]["pr_id"], d2["pending"][0]["pr_id"])
+            self.assertNotEqual(d["history"][0]["pr_id"], d2["history"][0]["pr_id"])
+            self.assertEqual(d["counts"], d2["counts"])
+            s, d = get(f"/api/pending?{base_q}&limit=0")
+            self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"))
+            # op/q 下推筛选 + target_exists/auto_ops
+            s, d = get(f"/api/pending?{base_q}&status=pending&q=SC-971")
+            self.assertEqual(s, 200, d)
+            self.assertEqual(d["pending_total"], 1)
+            self.assertEqual(d["pending"][0]["scenario_id"], "SC-971")
+            self.assertIs(d["pending"][0]["target_exists"], False)
+            self.assertIn("auto_ops", d)
+            s, d = get(f"/api/pending?{base_q}&status=pending&op=append_failure_mode")
+            self.assertEqual((s, d["pending_total"]), (200, 0))
+            self.assertEqual(d["counts"]["pending"], 2)
+
+            # ---- scenarios / ledger（默认值、夹紧、非法校验）
+            s, d = get(f"/api/scenarios?{base_q}&q=SC-961")
+            self.assertEqual(s, 200, d)
+            self.assertEqual((d["total"], [x["id"] for x in d["scenarios"]]),
+                             (1, ["SC-961"]))
+            s, d = get(f"/api/scenarios?{base_q}&persona=P-001")
+            self.assertEqual((s, d["total"]), (200, 2))
+            s, d = get(f"/api/scenarios?{base_q}&persona=P-999")
+            self.assertEqual((s, d["total"]), (200, 0))
+            s, d = get(f"/api/scenarios?{base_q}")
+            self.assertEqual(s, 200, d)
+            self.assertIsInstance(d["limit"], int)
+            self.assertEqual((d["limit"], d["offset"], d["total"]), (20, 0, 2))
+            s, d = get(f"/api/scenarios?{base_q}&limit=1")
+            self.assertEqual((d["total"], d["count"], d["limit"], d["offset"]), (2, 1, 1, 0))
+            self.assertTrue(d["truncated"])
+            s, d = get(f"/api/scenarios?{base_q}&limit=1&offset=1")
+            self.assertEqual((d["count"], d["truncated"]), (1, False))
+            for bad in ("limit=0", "limit=-1", "limit=abc", "offset=-1"):
+                s, d = get(f"/api/scenarios?{base_q}&{bad}")
+                self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"), bad)
+            s, d = get(f"/api/ledger?{base_q}&limit=1000")
+            self.assertEqual(s, 200, d)
+            self.assertEqual(d["limit"], 500)
+            self.assertLessEqual(d["count"], 500)
+            s, d = get(f"/api/ledger?{base_q}&limit=1&offset=0")
+            self.assertEqual((s, d["count"], d["limit"], d["offset"]), (200, 1, 1, 0))
+            self.assertTrue(d["truncated"])
+            for bad in ("limit=0", "limit=abc", "offset=-1"):
+                s, d = get(f"/api/ledger?{base_q}&{bad}")
+                self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"), bad)
+            # ledger：ops facet + op/q 筛选下推 + event 定位所在页
+            s, lfull = get(f"/api/ledger?{base_q}&limit=500")
+            self.assertEqual(s, 200, lfull)
+            self.assertIn("created", lfull["ops"])
+            s, lcreated = get(f"/api/ledger?{base_q}&op=created&limit=500")
+            self.assertEqual(s, 200, lcreated)
+            self.assertTrue(lcreated["entries"])
+            self.assertTrue(all(e["op"] == "created" for e in lcreated["entries"]))
+            self.assertEqual(lcreated["ops"], lfull["ops"])
+            s, lq = get(f"/api/ledger?{base_q}&q=SC-961&limit=500")
+            self.assertEqual(s, 200, lq)
+            self.assertTrue(lq["entries"])
+            ev_id = lfull["entries"][0]["event_id"]
+            s, lloc = get(f"/api/ledger?{base_q}&limit=2&event={ev_id}")
+            self.assertEqual(s, 200, lloc)
+            self.assertEqual(lloc["offset"] % 2, 0)
+            self.assertIn(ev_id, [e["event_id"] for e in lloc["entries"]])
+            s, lnf = get(f"/api/ledger?{base_q}&event=LE-99999")
+            self.assertEqual((s, lnf["error"]["code"]), (404, "NOT_FOUND"))
+
+            # ---- agents / runs / run-detail / agent-activity
+            s, ag = req_json("POST", "/api/agents/create", {
+                "name": "unittest-srv-page", "role": "dev",
+                "scopes": {proj: ["read"]}})
+            self.assertEqual(s, 200, ag)
+            agent_id = ag["agent"]["agent_id"]
+            tok = ag["token"]
+            run_tag = f"PAGE-RUN-{int(time.time() * 1000)}-"
+            run_ids = [run_tag + n for n in ("1", "2", "3")]
+            for rid in run_ids:
+                s, hb = req_json("POST", "/api/run-heartbeat",
+                                 {"project": proj, "run_id": rid, "note": "pagination"},
+                                 headers={"Authorization": "Bearer " + tok})
+                self.assertEqual(s, 200, hb)
+            # 给首个运行关联 3 条事件（筛选在分页前生效）
+            run1 = run_ids[0]
+            for _ in range(3):
+                s, _st = req_json("GET", f"/api/stats?{base_q}",
+                                  headers={"X-SF-Run-Id": run1})
+                self.assertEqual(s, 200)
+            s, d = get(f"/api/agents?limit=1&offset=0")
+            self.assertEqual(s, 200, d)
+            self.assertGreaterEqual(d["total"], 1)
+            self.assertEqual((d["count"], d["limit"], d["offset"]), (1, 1, 0))
+            s, d2 = get(f"/api/agents?limit=1&offset={d['total']}")
+            self.assertEqual((s, d2["count"], d2["truncated"]), (200, 0, False))
+            for bad in ("limit=0", "limit=abc", "offset=-1"):
+                s, d = get(f"/api/agents?{bad}")
+                self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"), bad)
+
+            s, d = get(f"/api/runs?{base_q}&limit=1&offset=0")
+            self.assertEqual(s, 200, d)
+            self.assertEqual((d["total"], d["count"], d["limit"], d["offset"]), (3, 1, 1, 0))
+            self.assertTrue(d["truncated"])
+            s, d2 = get(f"/api/runs?{base_q}&limit=1&offset=2")
+            self.assertEqual((s, d2["count"], d2["truncated"]), (200, 1, False))
+            s, d = get(f"/api/runs?{base_q}&status=completed")
+            self.assertEqual((s, d["total"]), (200, 0))
+            for bad in ("limit=0", "offset=-1"):
+                s, d = get(f"/api/runs?{base_q}&{bad}")
+                self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"), bad)
+
+            s, d = get(f"/api/run-detail?run_id={run1}&limit=1&offset=0")
+            self.assertEqual(s, 200, d)
+            self.assertEqual(d["run"]["run_id"], run1)
+            self.assertEqual((d["count"], d["limit"], d["offset"]), (1, 1, 0))
+            self.assertEqual(d["total"], 3)
+            self.assertTrue(d["truncated"])
+            self.assertEqual(d["events"][0]["run_id"], run1)
+            s, d2 = get(f"/api/run-detail?run_id={run1}&limit=1&offset=2")
+            self.assertEqual((s, d2["count"], d2["truncated"]), (200, 1, False))
+            s, d = get(f"/api/run-detail?run_id={run1}&limit=0")
+            self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"))
+
+            s, d = get(f"/api/agent-activity?{base_q}&agent_id={agent_id}&limit=1&offset=0")
+            self.assertEqual(s, 200, d)
+            self.assertGreaterEqual(d["total"], 3)
+            self.assertEqual((d["count"], d["limit"], d["offset"]), (1, 1, 0))
+            self.assertTrue(d["truncated"])
+            self.assertEqual(d["items"][0]["agent_id"], agent_id)
+            s, d2 = get(f"/api/agent-activity?{base_q}&agent_id={agent_id}&limit=1&offset=1")
+            self.assertEqual((s, d2["count"], d2["offset"]), (200, 1, 1))
+            self.assertNotEqual(d["items"][0]["request_id"], d2["items"][0]["request_id"])
+            self.assertEqual(d["total"], d2["total"])
+            # stats_24h：后端全量 24h 聚合，与分页/筛选无关
+            self.assertIn("stats_24h", d)
+            st24 = d["stats_24h"]
+            for k in ("calls", "failed", "denied", "agent_calls", "agent_failed",
+                      "agent_denied", "last_agent"):
+                self.assertIn(k, st24)
+            self.assertGreaterEqual(st24["calls"], 1)
+            self.assertGreaterEqual(st24["agent_calls"], 1)
+            self.assertIsNotNone(st24["last_agent"])
+            self.assertIn("tool", st24["last_agent"])
+            for bad in ("limit=0", "limit=abc", "offset=-1"):
+                s, d = get(f"/api/agent-activity?{base_q}&{bad}")
+                self.assertEqual((s, d["error"]["code"]), (400, "VALIDATION"), bad)
+        finally:
+            if agent_id:
+                post("/api/agents/delete", {"agent_id": agent_id})
+            forge("delete-project", "--name", proj, "--confirm", proj)
+            # 清理本用例登记的运行记录，避免污染全局 _runs.json
+            runs_file = ROOT / "projects" / "_runs.json"
+            if runs_file.exists():
+                try:
+                    store = json.loads(runs_file.read_text(encoding="utf-8"))
+                    store["runs"] = [r for r in store.get("runs", [])
+                                     if not str(r.get("run_id", "")).startswith("PAGE-RUN-")]
+                    runs_file.write_text(
+                        json.dumps(store, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+                except (OSError, json.JSONDecodeError):
+                    pass
+            # 清理本用例产生的调用事件
+            events_file = ROOT / "projects" / "_agent_events.jsonl"
+            if events_file.exists():
+                try:
+                    lines = [l for l in events_file.read_text(encoding="utf-8").splitlines()
+                             if l.strip() and json.loads(l).get("project") != proj]
+                    events_file.write_text("".join(l + "\n" for l in lines),
+                                           encoding="utf-8")
+                except (OSError, json.JSONDecodeError):
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

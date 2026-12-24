@@ -6,7 +6,7 @@ import { toast } from './core/toast.js';
 import { modal, closeModal } from './core/modal.js';
 import { registerAction, installActions } from './core/actions.js';
 import { resetMeta } from './core/meta.js';
-import { resetPages } from './core/pagination.js';
+import { resetPages, fetchAllPaged } from './core/pagination.js';
 import { registerPanel, navigateTo, getCurrentPanel } from './core/router.js';
 
 import { loadOverview } from './views/overview.js';
@@ -100,8 +100,10 @@ async function openGlossary() {
 // 项目设置弹窗尾部的「已授权智能体」行（§7.4：点击跳权限与令牌）
 async function authorizedAgentsLine(PROJECT) {
   try {
-    const j = await api('/api/agents');
-    const list = (j.agents || []).filter(a => (a.scopes || {})[PROJECT]);
+    const agents = await fetchAllPaged(
+      (limit, offset) => api(`/api/agents?limit=${limit}&offset=${offset}`),
+      j => j.agents || [], 500);
+    const list = agents.filter(a => (a.scopes || {})[PROJECT]);
     if (!list.length) return `<div style="margin-top:10px;color:var(--sub);font-size:12.5px">已授权智能体：0 个</div>`;
     return `<div style="margin-top:10px;font-size:12.5px;border-top:1px dashed var(--line);padding-top:8px">已授权智能体：${list.length} 个
       <a href="javascript:void(0)" style="color:var(--accent)" data-action="nav:go-agents-access">[查看/管理]</a>

@@ -357,7 +357,7 @@ class TestAgentsBase(unittest.TestCase):
         mcp = load_mcp({"SF_SERVER_URL": BASE, "SF_AGENT_TOKEN": "unused",
                         "SF_LEGACY_CLI": "1"}, "mcp_snap")
         names = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(names), 37, "工具总数 34+3")
+        self.assertEqual(len(names), 38, "工具总数 35+3")
         for t in C.AGENT_META_TOOLS:
             self.assertIn(t, names)
         # 34 个业务工具全部有 HTTP 映射

@@ -87,6 +87,92 @@ class TestMCPProtocol(unittest.TestCase):
         self.assertIn("tools", r["result"]["capabilities"])
         c.close()
 
+    def test_pagination_tools(self):
+        """sf_pending/sf_demands/sf_reports/sf_suites 分页参数与错误码。"""
+        # 造一个 active 场景（组卷/派生用）与一个待审提案
+        for sid, status in (("SC-721", "active"), ("SC-722", "candidate")):
+            d = self.client.payload(self.client.call("sf_propose", {
+                "project": TEST_PROJECT, "payload": {
+                    "op": "new_scenario", "proposed_by": "mcp-page",
+                    "scenario": {"id": sid, "persona_anchor": "P-001",
+                                 "task": f"MCP 分页 {sid}", "expected_outcome": "x",
+                                 "failure_modes": ["y"], "acceptance_ref": "rubric-v1#D1",
+                                 "status": status, "task_axis": "T1"}}}))
+            if status == "active":
+                self.client.call("sf_approve", {"project": TEST_PROJECT,
+                                                "pr_id": d["result"]["pr_id"]})
+
+        # pending：分页字段 + 全量 counts
+        d = self.client.payload(self.client.call("sf_pending", {
+            "project": TEST_PROJECT, "limit": "1", "offset": "0"}))
+        self.assertTrue(d["ok"])
+        r = d["result"]
+        self.assertEqual((r["limit"], r["offset"]), (1, 0))
+        self.assertGreaterEqual(r["pending_total"], 1)
+        self.assertEqual(r["count"], r["pending_total"])
+        self.assertEqual(len(r["pending"]), 1)
+        self.assertIn("pending_truncated", r)
+        self.assertIn("auto_total", r)
+        self.assertIn("history_total", r)
+        d2 = self.client.payload(self.client.call("sf_pending", {
+            "project": TEST_PROJECT, "status": "all", "limit": "1", "offset": "1"}))
+        self.assertTrue(d2["ok"])
+        self.assertEqual((d2["result"]["limit"], d2["result"]["offset"]), (1, 1))
+        self.assertEqual(d2["result"]["counts"], r["counts"])
+
+        # suites / demands：分页 + status 过滤
+        d = self.client.payload(self.client.call("sf_build_suite", {
+            "project": TEST_PROJECT}))
+        self.assertTrue(d["ok"], d)
+        sid = d["result"]["suite_id"]
+        d = self.client.payload(self.client.call("sf_suites", {
+            "project": TEST_PROJECT, "limit": "1", "offset": "0"}))
+        self.assertTrue(d["ok"])
+        r = d["result"]
+        self.assertEqual((r["limit"], r["offset"], r["count"]), (1, 0, 1))
+        self.assertGreaterEqual(r["total"], 1)
+        self.assertEqual(r["suites"][0]["suite_id"], sid)
+        d = self.client.payload(self.client.call("sf_suites", {
+            "project": TEST_PROJECT, "status": "built", "limit": "1"}))
+        self.assertTrue(d["ok"])
+        self.assertTrue(all(x["status"] == "built" for x in d["result"]["suites"]))
+        d = self.client.payload(self.client.call("sf_derive", {
+            "project": TEST_PROJECT, "suite_id": sid}))
+        self.assertTrue(d["ok"], d)
+        d = self.client.payload(self.client.call("sf_demands", {
+            "project": TEST_PROJECT, "limit": "1", "offset": "0"}))
+        self.assertTrue(d["ok"])
+        r = d["result"]
+        self.assertEqual((r["limit"], r["offset"], r["count"]), (1, 0, 1))
+        self.assertGreaterEqual(r["total"], 1)
+        self.assertIn("by_status", r)
+        self.assertTrue(r["truncated"] == (r["total"] > 1))
+
+        # reports：列表分页字段（可能为空，仍须回传实际分页参数）
+        d = self.client.payload(self.client.call("sf_reports", {
+            "project": TEST_PROJECT, "limit": "1", "offset": "0"}))
+        self.assertTrue(d["ok"])
+        r = d["result"]
+        self.assertEqual((r["limit"], r["offset"]), (1, 0))
+        self.assertEqual(r["count"], len(r["reports"]))
+        self.assertIn("total", r)
+        self.assertIn("truncated", r)
+
+        # 非法分页/status → 业务错误 VALIDATION；非整型 → JSON-RPC 参数错误
+        for tool in ("sf_pending", "sf_demands", "sf_reports", "sf_suites"):
+            r = self.client.call(tool, {"project": TEST_PROJECT, "limit": "0"})
+            res = r["result"]
+            self.assertTrue(res["isError"], tool)
+            self.assertEqual(res["structuredContent"]["error"]["code"],
+                             "VALIDATION", tool)
+        r = self.client.call("sf_suites", {"project": TEST_PROJECT, "status": "open"})
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(r["result"]["structuredContent"]["error"]["code"], "VALIDATION")
+        r = self.client.call("sf_suites", {"project": TEST_PROJECT, "limit": "abc"})
+        self.assertIn("error", r)
+        self.assertIn("整数", r["error"]["message"])
+        self.client.call("sf_close_suite", {"project": TEST_PROJECT, "suite_id": sid})
+
     def test_ping(self):
         r = self.client.rpc("ping")
         self.assertEqual(r["result"], {})
@@ -103,7 +189,7 @@ class TestMCPProtocol(unittest.TestCase):
                     "sf_add_persona", "sf_set_grid", "sf_init_rubric",
                     "sf_delete_project", "sf_rename_project",
                     "sf_scenario_detail", "sf_personas", "sf_grid", "sf_ledger",
-                    "sf_suite_detail", "sf_contract", "sf_enums"}
+                    "sf_suite_detail", "sf_suites", "sf_contract", "sf_enums"}
         self.assertTrue(expected <= names, f"缺工具: {expected - names}")
         for t in tools:
             self.assertIn("inputSchema", t)

@@ -18,7 +18,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 57 + server 24 + agents 13 + mcp_http 20 + mcp 13 + contract 9 = 136）
+# 4. 全量单元测试（forge 65 + server 26 + agents 13 + mcp_http 20 + mcp 14 + contract 11 = 149）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -37,13 +37,13 @@ python3 scripts/acceptance.py --project default
 | 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（59 项），验证「能跑通」 |
 | CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op、组卷规则、需求卡状态机、评估回写、stats/check、结构化错误码、幂等/分页、错误分支 |
 | HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、台账分页 |
-| MCP 协议 | tests/test_mcp.py | 握手/ping、37 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
+| MCP 协议 | tests/test_mcp.py | 握手/ping、38 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
 | 智能体接入 | tests/test_agents.py | 令牌签发/落盘无明文、HUMAN_ONLY 硬拦（含手改注册表）、scope 矩阵、过期/停用/轮换、--token 会话配对、事件日志与轮转、提示词版本、MCP 映射快照 |
 | MCP 远程接入 | tests/test_mcp_http.py | POST /mcp 握手与协议协商、Mcp-Session-Id 会话（缺/未知/结束/无状态）、scope 过滤与人专属剔除、越权与令牌错误、GET/DELETE 边界、审计 via=mcp-http |
 | 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具（元工具单独对账）、落盘 api-schema.json 与代码同源（防漂移） |
-| 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，18 项 |
+| 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，25 项 |
 
-统一入口 `python3 tests/run_tests.py`（136 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（149 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -81,7 +81,7 @@ curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true
 
 **幂等**：`propose` 带 `client_ref`、`build-suite` 带 `client_ref`，同键重试返回已有记录（`duplicate:true`）；`derive` 对已消费场景集重复调用返回既有需求卡。
 
-**分页**：`list` / `ledger` 支持 `limit` / `offset`，响应带 `total` / `count` / `truncated`；台账每条带 `event_id`（LE-xxxxx）。
+**分页**：全部增长型列表（scenarios/pending/demands/reports/suites/ledger/agent-activity/agents/runs/run-detail events）支持 `limit` / `offset`（默认 20，上限 500），响应带 `total` / `count` / `offset` / `limit` / `truncated`，筛选先于分页；台账每条带 `event_id`（LE-xxxxx）并回传全库 `ops` facet，`agent-activity` 回传近 24h 全量聚合 `stats_24h`。
 
 **写响应可回溯**：所有写命令回传 `ledger_event`（台账事件 id），`propose` 回传 `pr_id` 与 `approval_required`（auto/human）及 `next` 提示。
 
@@ -143,7 +143,7 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 
 17 个智能体接入端点经 `/openapi.json` 暴露；MCP 两种传输的端点与协议版本见 `x-sf-mcp-http`。
 
-37 个工具（`sf_` 前缀，34 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写）
+38 个工具（`sf_` 前缀，35 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写）
 与 Streamable HTTP（同一工具表，`POST /mcp`），
 另实现 MCP 标准 `prompts/list` / `prompts/get`（拉取角色提示词）。返回结构：
 `result.content[0].text`（JSON 字符串，兼容旧客户端）+ `result.structuredContent`（解析后结构）
@@ -152,7 +152,7 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 | 分组 | 工具 |
 |---|---|
 | 自省（接入第一步） | sf_contract（完整契约）/ sf_enums（枚举+状态机） |
-| 只读（read 组，16） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_demand_detail / sf_personas / sf_grid / sf_suite_detail / sf_ledger / sf_pending（含 status）/ sf_demands / sf_reports / sf_rubrics … |
+| 只读（read 组，17） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_demand_detail / sf_personas / sf_grid / sf_suite_detail / sf_suites（含 status）/ sf_ledger / sf_pending（含 status）/ sf_demands / sf_reports / sf_rubrics … |
 | 初始化写入（scenario_edit 组） | sf_add_persona / sf_update_persona / sf_set_grid / sf_init_rubric / sf_propose |
 | 组卷关卷（suite 组） | sf_build_suite / sf_custom_suite / sf_close_suite |
 | 需求卡流转（demand 组） | sf_derive / sf_demand_status |
@@ -188,11 +188,11 @@ scenario-forge/
     agents.py              # 智能体注册表与令牌管理（签发/轮换/停用/统计）
     prompts.py             # 角色提示词模板（内置默认 + 项目覆盖 + 版本历史）
     server.py              # 本地薄服务：托管控制台 + JSON API + 鉴权中间件/事件日志/运行监控
-    mcp-server.py          # MCP stdio 服务（37 工具；HTTP 网关或本机 CLI 双模式）
+    mcp-server.py          # MCP stdio 服务（38 工具；HTTP 网关或本机 CLI 双模式）
     mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
-  tests/                   # 136 用例：forge / server / agents / mcp_http / mcp / contract
+  tests/                   # 149 用例：forge / server / agents / mcp_http / mcp / contract
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
   web/
@@ -250,12 +250,14 @@ merge / deprecate）必须经人批准。哪些自动，规则文件说了算，
 | `rename-project --old A --new B` | 重命名项目（default 不可改名） | 维护者 |
 | `delete-project --name X --confirm X` | 删除项目（不可恢复，default 不可删，未关闭场景集拒删） | 维护者 |
 | `propose --json '{...}'` | 新建提案（七字段校验，缺字段拒收） | 场景管理智能体 |
-| `pending` | 列出提案（待审/已通过/已驳回/自动生效，`--status` 过滤） | 人 / Web |
-| `list --status active [--limit N --offset M]` | 按状态过滤活库（并置画像名/任务轴名，支持分页） | 只读 |
+| `pending [--status S --op O --q K]` | 列出提案（待审/已通过/已驳回/自动生效，支持筛选与分页） | 人 / Web |
+| `list [--status S --persona P --q K]` | 按状态/画像/关键字过滤活库（并置画像名/任务轴名，支持分页） | 只读 |
+| `suites [--status built/consumed/closed]` | 场景集列表（按 suite_id 倒序分页） | 只读 |
+| `demands` / `reports` | 需求卡（内嵌报告摘要）/ 评估报告清单（支持分页） | 人 / Web |
 | `personas` / `grid` | 画像清单 / 网格原文 | 只读 |
 | `scenario-detail --scenario SC-x` | 场景详情（卡+画像+判据+台账+场景集） | 只读 |
 | `suite-detail --suite SUITE-x` | 场景集详情 | 只读 |
-| `ledger [--limit N --offset M]` | 台账窗口（默认最近 200 条，带 event_id） | 只读 |
+| `ledger [--op O --q K --event E]` | 台账窗口（默认最近 200 条，带 event_id，支持筛选与事件定位） | 只读 |
 | `contract [--out 路径]` / `enums` | 导出契约 / 枚举字典 | 接入前自省 |
 | `build-suite [--client-ref K]` | 按规则组卷（失败优先→画像保底→轴配比） | 场景管理智能体 |
 | `derive --suite SUITE-x` | 从场景集派生需求卡（已派生则返回既有） | 需求发生智能体 |
@@ -323,7 +325,7 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
 - v0.9：前端 ES 模块化拆分（core/views/features）；静态资源由服务托管；自选场景清单人工特卷（custom-suite 三端联动）
 - v0.10.0：智能体接入与运行监控——控制台新增「智能体」页签（权限与令牌/接入包/提示词/运行监控四子页）；
   统一鉴权中间件（管理员头/会话 Cookie/智能体令牌 sfk_…，项目×能力组 scope，人专属硬拦 403 HUMAN_ONLY）；
-  MCP HTTP 网关化（SF_AGENT_TOKEN，37 工具 + prompts/* 标准）；台账/提案/报告/流转注入执行者上下文（SF_ACTOR_JSON）；
+  MCP HTTP 网关化（SF_AGENT_TOKEN，38 工具 + prompts/* 标准）；台账/提案/报告/流转注入执行者上下文（SF_ACTOR_JSON）；
   调用日志与运行轨迹（events.jsonl / runs.json）；角色提示词版本化（内置默认 + 项目覆盖 + 历史十版）
 - v0.11.0：MCP 远程接入——新增 Streamable HTTP 传输（`POST /mcp`，协议 2025-06-18/2025-03-26/2024-11-05，
   Mcp-Session-Id 会话与 `?stateless=1` 无状态模式，DELETE 结束会话）；工具表与 scope/事件日志复用既有单点

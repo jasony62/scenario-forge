@@ -5,6 +5,7 @@ import { toast } from '../core/toast.js';
 import { modal } from '../core/modal.js';
 import { registerAction } from '../core/actions.js';
 import { getProject } from '../core/project.js';
+import { fetchAllPaged } from '../core/pagination.js';
 import {
   ROLE_CN, ROLE_WRITES, GROUP_CN, state, ensureContract,
   fetchKit, buildAgentKitMarkdown, downloadText, copyText,
@@ -24,11 +25,12 @@ let latestAgents = [];   // 本子页缓存的智能体列表（测试连接下�
 
 export async function renderConnect() {
   const c = await ensureContract();
-  const [aj, kit] = await Promise.all([
-    api('/api/agents'),
+  const [agents, kit] = await Promise.all([
+    fetchAllPaged((limit, offset) => api(`/api/agents?limit=${limit}&offset=${offset}`),
+      j => j.agents || [], 500),
     fetchKit(state.kitRole),
   ]);
-  latestAgents = aj.agents || [];
+  latestAgents = agents;
   const roles = Object.keys(c.rolePresets);
   const hasAgents = latestAgents.length > 0;
 
@@ -145,7 +147,7 @@ registerAction('agents:kit-test', async () => {
   const agent = j.agent || {};
   const toolCount = (j.allowed_tools || []).length;
   if (j.ok) {
-    if (box) box.innerHTML = `<span class="ok-line">✅ 已连接</span> · 身份 <b>${esc(agent.display_name || agent.name)}</b> · 角色 ${esc(ROLE_CN[agent.role] || agent.role)} · 可访问项目 ${esc(Object.keys(agent.scopes || {}).join('、') || '—')} · 可用工具 ${toolCount}/37 · 延迟 ${esc(j.latency_ms)}ms`;
+    if (box) box.innerHTML = `<span class="ok-line">✅ 已连接</span> · 身份 <b>${esc(agent.display_name || agent.name)}</b> · 角色 ${esc(ROLE_CN[agent.role] || agent.role)} · 可访问项目 ${esc(Object.keys(agent.scopes || {}).join('、') || '—')} · 可用工具 ${toolCount}/38 · 延迟 ${esc(j.latency_ms)}ms`;
     return;
   }
   // 失败提示表（§7.2）

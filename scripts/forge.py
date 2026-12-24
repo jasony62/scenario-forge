@@ -307,12 +307,55 @@ def load_personas(proj):
     return items
 
 
+PAGE_LIMIT_DEFAULT = 20
+PAGE_LIMIT_MAX = 500
+
+
+def _page_number(value, field, allow_zero):
+    """解析单个分页整数参数；非法值统一走 VALIDATION。"""
+    if isinstance(value, bool):
+        die(f"{field} 须为整数", "VALIDATION", {"field": field})
+    if isinstance(value, int):
+        n = value
+    else:
+        s = str(value).strip()
+        if not re.fullmatch(r"-?\d+", s):
+            die(f"{field} 须为整数", "VALIDATION", {"field": field})
+        n = int(s)
+    if n < 0 or (n == 0 and not allow_zero):
+        if field == "limit":
+            die("limit 须为正整数（1-500）", "VALIDATION", {"field": "limit"})
+        die("offset 须为非负整数", "VALIDATION", {"field": "offset"})
+    return n
+
+
+def parse_pagination(limit=None, offset=None, default_limit=PAGE_LIMIT_DEFAULT):
+    """统一解析 CLI/内部 pagination 参数：默认值、上限夹紧、非法值 VALIDATION。"""
+    if limit in (None, ""):
+        lim = default_limit
+    else:
+        lim = _page_number(limit, "limit", allow_zero=False)
+        if lim > PAGE_LIMIT_MAX:
+            lim = PAGE_LIMIT_MAX
+    if offset in (None, ""):
+        off = 0
+    else:
+        off = _page_number(offset, "offset", allow_zero=True)
+    return lim, off
+
+
 def window(items, limit=None, offset=0):
     """分页窗口（items 已按展示顺序排列）。
-    返回 (选中条目, total, count, offset, limit, truncated)。"""
+    返回 (选中条目, total, count, offset, limit, truncated)。
+    limit/offset 在此统一校验：limit 为正整数（>500 夹紧到 500），offset 非负整数。"""
     total = len(items)
-    off = max(0, int(offset or 0))
-    lim = None if limit in (None, "") else max(0, int(limit))
+    if limit in (None, ""):
+        lim = None
+    else:
+        lim = _page_number(limit, "limit", allow_zero=False)
+        if lim > PAGE_LIMIT_MAX:
+            lim = PAGE_LIMIT_MAX
+    off = 0 if offset in (None, "") else _page_number(offset, "offset", allow_zero=True)
     end = total if lim is None else off + lim
     sel = items[off:end]
     return sel, total, len(sel), off, lim, off + len(sel) < total
@@ -517,12 +560,14 @@ def cmd_propose(proj, args):
 
 # ---------------------------------------------------------------- pending / list
 
-def _pr_item(pr, name_map, decision=None):
+def _pr_item(pr, name_map, decision=None, existing_ids=None, prior=None):
     """提案文件 → 控制台可渲染条目（与状态无关）。
 
     审核者要看的实质内容全量带上；decision 为已决提案补审批信息
     （decided_at / decided_by / reject_reason），待审条目不带。
+    existing_ids / prior 让前端无需全量拉场景即可显示目标是否存在与修改前旧值。
     """
+    target = pr.get("scenario_id") or (pr.get("scenario") or {}).get("id", "")
     item = {"pr_id": pr["pr_id"], "op": pr["op"],
             "status": pr.get("status", "pending"),
             "proposed_at": pr.get("proposed_at", ""),
@@ -530,7 +575,9 @@ def _pr_item(pr, name_map, decision=None):
             "actor_id": pr.get("actor_id", ""), "actor_name": pr.get("actor_name", ""),
             "via": pr.get("via", ""),
             "reason": pr.get("reason", ""),
-            "scenario_id": pr.get("scenario_id") or (pr.get("scenario") or {}).get("id", "")}
+            "scenario_id": target}
+    if existing_ids is not None:
+        item["target_exists"] = target in existing_ids
     # 审核者要看的实质内容全量带上
     if pr["op"] == "new_scenario":
         sc = pr["scenario"]
@@ -546,6 +593,8 @@ def _pr_item(pr, name_map, decision=None):
         }
     elif pr["op"] == "update_scenario":
         item["changes"] = pr.get("changes", {})
+        if prior is not None:
+            item["prior"] = {k: prior.get(k) for k in item["changes"]}
     elif pr["op"] == "append_failure_mode":
         item["failure_mode"] = pr.get("failure_mode", "")
         item["evidence_ref"] = pr.get("evidence_ref", "")
@@ -578,6 +627,7 @@ def cmd_pending(proj, args):
     prs, autos, hist = [], [], []
     counts = {k: 0 for k in PENDING_STATUSES}
     name_map = anchor_to_name_map(proj)
+    existing_ids = set(list_scenario_ids(proj))
     ledger_by_pr = {}
     for e in load_ledger(proj):
         if e.get("pr_id"):
@@ -612,9 +662,12 @@ def cmd_pending(proj, args):
                 "payload": pr,
             })
             continue
+        prior = (read_scenario(proj, pr.get("scenario_id"))
+                 if pr["op"] == "update_scenario" else None)
         if st == "pending":
             if "pending" in want:
-                prs.append(_pr_item(pr, name_map))
+                prs.append(_pr_item(pr, name_map, existing_ids=existing_ids,
+                                    prior=prior))
             continue
         # approved / rejected → 历史记录（审批人、审批时间、驳回理由）
         if st in want:
@@ -622,41 +675,85 @@ def cmd_pending(proj, args):
                 "decided_at": pr.get("approved_at") or pr.get("rejected_at") or "",
                 "decided_by": pr.get("approved_by") or pr.get("rejected_by") or "",
                 "reject_reason": pr.get("reject_reason", ""),
-            }))
+            }, existing_ids=existing_ids, prior=prior))
     autos.sort(key=lambda x: (x.get("created_at") or "", x.get("pr_id") or ""),
                reverse=True)
     hist.sort(key=lambda x: (x.get("decided_at") or "", x.get("pr_id") or ""),
               reverse=True)
+    # 聚合 facet：全部自动生效提案出现过的操作类型（不受 op/q 筛选影响）
+    auto_ops = sorted({x.get("op") for x in autos if x.get("op")})
+    op = (getattr(args, "op", "") or "").strip()
+    kw_low = (getattr(args, "q", "") or "").strip().lower()
+
+    def _hit(x):
+        if op and x.get("op") != op:
+            return False
+        if not kw_low:
+            return True
+        fields = ("pr_id", "scenario_id", "op", "reason", "client_ref",
+                  "ledger_event", "actor_id", "actor_name", "target_scenario_id",
+                  "failure_mode", "new_status")
+        return any(kw_low in str(x.get(k, "") or "").lower() for k in fields)
+
+    if op or kw_low:
+        prs = [x for x in prs if _hit(x)]
+        autos = [x for x in autos if _hit(x)]
+        hist = [x for x in hist if _hit(x)]
+    lim, off = parse_pagination(getattr(args, "limit", None), getattr(args, "offset", 0))
+    prs_sel, pending_total, _, _, _, pending_truncated = window(prs, lim, off)
+    auto_sel, auto_total, _, _, _, auto_truncated = window(autos, lim, off)
+    hist_sel, history_total, _, _, _, history_truncated = window(hist, lim, off)
     counts["total"] = sum(counts.values())
     print(json.dumps({"project": proj.name, "status": status or "pending",
-                      "count": len(prs), "pending": prs,
-                      "auto_count": len(autos), "auto": autos,
-                      "history_count": len(hist), "history": hist,
+                      "count": pending_total, "pending": prs_sel,
+                      "pending_total": pending_total,
+                      "pending_truncated": pending_truncated,
+                      "auto_count": auto_total, "auto": auto_sel,
+                      "auto_total": auto_total,
+                      "auto_truncated": auto_truncated,
+                      "auto_ops": auto_ops,
+                      "history_count": history_total, "history": hist_sel,
+                      "history_total": history_total,
+                      "history_truncated": history_truncated,
+                      "limit": lim, "offset": off,
                       "counts": counts},
                      ensure_ascii=False, indent=2))
 
 
 def cmd_list(proj, args):
-    """按状态列场景（编号并置画像名与任务轴名），支持 limit/offset 分页。"""
+    """按状态列场景（编号并置画像名与任务轴名），支持 status/persona/q 过滤与 limit/offset 分页。"""
     name_map = anchor_to_name_map(proj)
     axis_name = {t["id"]: t.get("name", "") for t in load_json(proj.grid).get("task_axis", [])}
+    status = (getattr(args, "status", "") or "").strip()
+    persona = (getattr(args, "persona", "") or "").strip()
+    kw_low = (getattr(args, "q", "") or "").strip().lower()
     items = []
     for sid in list_scenario_ids(proj):
         sc = read_scenario(proj, sid)
-        if args.status and sc.get("status") != args.status:
+        if status and sc.get("status") != status:
+            continue
+        if persona and sc.get("persona_anchor") != persona:
             continue
         tid = _task_axis_of(sc)
-        items.append({"id": sid, "status": sc.get("status"),
-                      "persona_anchor": sc.get("persona_anchor"),
-                      "persona_name": name_map.get(sc.get("persona_anchor", ""), ""),
-                      "task_axis": tid,
-                      "task_axis_name": axis_name.get(tid, ""),
-                      "task": (sc.get("task") or "")[:80],
-                      "expected_outcome": (sc.get("expected_outcome") or "")[:120],
-                      "failure_modes": sc.get("failure_modes", []),
-                      "acceptance_ref": sc.get("acceptance_ref")})
-    sel, total, count, off, lim, truncated = window(items, getattr(args, "limit", None),
-                                                   getattr(args, "offset", 0))
+        item = {"id": sid, "status": sc.get("status"),
+                "persona_anchor": sc.get("persona_anchor"),
+                "persona_name": name_map.get(sc.get("persona_anchor", ""), ""),
+                "task_axis": tid,
+                "task_axis_name": axis_name.get(tid, ""),
+                "task": (sc.get("task") or "")[:80],
+                "expected_outcome": (sc.get("expected_outcome") or "")[:120],
+                "failure_modes": sc.get("failure_modes", []),
+                "acceptance_ref": sc.get("acceptance_ref")}
+        if kw_low:
+            hay = [item["id"], item["status"], item["persona_anchor"],
+                   item["persona_name"], item["task_axis"], item["task_axis_name"],
+                   item["task"], item["expected_outcome"], item["acceptance_ref"],
+                   *item["failure_modes"]]
+            if not any(kw_low in str(v or "").lower() for v in hay):
+                continue
+        items.append(item)
+    lim, off = parse_pagination(getattr(args, "limit", None), getattr(args, "offset", 0))
+    sel, total, count, off, lim, truncated = window(items, lim, off)
     print(json.dumps({"project": proj.name, "count": count, "total": total,
                       "offset": off, "limit": lim, "truncated": truncated,
                       "scenarios": sel}, ensure_ascii=False, indent=2))
@@ -677,16 +774,62 @@ def cmd_grid(proj, _args):
     print(json.dumps({"project": proj.name, **grid}, ensure_ascii=False, indent=2))
 
 
+def _ledger_hit(e, op, kw_low):
+    if op and e.get("op") != op:
+        return False
+    if not kw_low:
+        return True
+    fields = ("scenario_id", "reason", "op", "event_id", "pr_id", "actor_name",
+              "actor_id", "run_id", "demand_id", "suite_id", "target_scenario_id")
+    return any(kw_low in str(e.get(k, "") or "").lower() for k in fields)
+
+
 def cmd_ledger(proj, args):
-    """台账窗口：默认最近 200 条（时间升序），limit/offset 按“从最新往回”翻页。"""
+    """台账窗口：默认最近 200 条（时间升序），limit/offset 按“从最新往回”翻页。
+    支持 op/q 筛选下推（筛选先于分页），ops 为全库操作类型 facet；
+    event 事件号定位：忽略 op/q/offset，自动换算包含目标事件的那一页。"""
     entries = load_ledger(proj)
     tail = entries[::-1]                      # 最新在前
-    lim = args.limit if args.limit is not None else 200
-    sel, total, count, off, lim_used, truncated = window(tail, lim, args.offset)
+    lim, off = parse_pagination(getattr(args, "limit", None),
+                                getattr(args, "offset", 0), default_limit=PAGE_LIMIT_DEFAULT)
+    op = (getattr(args, "op", "") or "").strip()
+    kw_low = (getattr(args, "q", "") or "").strip().lower()
+    event = (getattr(args, "event", "") or "").strip()
+    ops = sorted({e.get("op") for e in entries if e.get("op")})
+    if event:
+        pos = next((i for i, e in enumerate(tail) if e.get("event_id") == event), None)
+        if pos is None:
+            die(f"台账事件 {event} 不存在", "NOT_FOUND", {"event": event})
+        off = (pos // lim) * lim
+        filtered = tail
+    else:
+        filtered = [e for e in tail if _ledger_hit(e, op, kw_low)]
+    sel, total, count, off, lim_used, truncated = window(filtered, lim, off)
     sel = sel[::-1]                           # 还原时间升序
     print(json.dumps({"project": proj.name, "total": total, "count": count,
                       "offset": off, "limit": lim_used, "truncated": truncated,
-                      "entries": sel}, ensure_ascii=False, indent=2))
+                      "ops": ops, "entries": sel}, ensure_ascii=False, indent=2))
+
+
+def cmd_suites(proj, args):
+    """场景集列表：按 suite_id 倒序分页，支持 status 过滤（built/consumed/closed）。"""
+    status = (getattr(args, "status", "") or "").strip()
+    allowed = list(C.ENUMS["suite_status"])
+    if status and status not in allowed:
+        die(f"未知 status：{status}", "VALIDATION", {"allowed": allowed})
+    lim, off = parse_pagination(getattr(args, "limit", None), getattr(args, "offset", 0))
+    suites = []
+    for p in sorted(proj.suites.glob("SUITE-*.json")):
+        s = load_json(p)
+        if status and s.get("status") != status:
+            continue
+        suites.append({"suite_id": s["suite_id"], "status": s.get("status"),
+                       "members": len(s.get("members", []))})
+    suites.sort(key=lambda x: x.get("suite_id") or "", reverse=True)
+    sel, total, count, off, lim, truncated = window(suites, lim, off)
+    print(json.dumps({"project": proj.name, "total": total, "count": count,
+                      "offset": off, "limit": lim, "truncated": truncated,
+                      "suites": sel}, ensure_ascii=False, indent=2))
 
 
 def cmd_suite_detail(proj, args):
@@ -1650,8 +1793,22 @@ def cmd_demand_delete(proj, args):
                       "ledger_event": ev["event_id"]}, ensure_ascii=False, indent=2))
 
 
-def cmd_list_demands(proj, _args):
-    """列出需求卡（一卷一卡；控制台 demands 视图数据源）。"""
+def cmd_list_demands(proj, args):
+    """列出需求卡（一卷一卡；控制台 demands 视图数据源），按 demand_id 倒序并支持 limit/offset 分页；
+    每条内嵌对应归档报告摘要（report 为 null 表示未评估），前端无需再全量拉 /api/reports。"""
+    reports_by_demand = {}
+    for rp in sorted(proj.reports.glob("RPT-*.json")):
+        r = load_json(rp)
+        dm = r.get("demand_id")
+        if dm:
+            reports_by_demand[dm] = {
+                "report_id": r.get("report_id"), "demand_id": dm,
+                "suite_id": r.get("suite_id"),
+                "evaluated": len(r.get("scenario_evals", [])),
+                "avg_total": r.get("avg_total"),
+                "failed_scenarios": r.get("failed_scenarios", []),
+                "summary": r.get("summary", ""),
+                "actor": r.get("actor"), "evaluated_at": r.get("evaluated_at")}
     items = []
     for p in sorted(proj.tasks.glob("DM-*.json")):
         card = load_json(p)
@@ -1660,12 +1817,17 @@ def cmd_list_demands(proj, _args):
                       "scenarios": len(scenarios),
                       "sample_task": (scenarios[0].get("task", "") if scenarios else "")[:60],
                       "status": card.get("status", "derived"),
-                      "scenario_ids": [s.get("scenario_id") for s in scenarios][:5]})
+                      "scenario_ids": [s.get("scenario_id") for s in scenarios][:5],
+                      "report": reports_by_demand.get(card["demand_id"])})
+    items.sort(key=lambda x: x.get("demand_id") or "", reverse=True)
     by_status = {}
     for it in items:
         by_status.setdefault(it["status"], []).append(it["demand_id"])
-    print(json.dumps({"project": proj.name, "count": len(items),
-                      "by_status": by_status, "demands": items},
+    lim, off = parse_pagination(getattr(args, "limit", None), getattr(args, "offset", 0))
+    sel, total, count, off, lim, truncated = window(items, lim, off)
+    print(json.dumps({"project": proj.name, "count": count, "total": total,
+                      "offset": off, "limit": lim, "truncated": truncated,
+                      "by_status": by_status, "demands": sel},
                      ensure_ascii=False, indent=2))
 
 
@@ -1691,8 +1853,11 @@ def cmd_reports(proj, args):
     if args.demand:
         die(f"需求卡 {args.demand} 没有归档报告（report --demand 产生）", "NOT_FOUND",
             {"demand": args.demand})
-    print(json.dumps({"project": proj.name, "count": len(items), "reports": items},
-                     ensure_ascii=False, indent=2))
+    lim, off = parse_pagination(getattr(args, "limit", None), getattr(args, "offset", 0))
+    sel, total, count, off, lim, truncated = window(items, lim, off)
+    print(json.dumps({"project": proj.name, "count": count, "total": total,
+                      "offset": off, "limit": lim, "truncated": truncated,
+                      "reports": sel}, ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------- 一致性巡检（缺口7）
@@ -2137,10 +2302,19 @@ def main():
     p = sub.add_parser("grid", help="网格原文（画像轴/任务轴/格子）")
     p.set_defaults(func=cmd_grid)
 
-    p = sub.add_parser("ledger", help="台账窗口（默认最近 200 条，支持分页）")
-    p.add_argument("--limit", type=int, default=None, help="返回条数（从最新往回）")
-    p.add_argument("--offset", type=int, default=0, help="从最新往回跳过的条数")
+    p = sub.add_parser("ledger", help="台账窗口（默认最近 20 条，支持分页/筛选/事件定位）")
+    p.add_argument("--limit", default=None, help="返回条数（从最新往回，默认 20，上限 500）")
+    p.add_argument("--offset", default=0, help="从最新往回跳过的条数")
+    p.add_argument("--op", default="", help="按操作类型过滤")
+    p.add_argument("--q", default="", help="关键字检索（场景/事件号/PR/原因等）")
+    p.add_argument("--event", default="", help="按事件号定位所在页")
     p.set_defaults(func=cmd_ledger)
+
+    p = sub.add_parser("suites", help="场景集列表（按 suite_id 倒序，支持 status/limit/offset）")
+    p.add_argument("--status", default="", help="built/consumed/closed")
+    p.add_argument("--limit", default=None, help="返回条数上限（默认 20，上限 500）")
+    p.add_argument("--offset", default=0, help="跳过的条数")
+    p.set_defaults(func=cmd_suites)
 
     p = sub.add_parser("suite-detail", help="场景集详情")
     p.add_argument("--suite", required=True)
@@ -2164,10 +2338,14 @@ def main():
     p.set_defaults(func=cmd_demand_status)
 
     p = sub.add_parser("demands", help="列出需求卡及状态")
+    p.add_argument("--limit", default=None, help="返回条数上限（默认 20，上限 500）")
+    p.add_argument("--offset", default=0, help="跳过的条数")
     p.set_defaults(func=cmd_list_demands)
 
     p = sub.add_parser("reports", help="评估报告清单（--demand 看单卡报告全文）")
     p.add_argument("--demand", default="", help="需求卡编号：返回该卡报告全文")
+    p.add_argument("--limit", default=None, help="返回条数上限（默认 20，上限 500）")
+    p.add_argument("--offset", default=0, help="跳过的条数")
     p.set_defaults(func=cmd_reports)
 
     p = sub.add_parser("demand-detail", help="需求卡详情（卡全文/状态历史/归属/最新报告）")
@@ -2190,12 +2368,18 @@ def main():
     p = sub.add_parser("pending", help="列出提案（待审/已通过/已驳回/自动生效/全部）")
     p.add_argument("--status", default="",
                    help="过滤：pending（默认，含自动生效）｜auto_approved｜approved｜rejected｜all")
+    p.add_argument("--op", default="", help="按操作类型过滤")
+    p.add_argument("--q", default="", help="关键字检索（提案号/场景/理由/幂等键等）")
+    p.add_argument("--limit", default=None, help="返回条数上限（默认 20，上限 500）")
+    p.add_argument("--offset", default=0, help="跳过的条数")
     p.set_defaults(func=cmd_pending)
 
-    p = sub.add_parser("list", help="按状态过滤活库")
+    p = sub.add_parser("list", help="按状态/画像/关键字过滤活库")
     p.add_argument("--status", help="candidate/active/covered/deprecated")
-    p.add_argument("--limit", type=int, default=None, help="返回条数上限")
-    p.add_argument("--offset", type=int, default=0, help="跳过的条数")
+    p.add_argument("--persona", default="", help="按画像锚点过滤（如 P-001）")
+    p.add_argument("--q", default="", help="关键字检索（id/任务/预期结果/画像/判据/失败模式）")
+    p.add_argument("--limit", default=None, help="返回条数上限（默认 20，上限 500）")
+    p.add_argument("--offset", default=0, help="跳过的条数")
     p.set_defaults(func=cmd_list)
 
     p = sub.add_parser("build-suite", help="按规则组卷生成场景集")

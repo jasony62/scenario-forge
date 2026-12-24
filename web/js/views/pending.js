@@ -1,9 +1,9 @@
-// 待审变更面板：审核全量内容展示（不盲批）、批准/驳回（分页）；自动生效子标签只读可检索
+// 待审变更面板：审核全量内容展示（不盲批）、批准/驳回（服务端分页）；自动生效子标签只读可检索
 import { $, esc } from '../core/dom.js';
 import { api, apiPost } from '../core/api.js';
 import { modal } from '../core/modal.js';
 import { toast } from '../core/toast.js';
-import { PAGES, paginate } from '../core/pagination.js';
+import { PAGES, PAGE_SIZE, paginate, fetchPage } from '../core/pagination.js';
 import { registerAction } from '../core/actions.js';
 import { navigateTo } from '../core/router.js';
 import {
@@ -11,7 +11,6 @@ import {
 } from '../core/labels.js';
 
 let pendingMap = {};
-let scenarioMapReady = {};
 let activeTab = 'pending';
 let autoFilters = { kw: '', op: '' };
 
@@ -28,9 +27,11 @@ const truncTxt = (s, n) => {
 // 子标签：待审 / 自动生效 / 已通过 / 已驳回（历史可查，四类都在 pending/ 里）
 const TAB_KEYS = ['pending', 'auto', 'approved', 'rejected'];
 const STATUS_BY_TAB = { pending: 'pending', auto: 'auto_approved', approved: 'approved', rejected: 'rejected' };
+// 四个子标签各自维护独立页码，避免互相串页
+const PAGE_KEY_BY_TAB = { pending: 'pending', auto: 'pending-auto', approved: 'pending-approved', rejected: 'pending-rejected' };
 const TABS = [
-  { key: 'pending', id: 'pending-tab-pending', text: n => `待审 (${n})`, pick: (c, j) => c.pending ?? j.count ?? 0 },
-  { key: 'auto', id: 'pending-tab-auto', text: n => `自动生效 (${n})`, pick: (c, j) => c.auto_approved ?? j.auto_count ?? 0 },
+  { key: 'pending', id: 'pending-tab-pending', text: n => `待审 (${n})`, pick: (c, j) => c.pending ?? j.pending_total ?? j.count ?? 0 },
+  { key: 'auto', id: 'pending-tab-auto', text: n => `自动生效 (${n})`, pick: (c, j) => c.auto_approved ?? j.auto_total ?? j.auto_count ?? 0 },
   { key: 'approved', id: 'pending-tab-approved', text: n => `已通过 (${n})`, pick: c => c.approved ?? 0 },
   { key: 'rejected', id: 'pending-tab-rejected', text: n => `已驳回 (${n})`, pick: c => c.rejected ?? 0 },
 ];
@@ -45,24 +46,14 @@ function renderPendingTabs(j) {
   });
 }
 
-function renderAutoList(j, wrap) {
-  const all = Array.isArray(j.auto) ? j.auto.slice() : [];
-  all.sort((a, b) => {
-    const ta = String(a.created_at || a.proposed_at || '');
-    const tb = String(b.created_at || b.proposed_at || '');
-    return tb.localeCompare(ta) || String(b.pr_id || '').localeCompare(String(a.pr_id || ''));
-  });
-  const ops = [...new Set(all.map(a => a.op).filter(Boolean))];
-  if (autoFilters.op && !ops.includes(autoFilters.op)) autoFilters.op = '';
+function renderAutoList(j, wrap, pageInfo) {
+  const list = Array.isArray(j.auto) ? j.auto : []; // 服务端已按时间倒序返回当前页
+  const pageKey = PAGE_KEY_BY_TAB.auto;
+  const total = Number(pageInfo.total) || 0;
+  const fullTotal = Number((j.counts || {}).auto_approved ?? total) || 0;
+  const ops = Array.isArray(j.auto_ops) ? j.auto_ops.slice() : [];
+  if (autoFilters.op && !ops.includes(autoFilters.op)) ops.push(autoFilters.op);
   const kw = autoFilters.kw;
-  const kwLow = kw.toLowerCase();
-  const filtered = all.filter(a => {
-    if (autoFilters.op && a.op !== autoFilters.op) return false;
-    if (!kwLow) return true;
-    return [a.pr_id, a.scenario_id, a.op, OP_PROPS_CN[a.op] || '',
-      a.reason, a.client_ref, a.ledger_event]
-      .some(v => String(v || '').toLowerCase().includes(kwLow));
-  });
   const headHtml = `
     <div class="hint" style="margin-top:0">低影响提案（如追加失败模式）按规则自动生效，无需审批；完整审计见台账。</div>
     <div class="toolbar">
@@ -72,10 +63,10 @@ function renderAutoList(j, wrap) {
       </select>
       <input type="text" id="pending-auto-search" placeholder="检索：场景 id / 提案号 / op 类型" value="${esc(kw)}"
         style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:240px">
-      <span class="hint" style="margin:0">当前筛选 ${filtered.length} / ${all.length} 条 · 点行展开完整提案内容</span>
+      <span class="hint" style="margin:0">当前筛选 ${total} / ${fullTotal} 条 · 本页 ${list.length} 条 · 点行展开完整提案内容</span>
     </div>`;
-  const renderRows = list => `<table><tr><th>提案号</th><th>时间</th><th>操作类型</th><th>目标对象</th><th>理由</th><th>幂等键</th><th>台账事件</th></tr>` +
-    list.map(a => {
+  const renderRows = rows => `<table><tr><th>提案号</th><th>时间</th><th>操作类型</th><th>目标对象</th><th>理由</th><th>幂等键</th><th>台账事件</th></tr>` +
+    rows.map(a => {
       const target = a.scenario_id || '';
       const rowId = `pending-auto-detail-${esc(a.pr_id || '')}`;
       const payload = a.payload || a;
@@ -103,15 +94,18 @@ function renderAutoList(j, wrap) {
         </td>
       </tr>`;
     }).join('') + '</table>';
-  paginate({ items: filtered, pageKey: 'pending-auto',
-    render: renderRows, wrap, total: filtered.length, headHtml,
-    emptyHtml: `<div class="empty-note">${all.length ? '无匹配的自动生效提案（换筛选项或清空检索框）。' : '暂无自动生效的提案。'}</div>`,
+  const emptyMsg = fullTotal
+    ? '无匹配的自动生效提案（换筛选项或清空检索框）。'
+    : '暂无自动生效的提案。';
+  paginate({ mode: 'server', items: list, pageKey, limit: PAGE_SIZE,
+    render: renderRows, wrap, total, headHtml,
+    emptyHtml: `<div class="empty-note">${emptyMsg}</div>`,
     onPageChange: () => loadPending() });
   const opSel = $('#pending-auto-op');
   if (opSel) {
     opSel.onchange = () => {
       autoFilters.op = opSel.value;
-      PAGES['pending-auto'] = 1;
+      PAGES[pageKey] = 1;
       loadPending();
     };
   }
@@ -121,7 +115,7 @@ function renderAutoList(j, wrap) {
     search.onkeydown = e => {
       if (e.key === 'Enter') {
         autoFilters.kw = search.value.trim();
-        PAGES['pending-auto'] = 1;
+        PAGES[pageKey] = 1;
         loadPending();
       }
     };
@@ -133,27 +127,41 @@ export async function loadPending(params) {
     const tab = params.tab || params.sub;
     if (TAB_KEYS.includes(tab)) activeTab = tab;
   }
-  const statusQ = encodeURIComponent(STATUS_BY_TAB[activeTab] || 'pending');
-  const [j, sj] = await Promise.all([
-    api('/api/pending?status=' + statusQ),
-    api('/api/scenarios'),
-  ]);
-  const S_MAP = {};
-  (sj.scenarios || []).forEach(s => { S_MAP[s.id] = s; });
+  const status = STATUS_BY_TAB[activeTab] || 'pending';
+  const pageKey = PAGE_KEY_BY_TAB[activeTab] || 'pending';
+  const totalOf = j => {
+    if (activeTab === 'auto') return Number(j.auto_total ?? j.auto_count ?? 0);
+    if (activeTab === 'pending') return Number(j.pending_total ?? j.count ?? 0);
+    return Number(j.history_total ?? j.history_count ?? 0);
+  };
+  const info = await fetchPage(pageKey, PAGE_SIZE, totalOf, (page, offset) => {
+    const q = new URLSearchParams();
+    q.set('status', status);
+    q.set('limit', String(PAGE_SIZE));
+    q.set('offset', String(offset));
+    if (activeTab === 'auto') {
+      if (autoFilters.op) q.set('op', autoFilters.op);
+      if (autoFilters.kw) q.set('q', autoFilters.kw);
+    }
+    return api('/api/pending?' + q.toString());
+  });
+  const j = info.res;
+  const total = info.total;
   pendingMap = Object.fromEntries((j.pending || []).map(x => [x.pr_id, x]));
-  scenarioMapReady = S_MAP;
   renderPendingTabs(j);
   const wrap = $('#pending-list');
   if (activeTab === 'auto') {
-    renderAutoList(j, wrap);
+    renderAutoList(j, wrap, info);
     return;
   }
   const isHistory = activeTab === 'approved' || activeTab === 'rejected';
   // 卡片渲染：待审与历史共用（历史模式不渲染审批按钮，改显审批结论）
+  // 目标是否存在与修改前旧值由后端随条目返回，不再全量拉 /api/scenarios 拼映射。
   const cardOf = (p, history) => {
     const target = p.scenario_id || (p.scenario && p.scenario.id) || '';
+    const missing = p.target_exists === false;
     const targetHtml = target
-      ? `<div class="row"><b>目标场景</b><a href="javascript:void(0)" style="color:var(--accent)" data-action="scenario:detail" data-scenario="${esc(target)}">${esc(target)}</a>${target && !S_MAP[target] ? ' <span style="color:var(--sub)">(待新建)</span>' : ''}</div>` : '';
+      ? `<div class="row"><b>目标场景</b><a href="javascript:void(0)" style="color:var(--accent)" data-action="scenario:detail" data-scenario="${esc(target)}">${esc(target)}</a>${missing ? ' <span style="color:var(--sub)">(待新建)</span>' : ''}</div>` : '';
     let body = '';
     if (p.scenario) {
       const s = p.scenario;
@@ -164,7 +172,7 @@ export async function loadPending(params) {
       <div class="row"><b>预判失败</b>${(s.failure_modes || []).map(esc).join('；')}</div>
       <div class="row"><b>判据</b>${esc(s.acceptance_ref)}</div>`;
     } else if (p.changes) {
-      const old = S_MAP[target] || {};
+      const old = p.prior || {};
       body = `${targetHtml}
         <div class="row"><b>修改内容（旧值 → 新值）</b></div>` +
         Object.entries(p.changes).map(([k, v]) => {
@@ -207,19 +215,17 @@ export async function loadPending(params) {
     </div>`;
   };
   const items = isHistory ? (j.history || []) : (j.pending || []);
-  if (!items.length) {
-    wrap.innerHTML = `<div class="empty-note">${isHistory
-      ? `暂无${activeTab === 'approved' ? '已通过' : '已驳回'}的提案记录。`
-      : '没有待审的变更申请。'}</div>`;
-    return;
-  }
   const headHtml = isHistory
     ? `<div class="hint" style="margin-top:0">历史记录：${activeTab === 'approved'
-        ? '已通过（已入活库，可点目标场景回看）' : '已驳回（未入活库，驳回理由可据此复议）'}，共 ${items.length} 条，按审批时间倒序；完整内容与提案理由同样可查。</div>`
+        ? '已通过（已入活库，可点目标场景回看）' : '已驳回（未入活库，驳回理由可据此复议）'}，共 ${total} 条${total > items.length ? `（本页 ${items.length} 条）` : ''}，按审批时间倒序；完整内容与提案理由同样可查。</div>`
     : '';
-  paginate({ items, pageKey: isHistory ? 'pending-' + activeTab : 'pending',
-    render: list => list.map(x => cardOf(x, isHistory)).join(''), wrap, total: items.length,
-    headHtml, onPageChange: () => loadPending() });
+  const emptyMsg = isHistory
+    ? `暂无${activeTab === 'approved' ? '已通过' : '已驳回'}的提案记录。`
+    : '没有待审的变更申请。';
+  paginate({ mode: 'server', items, pageKey, limit: PAGE_SIZE,
+    render: list => list.map(x => cardOf(x, isHistory)).join(''), wrap, total,
+    headHtml, emptyHtml: `<div class="empty-note">${emptyMsg}</div>`,
+    onPageChange: () => loadPending() });
 }
 
 async function actApprove(pr) {
@@ -230,7 +236,7 @@ async function actApprove(pr) {
   if (p) {
     const target = p.scenario_id || (p.scenario && p.scenario.id) || '';
     const rows = [`<div class="row"><b>操作类型</b>${esc(OP_PROPS_CN[p.op] || p.op)}</div>`,
-      target ? `<div class="row"><b>目标场景</b>${esc(target)}${!scenarioMapReady[target] ? ' <span style="color:var(--sub)">（待新建）</span>' : ''}</div>` : ''];
+      target ? `<div class="row"><b>目标场景</b>${esc(target)}${p.target_exists === false ? ' <span style="color:var(--sub)">（待新建）</span>' : ''}</div>` : ''];
     if (p.scenario) {
       rows.push(`<div class="row"><b>任务</b>${esc(p.scenario.task)}</div>`);
       rows.push(`<div class="row"><b>画像 / 轴</b>${esc(p.scenario.persona || '—')} · ${esc(p.scenario.task_axis || '—')}</div>`);
@@ -264,7 +270,7 @@ async function actApprove(pr) {
   try {
     await apiPost('/api/approve', { pr_id: pr });
     toast(`已批准 ${pr}`);
-    loadPending();
+    await loadPending();
   } catch (e) { toast('批准失败：' + e.message); }
 }
 
@@ -279,7 +285,7 @@ async function actReject(pr) {
   try {
     await apiPost('/api/reject', { pr_id: pr, reason });
     toast(`已驳回 ${pr}`);
-    loadPending();
+    await loadPending();
   } catch (e) { toast('驳回失败：' + e.message); }
 }
 

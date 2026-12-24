@@ -173,17 +173,20 @@ TOOLS = [
     },
     {
         "name": "sf_list_scenarios",
-        "description": "按状态过滤列场景（只读，编号并置画像名/任务轴名，支持 limit/offset 分页）。"
+        "description": "按状态/画像/关键字过滤列场景（只读，编号并置画像名/任务轴名，支持 limit/offset 分页，筛选先于分页）。"
                        "status 取值 candidate/active/covered/deprecated，缺省全部。"
                        "返回 {count,total,truncated,scenarios:[{id,status,persona_anchor,"
                        "persona_name,task_axis,task,expected_outcome,failure_modes,acceptance_ref}]}。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
             "status": {"type": "string", "enum": ["candidate", "active", "covered", "deprecated"]},
+            "persona": _p("persona", "画像锚点过滤（如 P-001）"),
+            "q": _p("q", "关键字检索（id/任务/预期结果/画像/判据/失败模式）"),
             "limit": _intp("limit", "返回条数上限"),
             "offset": _intp("offset", "跳过的条数"),
         }},
         "args": lambda kw: _cli_args(["list"], {"project": ["--project"], "status": ["--status"],
+                                                "persona": ["--persona"], "q": ["--q"],
                                                 "limit": ["--limit"], "offset": ["--offset"]}, kw),
         "annotate": "read",
     },
@@ -243,16 +246,38 @@ TOOLS = [
         "annotate": "read",
     },
     {
-        "name": "sf_ledger",
-        "description": "台账（追加写审计链）：默认最近 200 条，limit/offset 从最新往回翻页。"
-                       "每条含 event_id（LE-xxxxx）/ts/op/scenario_id/reason。"
-                       "返回 {total,count,offset,limit,truncated,entries}。",
+        "name": "sf_suites",
+        "description": "场景集列表（按 suite_id 倒序，支持 status 过滤与 limit/offset 分页）。只读。"
+                       "status 可选 built/consumed/closed（未关闭卷为 built 或 consumed）。"
+                       "返回 {project,total,count,offset,limit,truncated,"
+                       "suites:[{suite_id,status,members}]}。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
-            "limit": _intp("limit", "返回条数（从最新往回），缺省 200"),
+            "status": {"type": "string", "enum": ["built", "consumed", "closed"]},
+            "limit": _intp("limit", "返回条数上限（默认 20，上限 500）"),
+            "offset": _intp("offset", "跳过的条数（默认 0）"),
+        }},
+        "args": lambda kw: _cli_args(["suites"], {"project": ["--project"],
+                       "status": ["--status"], "limit": ["--limit"],
+                       "offset": ["--offset"]}, kw),
+        "annotate": "read",
+    },
+    {
+        "name": "sf_ledger",
+        "description": "台账（追加写审计链）：默认最近 200 条，limit/offset 从最新往回翻页；"
+                       "支持 op/q 筛选（先筛选后分页）与 event 事件号定位所在页。"
+                       "每条含 event_id（LE-xxxxx）/ts/op/scenario_id/reason。"
+                       "返回 {total,count,offset,limit,truncated,ops,entries}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "op": _p("op", "按操作类型过滤（facet 见返回 ops）"),
+            "q": _p("q", "关键字检索（场景/事件号/PR/原因/执行者等）"),
+            "event": _p("event", "按事件号定位所在页（忽略 op/q/offset）"),
+            "limit": _intp("limit", "返回条数（从最新往回），缺省 20"),
             "offset": _intp("offset", "从最新往回跳过的条数，缺省 0"),
         }},
         "args": lambda kw: _cli_args(["ledger"], {"project": ["--project"],
+                       "op": ["--op"], "q": ["--q"], "event": ["--event"],
                        "limit": ["--limit"], "offset": ["--offset"]}, kw),
         "annotate": "read",
     },
@@ -260,35 +285,51 @@ TOOLS = [
         "name": "sf_pending",
         "description": "列出提案清单（含全量内容：场景卡字段/修改对照等，供审核判断，不盲批）。只读。"
                        "status 可选 pending（默认，含自动生效）| auto_approved | approved | rejected | all；"
-                       "返回 {project,status,count,pending,auto_count,auto,history_count,history,counts}。",
+                       "支持 op/q 筛选与 limit/offset 分页（筛选先于分页），三个结果集分别分页，counts 保持全量口径。"
+                       "返回 {project,status,count,pending,pending_total,pending_truncated,"
+                       "auto_count,auto,auto_total,auto_truncated,auto_ops,history_count,history,"
+                       "history_total,history_truncated,limit,offset,counts}。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
             "status": _p("status", "pending（默认，含自动生效）| auto_approved | approved | rejected | all"),
+            "op": _p("op", "按操作类型过滤（facet 见 auto_ops）"),
+            "q": _p("q", "关键字检索（提案号/场景/理由/幂等键/执行者等）"),
+            "limit": _intp("limit", "每类返回条数上限（默认 20，上限 500）"),
+            "offset": _intp("offset", "每类跳过的条数（默认 0）"),
         }},
-        "args": lambda kw: (["--project", kw.get("project") or "default", "pending"]
-                            + (["--status", kw["status"]] if kw.get("status") else [])),
+        "args": lambda kw: _cli_args(["pending"], {"project": ["--project"],
+                       "status": ["--status"], "op": ["--op"], "q": ["--q"],
+                       "limit": ["--limit"], "offset": ["--offset"]}, kw),
         "annotate": "read",
     },
     {
         "name": "sf_demands",
-        "description": "列出需求卡与状态分布（derived/claimed/delivered/evaluated）。只读。"
-                       "返回 {project,count,by_status,demands}。",
+        "description": "列出需求卡与状态分布（derived/claimed/delivered/evaluated），按 demand_id 倒序并支持 limit/offset 分页；"
+                       "by_status 保持全量口径；每条内嵌报告摘要 report（未评估为 null）。只读。"
+                       "返回 {project,count,total,offset,limit,truncated,by_status,demands}。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
+            "limit": _intp("limit", "返回条数上限（默认 20，上限 500）"),
+            "offset": _intp("offset", "跳过的条数（默认 0）"),
         }},
-        "args": lambda kw: ["--project", kw.get("project") or "default", "demands"],
+        "args": lambda kw: _cli_args(["demands"], {"project": ["--project"],
+                       "limit": ["--limit"], "offset": ["--offset"]}, kw),
         "annotate": "read",
     },
     {
         "name": "sf_reports",
         "description": "评估报告清单/详情（按卡归档的独立报告）。传 demand_id 返回该卡报告全文"
-                       "（五维分/失败分级/评估方/判据版本），不传返回全量摘要。只读。",
+                       "（五维分/失败分级/评估方/判据版本），不传返回摘要（支持 limit/offset 分页）。只读。"
+                       "列表返回 {project,count,total,offset,limit,truncated,reports}。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
             "demand_id": _p("demand_id", "需求卡编号：返回该卡报告全文"),
+            "limit": _intp("limit", "返回条数上限（默认 20，上限 500）"),
+            "offset": _intp("offset", "跳过的条数（默认 0）"),
         }},
-        "args": lambda kw: ["--project", kw.get("project") or "default", "reports"]
-                       + (["--demand", kw["demand_id"]] if kw.get("demand_id") else []),
+        "args": lambda kw: _cli_args(["reports"], {"project": ["--project"],
+                       "demand_id": ["--demand"], "limit": ["--limit"],
+                       "offset": ["--offset"]}, kw),
         "annotate": "read",
     },
     # ---------- 提案线
@@ -625,7 +666,8 @@ TOOL_HTTP = {
     "sf_stats": ("GET", "/api/stats", _g("/api/stats")),
     "sf_check": ("GET", "/api/check", _g("/api/check")),
     "sf_list_scenarios": ("GET", "/api/scenarios", _g("/api/scenarios",
-        qbuilder=lambda kw: _pick(kw, status="status", limit="limit", offset="offset"))),
+        qbuilder=lambda kw: _pick(kw, status="status", persona="persona", q="q",
+                                  limit="limit", offset="offset"))),
     "sf_scenario_detail": ("GET", "/api/scenario-detail", _g("/api/scenario-detail",
         qbuilder=lambda kw: {"scenario": kw.get("scenario_id")})),
     "sf_demand_detail": ("GET", "/api/demand-detail", _g("/api/demand-detail",
@@ -634,12 +676,19 @@ TOOL_HTTP = {
     "sf_grid": ("GET", "/api/grid", _g("/api/grid")),
     "sf_suite_detail": ("GET", "/api/suite-detail", _g("/api/suite-detail",
         qbuilder=lambda kw: {"suite": kw.get("suite_id")})),
+    "sf_suites": ("GET", "/api/suites", _g("/api/suites",
+        qbuilder=lambda kw: _pick(kw, status="status", limit="limit", offset="offset"))),
     "sf_ledger": ("GET", "/api/ledger", _g("/api/ledger",
+        qbuilder=lambda kw: _pick(kw, op="op", q="q", event="event",
+                                  limit="limit", offset="offset"))),
+    "sf_pending": ("GET", "/api/pending", _g("/api/pending",
+        qbuilder=lambda kw: _pick(kw, status="status", op="op", q="q",
+                                  limit="limit", offset="offset"))),
+    "sf_demands": ("GET", "/api/demands", _g("/api/demands",
         qbuilder=lambda kw: _pick(kw, limit="limit", offset="offset"))),
-    "sf_pending": ("GET", "/api/pending", _g("/api/pending", {"status": "status"})),
-    "sf_demands": ("GET", "/api/demands", _g("/api/demands")),
     "sf_reports": ("GET", "/api/reports", _g("/api/reports",
-        qbuilder=lambda kw: {"demand": kw.get("demand_id")} if kw.get("demand_id") else {})),
+        qbuilder=lambda kw: ({**({"demand": kw.get("demand_id")} if kw.get("demand_id") else {}),
+                              **_pick(kw, limit="limit", offset="offset")}))),
     "sf_rubrics": ("GET", "/api/rubrics", _g("/api/rubrics")),
     "sf_propose": ("POST", "/api/propose", lambda kw: (
         None, {**kw.get("payload", {}), "project": _pj(kw),

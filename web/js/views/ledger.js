@@ -1,12 +1,13 @@
-// 台账面板：筛选、检索（含 PR 号）、分页、事件详情展开/悬浮、复制事件 JSON、原因中文化
+// 台账面板：筛选、检索（含 PR 号）、服务端分页、事件详情展开/悬浮、复制本页 JSON、原因中文化
 import { $, esc } from '../core/dom.js';
 import { api } from '../core/api.js';
 import { toast } from '../core/toast.js';
-import { PAGES, paginate } from '../core/pagination.js';
+import { PAGES, PAGE_SIZE, paginate, fetchPage } from '../core/pagination.js';
 import { registerAction } from '../core/actions.js';
 import { OP_CN, cnReason, relTime } from '../core/labels.js';
 
 let currentLedger = null;
+let currentPageEntries = [];
 let jumpEvent = '';
 
 const EV_FIELDS = [
@@ -34,8 +35,8 @@ const eventDetailHtml = e => {
 registerAction('ledger:copy', async () => {
   if (!currentLedger) return;
   try {
-    await navigator.clipboard.writeText(JSON.stringify(currentLedger.entries, null, 2));
-    toast(`已复制 ${currentLedger.count} 条事件 JSON`);
+    await navigator.clipboard.writeText(JSON.stringify(currentPageEntries, null, 2));
+    toast(`已复制本页 ${currentPageEntries.length} 条事件 JSON（筛选后共 ${currentLedger.total} 条）`);
   } catch (e2) {
     toast('复制失败：浏览器未授权剪贴板');
   }
@@ -52,33 +53,65 @@ registerAction('ledger:ev-expand', (d, el) => {
 
 export async function loadLedger(params) {
   if (params && params.event) jumpEvent = params.event;
-  const j = await api('/api/ledger');
-  currentLedger = j;
-  const wrap = $('#ledger-table');
-  const cur = $('#ledger-filter') ? $('#ledger-filter').value : '';
-  const domKw = $('#ledger-search') ? $('#ledger-search').value.trim() : '';
   const focusEvent = jumpEvent;
   if (jumpEvent) jumpEvent = '';
-  const kw = focusEvent || domKw;
-  const kwLow = kw.toLowerCase();
-  const filtered = j.entries.filter(e =>
-    (!cur || e.op === cur) &&
-    (!kwLow || (e.scenario_id || '').toLowerCase().includes(kwLow)
-      || (e.reason || '').toLowerCase().includes(kwLow)
-      || (OP_CN[e.op] || e.op).toLowerCase().includes(kwLow)
-      || (e.event_id || '').toLowerCase().includes(kwLow)
-      || (e.pr_id || '').toLowerCase().includes(kwLow)));
-  if (!j.count) { wrap.innerHTML = `<div class="empty-note">台账为空。</div>`; return; }
-  const ops = [...new Set(j.entries.map(e => e.op))];
-  const truncNote = j.truncated ? `（接口窗口最近 ${j.count} 条 / 全库共 ${j.total} 条；更早记录可检索事件号，或经 CLI ledger --offset 翻看）` : `（共 ${j.total} 条）`;
+  let cur = $('#ledger-filter') ? $('#ledger-filter').value : '';
+  let domKw = $('#ledger-search') ? $('#ledger-search').value.trim() : '';
+  if (focusEvent) {
+    // 事件定位优先于筛选：清空旧筛选条件避免显示与结果不一致
+    cur = '';
+    domKw = '';
+    const f = $('#ledger-filter');
+    if (f) f.value = '';
+    const s = $('#ledger-search');
+    if (s) s.value = '';
+  }
+  let data = null;
+  let limit = PAGE_SIZE;
+  let total = 0;
+  let locate = focusEvent;
+  if (focusEvent) {
+    // 后端按事件号自动换算所在页并忽略 op/q/offset
+    try {
+      data = await api(`/api/ledger?limit=${PAGE_SIZE}&offset=0&event=${encodeURIComponent(focusEvent)}`);
+      limit = Number(data.limit) || PAGE_SIZE;
+      const off = Number(data.offset) || 0;
+      PAGES.ledger = Math.floor(off / limit) + 1;
+      total = Number(data.total) || 0;
+    } catch (e) {
+      locate = '';
+      toast('事件定位失败：' + e.message);
+    }
+  }
+  if (!data) {
+    const page = await fetchPage('ledger', PAGE_SIZE, j => j.total, (pg, offset) => {
+      const q = new URLSearchParams();
+      q.set('limit', String(PAGE_SIZE));
+      q.set('offset', String(offset));
+      if (cur) q.set('op', cur);
+      if (domKw) q.set('q', domKw);
+      return api('/api/ledger?' + q.toString());
+    });
+    data = page.res;
+    limit = page.limit;
+    total = page.total;
+  }
+  currentLedger = data;
+  const entries = (data.entries || []).slice().reverse(); // 本页内最新在前
+  currentPageEntries = entries;
+  const ops = Array.isArray(data.ops) ? data.ops : [];
+  if (cur && !ops.includes(cur)) ops.push(cur);
+  const wrap = $('#ledger-table');
   const headHtml = `<div class="toolbar"><label>操作类型</label>
     <select id="ledger-filter"><option value="">全部</option>` +
     ops.map(o => `<option value="${esc(o)}"${o === cur ? ' selected' : ''}>${esc(OP_CN[o] || o)}</option>`).join('') +
     `</select>
-    <input type="text" id="ledger-search" placeholder="检索：场景 id / 事件号 / PR 号 / 关键字" value="${esc(kw)}"
+    <input type="text" id="ledger-search" placeholder="检索：场景 id / 事件号 / PR 号 / 关键字" value="${esc(domKw)}"
       style="padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:var(--card);font-size:13px;width:230px">
-    <span class="hint" style="margin:0">当前筛选 ${filtered.length} 条${truncNote}</span>
-    <button class="btn" id="ledger-copy" title="复制当前窗口全部事件 JSON" data-action="ledger:copy">复制</button></div>`;
+    <span class="hint" style="margin:0">${locate
+      ? `已定位事件 ${esc(locate)} · 第 ${PAGES.ledger} 页 · 筛选后共 ${total} 条`
+      : `筛选后共 ${total} 条（本页 ${entries.length} 条，按页加载）`}</span>
+    <button class="btn" id="ledger-copy" title="复制本页 ${entries.length} 条事件 JSON" data-action="ledger:copy">复制本页</button></div>`;
   const reasonTxt = r0 => {
     const t = cnReason(r0);
     return t.length > 80 ? t.slice(0, 80) + '…' : t;
@@ -95,12 +128,13 @@ export async function loadLedger(params) {
       <td colspan="6" class="hint" style="font-size:11.5px;padding:4px 8px 8px 22px">${eventDetailHtml(e)}</td>
     </tr>`;
     }).join('') + '</table>';
-  paginate({ items: filtered.slice().reverse(), pageKey: 'ledger',
-    render: renderRows, wrap, total: j.count, headHtml,
-    emptyHtml: `<div class="empty-note">无匹配事件（换筛选项或清空检索框）。</div>`,
+  paginate({ mode: 'server', items: entries, pageKey: 'ledger', limit,
+    render: renderRows, wrap, total, headHtml,
+    emptyHtml: `<div class="empty-note">${cur || domKw || locate
+      ? '无匹配事件（换筛选项或清空检索框）。' : '台账为空。'}</div>`,
     onPageChange: () => loadLedger() });
-  if (focusEvent) {
-    const det = document.getElementById(`ledger-detail-${focusEvent}`);
+  if (locate) {
+    const det = document.getElementById(`ledger-detail-${locate}`);
     if (det) {
       det.style.display = '';
       const row = det.previousElementSibling;

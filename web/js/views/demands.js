@@ -1,23 +1,22 @@
-// 需求卡面板：卡片列表（每张卡独立对象、自带状态）+ 分页
+// 需求卡面板：卡片列表（每张卡独立对象、自带状态）+ 服务端分页
 import { $, esc } from '../core/dom.js';
 import { api } from '../core/api.js';
-import { paginate } from '../core/pagination.js';
+import { PAGE_SIZE, paginate, fetchPage } from '../core/pagination.js';
 import { STATUS_CN } from '../core/labels.js';
 import { getPassLine } from '../core/meta.js';
 
 export async function loadDemands() {
-  const [j, rp] = await Promise.all([api('/api/demands'), api('/api/reports')]);
-  const RPT = {};
-  (rp.reports || []).forEach(r => { RPT[r.demand_id] = r; });
+  const [pageInfo, passLine] = await Promise.all([
+    fetchPage('demands', PAGE_SIZE, j => j.total, (pg, offset) =>
+      api(`/api/demands?limit=${PAGE_SIZE}&offset=${offset}`)),
+    getPassLine(),
+  ]);
+  const j = pageInfo.res;
   const wrap = $('#demand-list');
-  const passLine = await getPassLine();
-  if (!j.count) {
-    wrap.innerHTML = `<div class="empty-note">尚无需求卡。在场景集页点「从场景集派生需求卡」生成（一卷一卡，整包交给开发）；流转由智能体经命令行或 MCP 驱动，界面看状态即可。</div>`;
-    return;
-  }
   const badgeCls = s => ({ derived: 'derived', claimed: 'pending', delivered: 'consumed', evaluated: 'evaluated' }[s] || '');
   const cardOf = d => {
-    const r = RPT[d.demand_id];
+    // 报告摘要由 /api/demands 每条内嵌返回，不再全量拉 /api/reports
+    const r = d.report;
     const reportHtml = r
       ? `<a href="javascript:void(0)" style="color:var(--accent)" data-action="report:detail" data-demand="${esc(d.demand_id)}">均 ${esc(r.avg_total == null ? '—' : r.avg_total)} / 及格线 ${esc(passLine == null ? '4.0' : passLine)}${(r.failed_scenarios || []).length ? ` · ${(r.failed_scenarios || []).length} 场景失败` : ''} · 看报告</a>`
       : (d.status === 'delivered'
@@ -40,8 +39,9 @@ export async function loadDemands() {
     </div>`;
   };
   const renderCards = list => `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:10px">${list.map(cardOf).join('')}</div>`;
-  // 倒序（新卡在前）+ 分页
-  paginate({ items: j.demands.slice().reverse(), pageKey: 'demands',
-    render: renderCards, wrap, total: j.count,
+  // 后端已按 demand_id 倒序定序，前端不再 reverse
+  paginate({ mode: 'server', items: j.demands || [], pageKey: 'demands', limit: PAGE_SIZE,
+    total: pageInfo.total, render: renderCards, wrap,
+    emptyHtml: `<div class="empty-note">尚无需求卡。在场景集页点「从场景集派生需求卡」生成（一卷一卡，整包交给开发）；流转由智能体经命令行或 MCP 驱动，界面看状态即可。</div>`,
     onPageChange: () => loadDemands() });
 }

@@ -90,6 +90,28 @@ def main():
         check("台账分页生效", ledger["count"] <= 3 and "total" in ledger)
         check("台账带 event_id", all(str(e.get("event_id", "")).startswith("LE-")
                                     for e in ledger["entries"]))
+        ledger2 = c.sc(c.call("sf_ledger", {"project": proj, "limit": "1",
+                                            "offset": "1"}))["result"]
+        check("台账 offset 翻页生效",
+              ledger2["offset"] == 1 and ledger2["limit"] == 1
+              and ledger2["count"] <= 1 and ledger2["total"] == ledger["total"])
+
+        # 只读分页协议自检：增长型列表均回传 total/count/offset/limit/truncated
+        for tool, list_key in (("sf_demands", "demands"), ("sf_reports", "reports"),
+                               ("sf_suites", "suites")):
+            res = c.sc(c.call(tool, {"project": proj, "limit": "1"}))["result"]
+            check(f"{tool} 分页字段一致",
+                  res.get("limit") == 1 and res.get("offset") == 0
+                  and isinstance(res.get("total"), int)
+                  and isinstance(res.get("count"), int)
+                  and isinstance(res.get("truncated"), bool)
+                  and isinstance(res.get(list_key), list))
+        pend = c.sc(c.call("sf_pending", {"project": proj, "limit": "1"}))["result"]
+        check("sf_pending 分页与全量计数",
+              pend.get("limit") == 1 and pend.get("offset") == 0
+              and isinstance(pend.get("pending_total"), int)
+              and isinstance(pend.get("history_total"), int)
+              and "counts" in pend)
 
         suites = stats["result"].get("suites") or []
         if suites:
@@ -101,6 +123,9 @@ def main():
 
         scen = c.sc(c.call("sf_list_scenarios", {"project": proj,
                                                  "status": "active", "limit": "1"}))["result"]
+        check("场景列表分页字段一致",
+              scen.get("limit") == 1 and scen.get("offset") == 0
+              and "truncated" in scen and isinstance(scen.get("total"), int))
         if scen["scenarios"]:
             sid = scen["scenarios"][0]["id"]
             detail = c.sc(c.call("sf_scenario_detail", {"project": proj,
@@ -120,6 +145,10 @@ def main():
               r["result"]["structuredContent"]["error"]["code"] == "NOT_FOUND")
         r = c.call("sf_ledger", {"project": proj, "limit": "abc"})
         check("整型参数前置校验", "整数" in r.get("error", {}).get("message", ""))
+        r = c.call("sf_ledger", {"project": proj, "limit": "0"})
+        check("limit=0 统一 VALIDATION",
+              r["result"]["isError"] is True
+              and r["result"]["structuredContent"]["error"]["code"] == "VALIDATION")
         check("未知工具被拒", "error" in c.call("sf_nope"))
     finally:
         c.close()

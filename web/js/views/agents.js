@@ -5,6 +5,7 @@ import { toast } from '../core/toast.js';
 import { modal } from '../core/modal.js';
 import { registerAction } from '../core/actions.js';
 import { getProject } from '../core/project.js';
+import { PAGE_SIZE, paginate, fetchPage, fetchAllPaged } from '../core/pagination.js';
 import { ROLE_CN, GROUP_CN, state, ensureContract, toolsPreview } from '../features/agent-common.js';
 import { renderConnect } from '../features/agent-connect.js';
 import { renderPrompts, bindPrompts } from '../features/agent-prompts.js';
@@ -77,15 +78,12 @@ async function updateScopePreview() {
 }
 
 // ---------------------------------------------------------------- 子页：权限与令牌
-async function renderAccess() {
-  const aj = await api('/api/agents');
-  const agents = aj.agents || [];
-  const rows = agents.map(a => {
-    const st = a.status === 'active';
-    const scopes = Object.entries(a.scopes || {}).map(([p, gs]) =>
-      `<div style="font-size:12px">${esc(p)}：${gs.length ? gs.map(g => esc(GROUP_CN[g] || g)).join('、') : '<i style="color:var(--sub)">（无能力组）</i>'}</div>`).join('') || '<i style="color:var(--sub)">未授权任何项目</i>';
-    const stat = a.stats_24h || { calls: 0, failed: 0, denied: 0 };
-    return `<tr>
+function accessRowHtml(a) {
+  const st = a.status === 'active';
+  const scopes = Object.entries(a.scopes || {}).map(([p, gs]) =>
+    `<div style="font-size:12px">${esc(p)}：${gs.length ? gs.map(g => esc(GROUP_CN[g] || g)).join('、') : '<i style="color:var(--sub)">（无能力组）</i>'}</div>`).join('') || '<i style="color:var(--sub)">未授权任何项目</i>';
+  const stat = a.stats_24h || { calls: 0, failed: 0, denied: 0 };
+  return `<tr>
       <td><b>${esc(a.display_name || a.name)}</b><div style="font-size:11.5px;color:var(--sub)">${esc(a.agent_id)} · ${esc(ROLE_CN[a.role] || a.role)}</div></td>
       <td>${st ? '✅ 启用' : '⛔ 停用'}${a.expires_at ? `<div style="font-size:11.5px">到期 ${esc(a.expires_at.slice(0, 10))}</div>` : ''}</td>
       <td>${scopes}</td>
@@ -98,14 +96,27 @@ async function renderAccess() {
         <button class="btn ${st ? 'no' : ''}" style="padding:1px 8px;font-size:12px" data-action="agents:toggle" data-agent="${esc(a.agent_id)}" data-status="${esc(a.status)}">${st ? '停用' : '启用'}</button>
         <button class="btn no" style="padding:1px 8px;font-size:12px" data-action="agents:delete" data-agent="${esc(a.agent_id)}" data-name="${esc(a.name)}">删除</button>
       </td></tr>`;
-  }).join('');
+}
+
+async function loadAccessTable() {
+  const wrap = $('#access-wrap');
+  if (!wrap) return;
+  const info = await fetchPage('agents-access', PAGE_SIZE, j => j.total ?? (j.agents || []).length,
+    (pg, offset) => api(`/api/agents?limit=${PAGE_SIZE}&offset=${offset}`));
+  const renderRows = list => `<table><tr><th>智能体</th><th>状态</th><th>项目与权限</th><th>近 24h 调用</th><th>最近活跃 / 令牌前缀</th><th>操作</th></tr>${list.map(accessRowHtml).join('')}</table>`;
+  paginate({ mode: 'server', items: info.res.agents || [], pageKey: 'agents-access',
+    limit: PAGE_SIZE, total: info.total, render: renderRows, wrap,
+    emptyHtml: `<div class="empty-note">还没有接入的智能体。点「新建智能体并签发令牌」开始，或到「接入配置」页按引导三步接入。</div>`,
+    onPageChange: () => loadAccessTable() });
+}
+
+async function renderAccess() {
   return `
     <div class="toolbar">
       <button class="btn ok" data-action="agents:create">＋ 新建智能体并签发令牌</button>
       <span class="hint" style="margin:0">令牌按智能体发放，只能访问勾选项目；越权调用会被拒绝并记入调用记录；本机 CLI 不受此限。</span>
     </div>
-    ${agents.length ? `<table><tr><th>智能体</th><th>状态</th><th>项目与权限</th><th>近 24h 调用</th><th>最近活跃 / 令牌前缀</th><th>操作</th></tr>${rows}</table>`
-      : `<div class="empty-note">还没有接入的智能体。点「新建智能体并签发令牌」开始，或到「接入配置」页按引导三步接入。</div>`}
+    <div id="access-wrap"><div class="empty-note">加载中…</div></div>
     <details class="hint" style="padding:8px 12px;border:1px dashed var(--line);border-radius:6px;margin-top:10px">
       <summary style="cursor:pointer">权限边界说明（务必阅读）</summary>
       <div style="padding-top:6px">
@@ -176,8 +187,9 @@ registerAction('agents:create', async () => {
 // ---------------------------------------------------------------- 编辑（两步弹窗）
 registerAction('agents:edit', async d => {
   const c = await ensureContract();
-  const aj = await api('/api/agents');
-  const a = (aj.agents || []).find(x => x.agent_id === d.agent);
+  const agents = await fetchAllPaged((limit, offset) =>
+    api(`/api/agents?limit=${limit}&offset=${offset}`), j => j.agents || [], 500);
+  const a = agents.find(x => x.agent_id === d.agent);
   if (!a) { toast('智能体不存在（可能已被删除）'); return; }
   // 第 1 步：基本信息与状态
   const basics = await modal(`编辑 ${a.name} · 第 1 / 2 步 · 基本信息`,
@@ -232,7 +244,7 @@ registerAction('agents:test', async d => {
   await modal(`测试连接 — ${a.display_name || a.name}`,
     `<div style="font-size:13.5px;line-height:1.9">
        ${j.ok ? `✅ <b>已连接</b>` : '⚠️ <b>测试未通过</b>'} · 身份 <b>${esc(a.display_name || a.name)}</b> · 角色 ${esc(ROLE_CN[a.role] || a.role)}<br>
-       可访问项目 ${esc(Object.keys(a.scopes || {}).join('、') || '—')} · 可用工具 ${(j.allowed_tools || []).length}/37 · 延迟 ${esc(j.latency_ms)}ms · 提示词 ${j.prompt_ok ? '✓' : '✗'}<br>
+       可访问项目 ${esc(Object.keys(a.scopes || {}).join('、') || '—')} · 可用工具 ${(j.allowed_tools || []).length}/38 · 延迟 ${esc(j.latency_ms)}ms · 提示词 ${j.prompt_ok ? '✓' : '✗'}<br>
        ${j.ok ? '' : `问题清单：<ul style="margin:4px 0 0 18px">${errs}</ul>`}
      </div>`, { okText: '关闭', noCancel: true, wide: true });
 });
@@ -263,7 +275,7 @@ export async function render(sub) {
   const body = $('#agent-body');
   body.innerHTML = '<div class="empty-note">加载中…</div>';
   try {
-    if (state.sub === 'access') body.innerHTML = await renderAccess();
+    if (state.sub === 'access') { body.innerHTML = await renderAccess(); await loadAccessTable(); }
     else if (state.sub === 'prompts') { body.innerHTML = await renderPrompts(); bindPrompts(); }
     else if (state.sub === 'runs') { await renderRuns(); }   // 运行监控自渲染（分页容器多层）
     else body.innerHTML = await renderConnect();

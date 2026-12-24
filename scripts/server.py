@@ -26,12 +26,13 @@ import hmac
 import json
 import os
 import secrets
+import re
 import subprocess
 import sys
 import time
 import uuid
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -133,6 +134,47 @@ def project_arg(project):
     return ["--project", project] if project else []
 
 
+PAGE_LIMIT_DEFAULT = 20
+PAGE_LIMIT_MAX = 500
+
+
+class PaginationError(Exception):
+    """分页参数校验失败（统一映射 VALIDATION 400）。"""
+    def __init__(self, field, message):
+        super().__init__(message)
+        self.field = field
+        self.message = message
+
+
+def _pagination(q, default_limit=PAGE_LIMIT_DEFAULT, max_limit=PAGE_LIMIT_MAX):
+    """统一解析 HTTP 查询串 limit/offset：默认值、上限夹紧、非法值 VALIDATION。"""
+    def parse(raw, field, allow_zero):
+        if raw is None or raw == "":
+            return None
+        s = str(raw).strip()
+        ok_digits = bool(re.fullmatch(r"\d+", s)) if s else False
+        if not ok_digits:
+            if field == "limit":
+                raise PaginationError(field, "limit 须为正整数（1-500）")
+            raise PaginationError(field, "offset 须为非负整数")
+        n = int(s)
+        if n == 0 and not allow_zero:
+            raise PaginationError(field, "limit 须为正整数（1-500）")
+        return n
+    lim_raw = parse(q.get("limit"), "limit", allow_zero=False)
+    lim = default_limit if lim_raw is None else min(lim_raw, max_limit)
+    off_raw = parse(q.get("offset"), "offset", allow_zero=True)
+    off = 0 if off_raw is None else off_raw
+    return lim, off
+
+
+def _page_window(items, limit, offset):
+    """对已排序列表做内存分页切片，返回 (选中, total, count, offset, limit, truncated)。"""
+    total = len(items)
+    sel = items[offset:offset + limit]
+    return sel, total, len(sel), offset, limit, offset + len(sel) < total
+
+
 # ------------------------------------------------------------ 智能体：路径映射 / 事件 / 运行
 
 # 端点 → 工具与能力组（由契约能力矩阵推导；未命中 = 自由端点）
@@ -193,9 +235,10 @@ def _iter_events():
                 continue
 
 
-def _read_events(project=None, agent_id=None, status=None, since=None,
+def _read_events(project=None, agent_id=None, status=None, since=None, run_id=None,
                  limit=100, offset=0):
-    """倒序（最新在前）读事件日志并过滤。返回 (total, items)。"""
+    """倒序（最新在前）读事件日志并过滤；筛选全部在分页前生效。
+    返回 {total, count, limit, offset, truncated, items}。"""
     items = []
     for e in _iter_events():
         if project and e.get("project") != project:
@@ -203,6 +246,8 @@ def _read_events(project=None, agent_id=None, status=None, since=None,
         if agent_id and e.get("agent_id") != agent_id:
             continue
         if status and e.get("status") != status:
+            continue
+        if run_id and e.get("run_id") != run_id:
             continue
         if since:
             try:
@@ -213,7 +258,47 @@ def _read_events(project=None, agent_id=None, status=None, since=None,
         items.append(e)
     items.reverse()
     total = len(items)
-    return total, items[offset:offset + limit]
+    sel = items[offset:offset + limit]
+    return {"total": total, "count": len(sel), "limit": limit, "offset": offset,
+            "truncated": offset + len(sel) < total, "items": sel}
+
+
+def _activity_stats(project=None):
+    """近 24h 调用聚合（按项目过滤，不受 agent_id/status/since/limit/offset 影响）。
+
+    给控制台指标卡与总览状态卡用，避免按当前页数组计算失真：
+    calls/failed/denied 含全部调用；agent_* 仅统计真实智能体（排除 admin/local-anon/invalid-token）；
+    last_agent 为近 24h 最近一次智能体调用摘要。
+    """
+    cutoff = datetime.now().astimezone() - timedelta(hours=24)
+    stats = {"calls": 0, "failed": 0, "denied": 0,
+             "agent_calls": 0, "agent_failed": 0, "agent_denied": 0,
+             "last_agent": None}
+    for e in _iter_events():
+        if project and e.get("project") != project:
+            continue
+        try:
+            if datetime.fromisoformat(e["ts"]) < cutoff:
+                continue
+        except (KeyError, ValueError, TypeError):
+            continue
+        status = e.get("status")
+        stats["calls"] += 1
+        if status == "fail":
+            stats["failed"] += 1
+        elif status == "denied":
+            stats["denied"] += 1
+        aid = e.get("agent_id")
+        if aid and aid not in ("admin", "local-anon", "invalid-token"):
+            stats["agent_calls"] += 1
+            if status == "fail":
+                stats["agent_failed"] += 1
+            elif status == "denied":
+                stats["agent_denied"] += 1
+            stats["last_agent"] = {
+                k: e.get(k) for k in ("tool", "ts", "status", "agent_id", "project", "target")
+                if e.get(k) is not None}
+    return stats
 
 
 def _load_runs():
@@ -338,6 +423,14 @@ class Handler(BaseHTTPRequestHandler):
     def _err(self, code, message, details=None, http=None):
         http = http or C.ERROR_CODES.get(code, {}).get("http", 400)
         return self._send(http, err_payload(code, message, details))
+
+    def _page_or_none(self, q, default_limit=PAGE_LIMIT_DEFAULT):
+        """解析分页参数；非法时已发 400 VALIDATION 并返回 None。"""
+        try:
+            return _pagination(q, default_limit)
+        except PaginationError as e:
+            self._err("VALIDATION", e.message, {"field": e.field})
+            return None
 
     def _try_serve_static(self, path):
         """托管 web/ 下的前端静态资源；拒绝目录穿越与非白名单后缀。"""
@@ -686,13 +779,18 @@ class Handler(BaseHTTPRequestHandler):
             # 巡检发现问题（rc!=0）时 forge 仍输出完整报告：run_forge 已透传为 (200, 报告)
             return self._send(*self._forge(pa + ["check"]))
         if path == "/api/scenarios":
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
             args = pa + ["list"]
             if q.get("status"):
                 args += ["--status", q["status"]]
-            if q.get("limit"):
-                args += ["--limit", q["limit"]]
-            if q.get("offset"):
-                args += ["--offset", q["offset"]]
+            if q.get("persona"):
+                args += ["--persona", q["persona"]]
+            if q.get("q"):
+                args += ["--q", q["q"]]
+            args += ["--limit", str(limit), "--offset", str(offset)]
             return self._send(*self._forge(args))
         if path == "/api/scenario-detail":
             sid = q.get("scenario", "")
@@ -711,27 +809,55 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err("MISSING_FIELD", "缺少 suite", {"missing": ["suite"]})
             return self._send(*self._forge(pa + ["suite-detail", "--suite", su]))
         if path == "/api/ledger":
-            args = pa + ["ledger"]
-            if q.get("limit"):
-                if not str(q["limit"]).isdigit():
-                    return self._err("VALIDATION", "limit 须为非负整数", {"field": "limit"})
-                args += ["--limit", q["limit"]]
-            if q.get("offset"):
-                if not str(q["offset"]).isdigit():
-                    return self._err("VALIDATION", "offset 须为非负整数", {"field": "offset"})
-                args += ["--offset", q["offset"]]
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
+            args = pa + ["ledger", "--limit", str(limit), "--offset", str(offset)]
+            if q.get("op"):
+                args += ["--op", q["op"]]
+            if q.get("q"):
+                args += ["--q", q["q"]]
+            if q.get("event"):
+                args += ["--event", q["event"]]
             return self._send(*self._forge(args))
         if path == "/api/pending":
-            args = pa + ["pending"]
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
+            args = pa + ["pending", "--limit", str(limit), "--offset", str(offset)]
             if q.get("status"):
                 args += ["--status", q["status"]]
+            if q.get("op"):
+                args += ["--op", q["op"]]
+            if q.get("q"):
+                args += ["--q", q["q"]]
             return self._send(*self._forge(args))
         if path == "/api/demands":
-            return self._send(*self._forge(pa + ["demands"]))
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
+            return self._send(*self._forge(pa + ["demands", "--limit", str(limit),
+                                                 "--offset", str(offset)]))
         if path == "/api/reports":
-            args = pa + ["reports"]
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
+            args = pa + ["reports", "--limit", str(limit), "--offset", str(offset)]
             if q.get("demand"):
                 args += ["--demand", q["demand"]]
+            return self._send(*self._forge(args))
+        if path == "/api/suites":
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
+            args = pa + ["suites", "--limit", str(limit), "--offset", str(offset)]
+            if q.get("status"):
+                args += ["--status", q["status"]]
             return self._send(*self._forge(args))
         if path == "/api/demand-detail":
             dm = q.get("demand", "")
@@ -810,17 +936,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/agent-activity":
             if self._cred[0] == "agent":
                 q["agent_id"] = self._cred[1]["agent_id"]  # 智能体只看自己
-            try:
-                limit = max(1, min(int(q.get("limit", 100)), 500))
-                offset = max(0, int(q.get("offset", 0)))
-            except ValueError:
-                return self._err("VALIDATION", "limit/offset 须为整数")
-            total, items = _read_events(project=q.get("project"),
-                                        agent_id=q.get("agent_id"),
-                                        status=q.get("status"),
-                                        since=q.get("since"),
-                                        limit=limit, offset=offset)
-            return self._send(200, {"total": total, "items": items})
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
+            data = _read_events(project=q.get("project"),
+                                agent_id=q.get("agent_id"),
+                                status=q.get("status"),
+                                since=q.get("since"),
+                                limit=limit, offset=offset)
+            data["stats_24h"] = _activity_stats(project=q.get("project"))
+            return self._send(200, data)
         if path == "/api/prompts":
             kind, agent = self._cred
             role = q.get("role", "") or (agent.get("role") if kind == "agent" else "")
@@ -830,25 +956,42 @@ class Handler(BaseHTTPRequestHandler):
             p = PR.get_prompt(role, proj or "default")
             return self._send(200, {**p, "variables": PR.VARIABLES})
         if path == "/api/agents":
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
             agents = AG.list_agents()
             stats = AG.agent_stats(EVENTS_FILE)
-            for a in agents:
+            sel, total, count, off, lim, truncated = _page_window(agents, limit, offset)
+            for a in sel:
                 a["stats_24h"] = stats.get(a["agent_id"], {"calls": 0, "failed": 0, "denied": 0})
-            return self._send(200, {"agents": agents})
+            return self._send(200, {"agents": sel, "total": total, "count": count,
+                                    "offset": off, "limit": lim, "truncated": truncated})
         if path == "/api/runs":
-            return self._send(200, {"items": _runs_view(q.get("project"),
-                                                        q.get("agent_id"),
-                                                        q.get("status"))})
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
+            items = _runs_view(q.get("project"), q.get("agent_id"), q.get("status"))
+            sel, total, count, off, lim, truncated = _page_window(items, limit, offset)
+            return self._send(200, {"items": sel, "total": total, "count": count,
+                                    "offset": off, "limit": lim, "truncated": truncated})
         if path == "/api/run-detail":
             rid = q.get("run_id", "")
             if not rid:
                 return self._err("MISSING_FIELD", "缺少 run_id", {"missing": ["run_id"]})
+            page = self._page_or_none(q, 20)
+            if page is None:
+                return
+            limit, offset = page
             run = next((r for r in _runs_view() if r.get("run_id") == rid), None)
             if not run:
                 return self._err("NOT_FOUND", f"运行 {rid} 不存在")
-            _, evs = _read_events(limit=500)
-            return self._send(200, {"run": run,
-                                    "events": [e for e in evs if e.get("run_id") == rid]})
+            ev = _read_events(run_id=rid, limit=limit, offset=offset)
+            return self._send(200, {"run": run, "events": ev["items"],
+                                    "total": ev["total"], "count": ev["count"],
+                                    "offset": ev["offset"], "limit": ev["limit"],
+                                    "truncated": ev["truncated"]})
         self._err("NOT_FOUND", f"未知路径 {path}")
 
     # ------------------------------------------------------------ POST

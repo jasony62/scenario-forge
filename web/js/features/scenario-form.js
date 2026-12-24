@@ -7,6 +7,7 @@ import { registerAction } from '../core/actions.js';
 import { clearDraft, draftKey, loadDraft, saveDraft } from '../core/draft.js';
 import { navigateTo } from '../core/router.js';
 import { STATUS_CN } from '../core/labels.js';
+import { fetchAllPaged } from '../core/pagination.js';
 import { loadScenarios } from '../views/scenarios.js';
 
 function notifyProposal(text) {
@@ -16,9 +17,12 @@ function notifyProposal(text) {
 
 export async function openScenarioNew() {
   // 先拉数据源（画像/任务轴/判据）再开表单
-  const [grid, personas, rubrics, sj] = await Promise.all([
-    api('/api/grid'), api('/api/personas'), api('/api/rubrics'), api('/api/scenarios'),
+  const [grid, personas, rubrics, allScenarios] = await Promise.all([
+    api('/api/grid'), api('/api/personas'), api('/api/rubrics'),
+    fetchAllPaged((limit, offset) => api(`/api/scenarios?limit=${limit}&offset=${offset}`),
+      j => j.scenarios || [], 500),
   ]);
+  const sj = { scenarios: allScenarios };
   const personaOpts = (personas.personas || []).map(p =>
     `<option value="${esc(p.id)}">${esc(p.id)} ${esc(p.name || '')}</option>`).join('')
     || `<option value="">（无画像——先去网格页添加）</option>`;

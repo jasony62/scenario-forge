@@ -264,6 +264,17 @@ def _q(*names):
 Q_PROJECT = {"project": {"type": "string", "required": False,
                          "desc": "项目名，缺省 default"}}
 
+
+def _page_query(default_limit=20):
+    """统一分页查询参数声明：limit/offset 均为可选整数。"""
+    return {
+        "limit": {"type": "integer", "required": False,
+                  "desc": f"返回条数（默认 {default_limit}，上限 500，超限夹紧并回传实际 limit）"},
+        "offset": {"type": "integer", "required": False,
+                   "desc": "跳过的条数，缺省 0"},
+    }
+
+
 # 三端能力矩阵：capability → (cli 子命令, http method+path, mcp 工具)
 CAPABILITIES = [
     ("projects", "projects", "GET /api/projects", "sf_projects"),
@@ -274,6 +285,7 @@ CAPABILITIES = [
     ("personas", "personas", "GET /api/personas", "sf_personas"),
     ("grid", "grid", "GET /api/grid", "sf_grid"),
     ("suite-detail", "suite-detail", "GET /api/suite-detail", "sf_suite_detail"),
+    ("suites", "suites", "GET /api/suites", "sf_suites"),
     ("ledger", "ledger", "GET /api/ledger", "sf_ledger"),
     ("pending", "pending", "GET /api/pending", "sf_pending"),
     ("demands", "demands", "GET /api/demands", "sf_demands"),
@@ -308,7 +320,7 @@ TOOL_GROUPS = {
     "read": [
         "sf_contract", "sf_enums", "sf_projects", "sf_stats", "sf_check",
         "sf_list_scenarios", "sf_scenario_detail", "sf_demand_detail",
-        "sf_personas", "sf_grid", "sf_suite_detail", "sf_ledger",
+        "sf_personas", "sf_grid", "sf_suite_detail", "sf_suites", "sf_ledger",
         "sf_pending", "sf_demands", "sf_reports", "sf_rubrics",
     ],
     "scenario_edit": [
@@ -409,14 +421,15 @@ AGENT_ENDPOINTS = [
      "errors": ["VALIDATION"]},
     {"id": "agent-activity", "method": "GET", "path": "/api/agent-activity",
      "capability": "agent-activity",
-     "summary": "智能体调用日志（含越权被拒），支持项目/智能体/状态/时间过滤",
+     "summary": "智能体调用日志（含越权被拒），支持项目/智能体/状态/时间过滤，筛选在分页前生效；"
+                "stats_24h 为近 24h 全量聚合（不受筛选与分页影响）",
      "params": {"query": {"project": {"type": "string", "required": False},
                           "agent_id": {"type": "string", "required": False},
                           "status": {"type": "string", "required": False},
                           "since": {"type": "string", "required": False},
-                          "limit": {"type": "integer", "required": False},
-                          "offset": {"type": "integer", "required": False}}},
-     "returns": ["total", "items"], "errors": []},
+                          **_page_query(20)}},
+     "returns": ["total", "count", "offset", "limit", "truncated", "items", "stats_24h"],
+     "errors": ["VALIDATION"]},
     {"id": "session-pair", "method": "POST", "path": "/api/session/pair",
      "capability": "session-pair",
      "summary": "管理员配对：校验 --token 令牌并下发 HttpOnly 会话 Cookie",
@@ -446,8 +459,10 @@ AGENT_ENDPOINTS = [
 # 管理端点（仅管理员会话/头可调；创建/更新/删除/轮换令牌不进能力矩阵）
 AGENT_ADMIN_ENDPOINTS = [
     {"id": "agents", "method": "GET", "path": "/api/agents", "capability": "agents",
-     "summary": "智能体列表（脱敏，仅 token_prefix）",
-     "params": {"query": {}}, "returns": ["agents"], "errors": []},
+     "summary": "智能体列表（脱敏，仅 token_prefix；支持分页）",
+     "params": {"query": {**_page_query(20)}},
+     "returns": ["agents", "total", "count", "offset", "limit", "truncated"],
+     "errors": ["VALIDATION"]},
     {"id": "agents-create", "method": "POST", "path": "/api/agents/create",
      "capability": "agents-create",
      "summary": "新建智能体并签发令牌（明文仅此次返回）",
@@ -494,16 +509,20 @@ AGENT_ADMIN_ENDPOINTS = [
                  "prompt_ok", "errors"],
      "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "runs", "method": "GET", "path": "/api/runs", "capability": "runs",
-     "summary": "运行列表（P2：run_id 关联的任务轨迹）",
+     "summary": "运行列表（P2：run_id 关联的任务轨迹；支持分页）",
      "params": {"query": {"project": {"type": "string", "required": False},
                           "agent_id": {"type": "string", "required": False},
-                          "status": {"type": "string", "required": False}}},
-     "returns": ["items"], "errors": []},
+                          "status": {"type": "string", "required": False},
+                          **_page_query(20)}},
+     "returns": ["items", "total", "count", "offset", "limit", "truncated"],
+     "errors": ["VALIDATION"]},
     {"id": "run-detail", "method": "GET", "path": "/api/run-detail",
      "capability": "run-detail",
-     "summary": "单次运行轨迹（run + 关联事件）",
-     "params": {"query": {"run_id": {"type": "string", "required": True}}},
-     "returns": ["run", "events"], "errors": ["NOT_FOUND"]},
+     "summary": "单次运行轨迹（run + 关联事件，事件按 run_id 过滤后分页）",
+     "params": {"query": {"run_id": {"type": "string", "required": True},
+                          **_page_query(20)}},
+     "returns": ["run", "events", "total", "count", "offset", "limit", "truncated"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION"]},
 ]
 
 # 端点明细：params 的 query/body 均给出必填与类型，returns 列关键字段
@@ -547,14 +566,17 @@ ENDPOINTS = [
      "errors": ["NOT_FOUND"], "note": "发现问题时 ok=false 且 HTTP 200（问题在主体），不是 4xx"},
     # ---- 读
     {"id": "scenarios", "method": "GET", "path": "/api/scenarios", "capability": "list",
-     "summary": "按状态列场景（含画像名并置）",
+     "summary": "按状态/画像/关键字列场景（含画像名并置；筛选先于分页）",
      "params": {"query": {**Q_PROJECT,
                           "status": {"type": "string", "required": False,
                                      "enum": ["candidate", "active", "covered", "deprecated"]},
-                          "limit": {"type": "integer", "required": False},
-                          "offset": {"type": "integer", "required": False}}},
-     "returns": ["project", "count", "total", "truncated", "scenarios"],
-     "errors": ["NOT_FOUND"]},
+                          "persona": {"type": "string", "required": False,
+                                      "desc": "按画像锚点过滤（如 P-001）"},
+                          "q": {"type": "string", "required": False,
+                                "desc": "关键字检索（id/任务/预期结果/画像/判据/失败模式）"},
+                          **_page_query(20)}},
+     "returns": ["project", "count", "total", "offset", "limit", "truncated", "scenarios"],
+     "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "scenario-detail", "method": "GET", "path": "/api/scenario-detail",
      "capability": "scenario-detail",
      "summary": "场景详情：卡片+画像定义+判据维度+台账历史+所属场景集",
@@ -576,34 +598,61 @@ ENDPOINTS = [
                           "suite": {"type": "string", "required": True}}},
      "returns": ["suite_id", "status", "members", "rules_version", "iteration_ref"],
      "errors": ["MISSING_FIELD", "NOT_FOUND"]},
-    {"id": "ledger", "method": "GET", "path": "/api/ledger", "capability": "ledger",
-     "summary": "台账（追加写审计链，按时间倒序返回窗口）",
+    {"id": "suites", "method": "GET", "path": "/api/suites", "capability": "suites",
+     "summary": "场景集列表（按 suite_id 倒序分页，支持 status 过滤）",
      "params": {"query": {**Q_PROJECT,
-                          "limit": {"type": "integer", "required": False,
-                                    "desc": "返回条数，缺省 200"},
-                          "offset": {"type": "integer", "required": False,
-                                     "desc": "从最新往回跳过的条数，缺省 0"}}},
-     "returns": ["project", "total", "count", "offset", "limit", "truncated", "entries"],
-     "errors": ["NOT_FOUND"]},
+                          "status": {"type": "string", "required": False,
+                                     "enum": ["built", "consumed", "closed"],
+                                     "desc": "可选 built/consumed/closed（未关闭卷为 built 或 consumed）"},
+                          **_page_query(20)}},
+     "returns": ["project", "total", "count", "offset", "limit", "truncated", "suites"],
+     "errors": ["NOT_FOUND", "VALIDATION"]},
+    {"id": "ledger", "method": "GET", "path": "/api/ledger", "capability": "ledger",
+     "summary": "台账（追加写审计链，按时间倒序返回窗口；支持 op/q 筛选与 event 事件所在页定位）",
+     "params": {"query": {**Q_PROJECT,
+                          "op": {"type": "string", "required": False,
+                                 "desc": "按操作类型过滤（可选值见返回 ops facet）"},
+                          "q": {"type": "string", "required": False,
+                                "desc": "关键字检索（场景/事件号/PR/原因/执行者等）"},
+                          "event": {"type": "string", "required": False,
+                                    "desc": "按事件号定位所在页（忽略 op/q/offset，自动换算 offset）"},
+                          **_page_query(20)}},
+     "returns": ["project", "total", "count", "offset", "limit", "truncated", "ops", "entries"],
+     "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "pending", "method": "GET", "path": "/api/pending", "capability": "pending",
-     "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态过滤；"
-                "带全量内容与审批人/审批时间/驳回理由",
+     "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态/op/q 过滤；"
+                "带全量内容、审批信息与 target_exists/prior，三个结果集分别分页",
      "params": {"query": {**Q_PROJECT,
                           "status": {"type": "string", "required": False,
                                      "desc": "pending（默认，含自动生效）｜auto_approved｜approved｜rejected｜all",
                                      "enum": ["pending", "auto_approved", "approved",
-                                              "rejected", "all"]}}},
-     "returns": ["project", "status", "count", "pending", "auto_count", "auto",
-                 "history_count", "history", "counts"], "errors": ["NOT_FOUND", "VALIDATION"]},
+                                              "rejected", "all"]},
+                          "op": {"type": "string", "required": False,
+                                 "desc": "按操作类型过滤（auto_ops 为自动生效提案全量 facet）"},
+                          "q": {"type": "string", "required": False,
+                                "desc": "关键字检索（提案号/场景/理由/幂等键/执行者等）"},
+                          **_page_query(20)}},
+     "returns": ["project", "status", "count", "pending", "pending_total",
+                 "pending_truncated", "auto_count", "auto", "auto_total",
+                 "auto_truncated", "auto_ops", "history_count", "history",
+                 "history_total", "history_truncated", "limit", "offset", "counts"],
+     "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "demands", "method": "GET", "path": "/api/demands", "capability": "demands",
-     "summary": "需求卡与状态分布", "params": {"query": Q_PROJECT},
-     "returns": ["project", "count", "by_status", "demands"], "errors": ["NOT_FOUND"]},
+     "summary": "需求卡与状态分布（按 demand_id 倒序分页，by_status 全量口径）；"
+                "每条内嵌对应报告摘要 report（未评估为 null）",
+     "params": {"query": {**Q_PROJECT, **_page_query(20)}},
+     "returns": ["project", "count", "total", "offset", "limit", "truncated",
+                 "by_status", "demands"],
+     "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "reports", "method": "GET", "path": "/api/reports", "capability": "reports",
-     "summary": "评估报告清单（按卡归档）；demand 查看单卡报告全文",
+     "summary": "评估报告清单（按卡归档，支持分页）；demand 查看单卡报告全文",
      "params": {"query": {**Q_PROJECT,
                           "demand": {"type": "string", "required": False,
-                                     "desc": "需求卡编号，返回该卡报告全文"}}},
-     "returns": ["project", "count", "reports", "report"], "errors": ["NOT_FOUND"]},
+                                     "desc": "需求卡编号，返回该卡报告全文"},
+                          **_page_query(20)}},
+     "returns": ["project", "count", "total", "offset", "limit", "truncated",
+                 "reports", "report"],
+     "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "demand-detail", "method": "GET", "path": "/api/demand-detail", "capability": "demand-detail",
      "summary": "需求卡详情：卡全文（任务/约束/预期结果/状态历史）+ 归属场景集状态 + 最新报告",
      "params": {"query": {**Q_PROJECT,
@@ -860,7 +909,7 @@ def openapi(server_base="http://127.0.0.1:8765"):
                     **{str(ERROR_CODES[c]["http"]): {
                         "description": f"{c}: {'/'.join(x for x in ep['errors'] if ERROR_CODES[x]['http'] == ERROR_CODES[c]['http']) or '错误'}"
                         } for c in sorted({c for c in ep.get("errors", [])},
-                                         key=lambda x: ERROR_CODES[x]["http"])},
+                                         key=lambda x: (ERROR_CODES[x]["http"], x))},
                     "default": {"description": "结构化错误：见 components.schemas.Error"},
                 }}
         params = []
@@ -953,7 +1002,15 @@ def describe():
                       for ep in ENDPOINTS],
         "notes": {
             "idempotency": "写操作接受 client_ref；同键重复提交返回已有记录（duplicate=true）",
-            "pagination": "list/ledger 支持 limit/offset，响应带 total/count/truncated",
+            "pagination": "全部增长型列表（scenarios/pending/demands/reports/suites/"
+                          "ledger/agent-activity/agents/runs/run-detail events）支持 "
+                          "limit/offset：默认 20，上限 500 "
+                          "超限夹紧并回传实际 limit；响应带 total/count/offset/limit/truncated"
+                          "（pending 三个结果集另带 pending_total/auto_total/history_total "
+                          "及各自 truncated，旧 count/auto_count/history_count 仍为全量总数；"
+                          "ledger 带全库 ops facet；agent-activity 带 stats_24h 全量 24h 聚合）；"
+                          "筛选在分页前生效，counts/by_status/聚合指标保持过滤后全量口径；"
+                          "limit=0/非整数/负数/负 offset 统一返回 VALIDATION",
             "auth": "默认本地回环无鉴权；--token 后管理员用 X-SF-Token 头或 sf_session 会话 Cookie，"
                      "智能体用 Bearer/X-SF-Agent-Token sfk_…（按项目×能力组授权），人专属操作 403 HUMAN_ONLY",
             "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 "

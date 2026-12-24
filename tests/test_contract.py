@@ -10,7 +10,9 @@
 """
 
 import ast
+import importlib.util
 import json
+import os
 import re
 import sys
 import unittest
@@ -39,6 +41,54 @@ def mcp_tool_names():
     """静态提取 mcp-server.py TOOLS 里声明的工具名。"""
     src = (ROOT / "scripts" / "mcp-server.py").read_text(encoding="utf-8")
     return set(re.findall(r'"name":\s*"(sf_[a-z_]+)"', src))
+
+
+def load_mcp_module():
+    """加载 mcp-server.py 模块（只取 TOOLS / TOOL_HTTP，不发起网络请求）。"""
+    saved = os.environ.get("SF_LEGACY_CLI")
+    os.environ["SF_LEGACY_CLI"] = "1"
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "mcp_server_contract_test", ROOT / "scripts" / "mcp-server.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        if saved is None:
+            os.environ.pop("SF_LEGACY_CLI", None)
+        else:
+            os.environ["SF_LEGACY_CLI"] = saved
+
+
+# 增长型列表分页协议：端点 id → （默认 limit, 必须声明的返回字段）
+PAGINATED_ENDPOINTS = {
+    "scenarios": (20, {"total", "count", "offset", "limit", "truncated", "scenarios"}),
+    "suites": (20, {"total", "count", "offset", "limit", "truncated", "suites"}),
+    "ledger": (20, {"total", "count", "offset", "limit", "truncated", "ops", "entries"}),
+    "pending": (20, {"count", "pending_total", "pending_truncated", "auto_count",
+                     "auto_total", "auto_truncated", "auto_ops", "history_count",
+                     "history_total", "history_truncated", "limit", "offset",
+                     "counts"}),
+    "demands": (20, {"count", "total", "offset", "limit", "truncated",
+                     "by_status", "demands"}),
+    "reports": (20, {"count", "total", "offset", "limit", "truncated", "reports"}),
+    "agent-activity": (20, {"total", "count", "offset", "limit", "truncated",
+                            "items", "stats_24h"}),
+    "agents": (20, {"agents", "total", "count", "offset", "limit", "truncated"}),
+    "runs": (20, {"items", "total", "count", "offset", "limit", "truncated"}),
+    "run-detail": (20, {"run", "events", "total", "count", "offset", "limit",
+                        "truncated"}),
+}
+
+# 已声明分页的 MCP 工具 → (HTTP 路径, 需下推的筛选参数映射)
+PAGINATED_TOOLS = {
+    "sf_list_scenarios": ("/api/scenarios", {"status": "status", "persona": "P-001", "q": "kw"}),
+    "sf_ledger": ("/api/ledger", {"op": "created", "q": "kw", "event": "LE-1"}),
+    "sf_pending": ("/api/pending", {"status": "status", "op": "new_scenario", "q": "kw"}),
+    "sf_demands": ("/api/demands", {}),
+    "sf_reports": ("/api/reports", {}),
+    "sf_suites": ("/api/suites", {"status": "built"}),
+}
 
 
 class TestContractConsistency(unittest.TestCase):
@@ -111,22 +161,78 @@ class TestContractConsistency(unittest.TestCase):
             self.assertIn(ep["path"], paths, f"openapi 缺 {ep['path']}")
         self.assertEqual(api["info"]["version"], C.VERSION)
 
+    def test_paginated_endpoints_declare_protocol(self):
+        """增长型列表端点必须统一声明 limit/offset、默认值、返回字段与 VALIDATION。"""
+        by_id = {ep["id"]: ep for ep in C.ENDPOINTS}
+        declared = set()
+        for ep in C.ENDPOINTS:
+            q = (ep.get("params") or {}).get("query") or {}
+            if "limit" in q or "offset" in q:
+                declared.add(ep["id"])
+        self.assertEqual(declared, set(PAGINATED_ENDPOINTS),
+                         "存在未纳入分页一致性清单的分页端点")
+        for eid, (default_limit, returns) in PAGINATED_ENDPOINTS.items():
+            ep = by_id[eid]
+            q = (ep.get("params") or {}).get("query") or {}
+            for key in ("limit", "offset"):
+                self.assertIn(key, q, f"{eid} 缺查询参数 {key}")
+                self.assertEqual(q[key].get("type"), "integer", f"{eid}.{key}")
+                self.assertFalse(q[key].get("required", False), f"{eid}.{key}")
+            self.assertIn(f"默认 {default_limit}", q["limit"].get("desc", ""),
+                          f"{eid} limit 默认值声明不符")
+            missing = returns - set(ep.get("returns") or [])
+            self.assertFalse(missing, f"{eid} 返回字段缺声明: {missing}")
+            self.assertIn("VALIDATION", ep.get("errors") or [],
+                          f"{eid} 未声明 VALIDATION 错误")
+        notes = C.describe().get("notes", {})
+        self.assertIn("pending_total", notes.get("pagination", ""),
+                      "notes.pagination 未覆盖全量增长型列表分页口径")
+
+    def test_pagination_consistent_across_mcp(self):
+        """MCP 工具 schema/CLI 参数与 HTTP 映射都透传 limit/offset 与筛选条件。"""
+        mcp = load_mcp_module()
+        tools = {t["name"]: t for t in mcp.TOOLS}
+        endpoint_by_path = {ep["path"]: ep for ep in C.ENDPOINTS}
+        for tool_name, (path, filters) in PAGINATED_TOOLS.items():
+            self.assertIn(tool_name, mcp.TOOL_HTTP, f"{tool_name} 缺 HTTP 映射")
+            method, mapped_path, build = mcp.TOOL_HTTP[tool_name]
+            self.assertEqual((method, mapped_path), ("GET", path))
+            self.assertIn(path, endpoint_by_path)
+            tool = tools[tool_name]
+            props = tool["inputSchema"]["properties"]
+            for key in ("limit", "offset"):
+                self.assertIn(key, props, f"{tool_name} inputSchema 缺 {key}")
+                self.assertEqual(props[key].get("type"), "integer", f"{tool_name}.{key}")
+            # 构造参数同时覆盖分页与筛选，确认三条链路映射一致
+            kwargs = {"project": "p", "limit": "1", "offset": "2"}
+            kwargs.update(filters)
+            expected_keys = {"limit": "1", "offset": "2"}
+            for mcp_key, value in filters.items():
+                self.assertIn(mcp_key, props, f"{tool_name} inputSchema 缺筛选 {mcp_key}")
+                expected_keys[mcp_key] = value
+            cli_args = tool["args"](kwargs)
+            self.assertIn("--limit", cli_args, tool_name)
+            self.assertEqual(cli_args[cli_args.index("--limit") + 1], "1")
+            self.assertIn("--offset", cli_args, tool_name)
+            self.assertEqual(cli_args[cli_args.index("--offset") + 1], "2")
+            for mcp_key, value in filters.items():
+                self.assertEqual(cli_args[cli_args.index("--" + mcp_key) + 1], value)
+            q, body = build(kwargs)
+            self.assertIsNone(body)
+            self.assertEqual(q.get("project"), "p")
+            for key, value in expected_keys.items():
+                self.assertEqual(str(q.get(key)), value, f"{tool_name} HTTP 映射 {key}")
+
     def test_docs_schema_file_fresh(self):
-        """docs/api-schema.json 必须与代码生成一致（改契约后须 forge.py contract --out 重导出）。"""
+        """docs/api-schema.json 必须与代码生成完整一致（改契约后须重导出）。"""
         p = ROOT / "docs" / "api-schema.json"
         if not p.exists():
             self.fail("docs/api-schema.json 不存在：先 python3 scripts/forge.py contract --out docs/api-schema.json")
         on_disk = json.loads(p.read_text(encoding="utf-8"))
         expected = C.describe()
         expected["openapi"] = C.openapi()
-        self.assertEqual(on_disk.get("version"), C.VERSION,
-                         "落盘契约版本过期：重新导出 docs/api-schema.json")
-        self.assertEqual(on_disk.get("contract_version"), C.CONTRACT_VERSION)
-        self.assertEqual(
-            sorted(e["id"] for e in on_disk["endpoints"]),
-            sorted(e["id"] for e in expected["endpoints"]),
-            "落盘契约端点与代码不一致：重新导出 docs/api-schema.json")
-        self.assertEqual(len(on_disk["endpoints"]), len(C.ENDPOINTS))
+        self.assertEqual(on_disk, expected,
+                         "落盘契约与代码生成不一致：重新导出 docs/api-schema.json")
 
 
 if __name__ == "__main__":

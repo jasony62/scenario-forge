@@ -1,6 +1,7 @@
 // 总览面板：指标卡、健康度、初始化向导
 import { $, esc } from '../core/dom.js';
 import { api } from '../core/api.js';
+import { fetchAllPaged } from '../core/pagination.js';
 import { STATUS_CN, relTime } from '../core/labels.js';
 
 export async function loadOverview() {
@@ -34,21 +35,24 @@ export async function loadOverview() {
     ${frRow}${healthRow}</div>`;
   // 智能体接入状态卡（§7.1）：未接入时三按钮引导卡，已接入时状态卡（点击进运行监控）
   try {
-    const aj = await api('/api/agents');
-    const agents = aj.agents || [];
-    const ev = await api('/api/agent-activity?limit=100');
-    const dayAgo = Date.now() - 24 * 3600 * 1000;
-    const recent = (ev.items || []).filter(e => new Date(e.ts) >= dayAgo && e.agent_id && e.agent_id !== 'admin' && e.agent_id !== 'local-anon');
+    const [agents, ev] = await Promise.all([
+      fetchAllPaged((limit, offset) => api(`/api/agents?limit=${limit}&offset=${offset}`),
+        j => j.agents || [], 500),
+      api('/api/agent-activity?limit=1'),
+    ]);
+    // 近 24h 指标用后端全量聚合 stats_24h（仅真实智能体调用），不按当前页数组计算
+    const stats = ev.stats_24h || {};
+    const agentCalls = Number(stats.agent_calls ?? stats.calls) || 0;
+    const denied = Number(stats.agent_denied ?? stats.denied) || 0;
+    const last = stats.last_agent;
     if (agents.length) {
-      const denied = recent.filter(e => e.status === 'denied').length;
-      const last = recent[0];
       const card = document.createElement('div');
       card.className = 'detail';
       card.style.borderStyle = 'dashed';
       card.style.cursor = 'pointer';
       card.dataset.action = 'nav:go-agents-runs';
       card.innerHTML = `<h3>🤖 智能体接入状态</h3>
-        <div class="row"><b>已接入</b>${agents.length} 个智能体（启用 ${agents.filter(a => a.status === 'active').length} 个）· 近 24h ${recent.length} 次调用${denied ? ` · <span style="color:var(--warn)">${denied} 次被拒</span>` : ''}${last ? ` · 最近 ${esc(last.tool)}（${esc(relTime(last.ts))}）` : ''}</div>
+        <div class="row"><b>已接入</b>${agents.length} 个智能体（启用 ${agents.filter(a => a.status === 'active').length} 个）· 近 24h ${agentCalls} 次调用${denied ? ` · <span style="color:var(--warn)">${denied} 次被拒</span>` : ''}${last ? ` · 最近 ${esc(last.tool)}（${esc(relTime(last.ts))}）` : ''}</div>
         <div class="row"><b>去查看</b>点击本卡进入运行监控</div>`;
       $('#agent-wizard').innerHTML = '';
       $('#agent-wizard').appendChild(card);

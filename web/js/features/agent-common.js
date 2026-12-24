@@ -22,7 +22,6 @@ export const GROUP_CN = {
 export const RUN_CN = { running: '运行中', completed: '已完成', failed: '已失败', stalled: '疑似中断' };
 export const EVENT_CN = { ok: '成功', fail: '失败', denied: '被拒' };
 export const AGENT_ONLINE_MS = 5 * 60 * 1000;      // 在线判定窗口
-export const ACTIVITY_FETCH_LIMIT = 500;            // 调用记录一次拉取上限（前端筛选+分页）
 
 // 跨子页共享状态（render 各自刷新本子页）
 export const state = {

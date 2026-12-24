@@ -250,6 +250,11 @@ class TestScenarioCrud(ForgeTestBase):
         sid = self._seed("SC-201")
         out = self.propose({"op": "update_scenario", "scenario_id": sid,
                             "changes": {"task": "改后的任务", "task_axis": "T2"}})
+        rc, pj, _ = run("--project", TEST_PROJECT, "pending")
+        item = next(x for x in pj["pending"] if x["pr_id"] == out["pr_id"])
+        self.assertTrue(item["target_exists"])
+        self.assertEqual(set(item["prior"]), {"task", "task_axis"})
+        self.assertEqual(item["prior"]["task_axis"], "T1")
         self.approve(out["pr_id"])
         self.assertEqual(card_read(sid)["task"], "改后的任务")
         g = grid_read()
@@ -959,6 +964,308 @@ class TestPersonaUpdateDelete(ForgeTestBase):
             self.assertEqual(rc, 0)
             run("--project", TEST_PROJECT, "set-grid",
                 "--tasks", "T1:核心:5,T2:周边:3,T3:边缘:2")  # 恢复
+
+class TestPagination(ForgeTestBase):
+    """服务端分页协议：pending / demands / reports / suites 与统一校验夹紧。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        run("--project", TEST_PROJECT, "init-rubric")
+
+        def propose_scenario(sid, status, axis="T1"):
+            rc, out, err = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+                "op": "new_scenario", "proposed_by": "unittest-pagination",
+                "scenario": {"id": sid, "persona_anchor": "P-001",
+                             "task": f"分页场景 {sid}", "expected_outcome": "x",
+                             "failure_modes": ["y"], "acceptance_ref": "rubric-v1#D1",
+                             "status": status, "task_axis": axis}}, ensure_ascii=False))
+            assert rc == 0, err
+            return out
+
+        # 3 张 active 场景（供组卷/需求卡/报告使用）
+        for sid in ("SC-951", "SC-952", "SC-953"):
+            out = propose_scenario(sid, "active")
+            rc, _, err = run("--project", TEST_PROJECT, "approve", "--pr", out["pr_id"])
+            assert rc == 0, err
+        # 2 条自动生效提案
+        for fm in ("自动失败A", "自动失败B"):
+            rc, _, err = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+                "op": "append_failure_mode", "scenario_id": "SC-951",
+                "failure_mode": fm}, ensure_ascii=False))
+            assert rc == 0, err
+        # 3 条待审提案
+        for sid in ("SC-961", "SC-962", "SC-963"):
+            propose_scenario(sid, "candidate")
+        # 2 条已驳回历史提案
+        for sid in ("SC-971", "SC-972"):
+            out = propose_scenario(sid, "candidate")
+            rc, _, err = run("--project", TEST_PROJECT, "reject", "--pr", out["pr_id"],
+                             "--reason", "分页测试驳回")
+            assert rc == 0, err
+
+        # 场景集 A：规则卷 → 派生后 consumed；供需求卡与报告使用
+        rc, out, err = run("--project", TEST_PROJECT, "build-suite")
+        assert rc == 0, err
+        cls.suite_consumed = out["suite_id"]
+        rc, out, err = run("--project", TEST_PROJECT, "derive", "--suite", cls.suite_consumed)
+        assert rc == 0, err
+        demand_a = f"DM-{cls.suite_consumed}"
+        # 场景集 B：人工特卷保持 built
+        rc, out, err = run("--project", TEST_PROJECT, "custom-suite",
+                           "--scenario", "SC-951")
+        assert rc == 0, err
+        cls.suite_built = out["suite_id"]
+        # 场景集 C：人工特卷 → 派生 → 报告 → 关轮（closed）
+        rc, out, err = run("--project", TEST_PROJECT, "custom-suite",
+                           "--scenario", "SC-952")
+        assert rc == 0, err
+        cls.suite_closed = out["suite_id"]
+        rc, _, err = run("--project", TEST_PROJECT, "derive", "--suite", cls.suite_closed)
+        assert rc == 0, err
+        demand_c = f"DM-{cls.suite_closed}"
+
+        def archive_report(dm):
+            for _ in range(2):
+                rc, _, err = run("--project", TEST_PROJECT, "demand-status",
+                                 "--demand", dm, "--actor", "dev-agent")
+                assert rc == 0, err
+            rc, det, err = run("--project", TEST_PROJECT, "demand-detail", "--demand", dm)
+            assert rc == 0, err
+            evals = [{"scenario_id": s["scenario_id"],
+                      "scores": {"D1": 5, "D2": 5, "D3": 4, "D4": 4, "D5": 5},
+                      "total": 4.6, "failure_levels": [], "summary": "分页报告"}
+                     for s in det["demand"]["scenarios"]]
+            rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                             "--actor", "eval-agent",
+                             "--evidence", json.dumps({"scenario_evals": evals},
+                                                      ensure_ascii=False))
+            assert rc == 0, err
+
+        archive_report(demand_a)
+        archive_report(demand_c)
+        rc, _, err = run("--project", TEST_PROJECT, "close-suite", "--suite",
+                         cls.suite_closed)
+        assert rc == 0, err
+
+    def _invalid(self, *args):
+        rc, _, err = run("--project", TEST_PROJECT, *args)
+        self.assertNotEqual(rc, 0, args)
+        self.assertIn("VALIDATION", err, args)
+
+    def test_pagination_defaults_clamp_and_validation(self):
+        # 默认值：全部增长型列表统一 20
+        rc, out, _ = run("--project", TEST_PROJECT, "list")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["limit"], 20)
+        self.assertEqual(out["offset"], 0)
+        rc, out, _ = run("--project", TEST_PROJECT, "ledger")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["limit"], 20)
+        # 超限夹紧到 500 并回传实际 limit
+        for cmd in (["list"], ["ledger"], ["pending"], ["demands"], ["reports"], ["suites"]):
+            rc, out, _ = run("--project", TEST_PROJECT, *cmd, "--limit", "1000")
+            self.assertEqual(rc, 0, cmd)
+            self.assertEqual(out["limit"], 500, cmd)
+        # 非法 limit/offset 统一 VALIDATION
+        for cmd in (["list"], ["ledger"], ["pending"], ["demands"], ["reports"], ["suites"]):
+            self._invalid(*cmd, "--limit", "0")
+            self._invalid(*cmd, "--offset", "-1")
+        for cmd in (["list"], ["pending"], ["reports"], ["suites"]):
+            self._invalid(*cmd, "--limit", "abc")
+            self._invalid(*cmd, "--limit", "-1")
+        self._invalid("suites", "--status", "open")
+
+    def test_pending_pagination_and_full_counts(self):
+        rc, full, _ = run("--project", TEST_PROJECT, "pending", "--status", "all",
+                          "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(full["pending_total"], 3)
+        self.assertGreaterEqual(full["auto_total"], 2)
+        self.assertGreaterEqual(full["history_total"], 2)
+        # 旧字段仍表示过滤后全量总数；counts 全量口径
+        self.assertEqual(full["count"], full["pending_total"])
+        self.assertEqual(full["auto_count"], full["auto_total"])
+        self.assertEqual(full["history_count"], full["history_total"])
+        self.assertEqual(full["counts"]["total"],
+                         sum(v for k, v in full["counts"].items() if k != "total"))
+        rc, p1, _ = run("--project", TEST_PROJECT, "pending", "--status", "all",
+                        "--limit", "1", "--offset", "0")
+        self.assertEqual(rc, 0)
+        self.assertEqual(p1["limit"], 1)
+        self.assertEqual(p1["offset"], 0)
+        self.assertEqual(p1["counts"], full["counts"])
+        self.assertEqual(p1["pending_total"], full["pending_total"])
+        self.assertEqual(p1["auto_total"], full["auto_total"])
+        self.assertEqual(p1["history_total"], full["history_total"])
+        self.assertEqual(len(p1["pending"]), 1 if full["pending_total"] else 0)
+        self.assertEqual(len(p1["auto"]), 1 if full["auto_total"] else 0)
+        self.assertEqual(len(p1["history"]), 1 if full["history_total"] else 0)
+        self.assertEqual(p1["pending_truncated"], full["pending_total"] > 1)
+        self.assertEqual(p1["auto_truncated"], full["auto_total"] > 1)
+        self.assertEqual(p1["history_truncated"], full["history_total"] > 1)
+        rc, p2, _ = run("--project", TEST_PROJECT, "pending", "--status", "all",
+                        "--limit", "1", "--offset", "1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(p2["offset"], 1)
+        self.assertEqual(p2["pending"][0]["pr_id"], full["pending"][1]["pr_id"])
+        self.assertEqual(p2["auto"][0]["pr_id"], full["auto"][1]["pr_id"])
+        self.assertEqual(p2["history"][0]["pr_id"], full["history"][1]["pr_id"])
+        # 默认 status=pending：返回待审 + 自动生效，历史为空；counts 仍全量
+        rc, only, _ = run("--project", TEST_PROJECT, "pending", "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertEqual(only["history"], [])
+        self.assertEqual(only["counts"], full["counts"])
+        self.assertEqual(only["pending_total"], full["pending_total"])
+        self.assertEqual(only["auto_total"], full["auto_total"])
+        # 仅待审：auto 被过滤，但 auto_total 仍回传过滤后的 auto 集合总量
+        rc, only_pending, _ = run("--project", TEST_PROJECT, "pending",
+                                  "--status", "pending", "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertEqual(only_pending["auto"], [])
+        self.assertEqual(only_pending["history"], [])
+        self.assertEqual(only_pending["counts"], full["counts"])
+
+    def test_demands_pagination_and_full_by_status(self):
+        rc, full, _ = run("--project", TEST_PROJECT, "demands", "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(full["total"], 2)
+        ids = [d["demand_id"] for d in full["demands"]]
+        rc, p1, _ = run("--project", TEST_PROJECT, "demands", "--limit", "1", "--offset", "0")
+        rc2, p2, _ = run("--project", TEST_PROJECT, "demands", "--limit", "1", "--offset", "1")
+        self.assertEqual((rc, rc2), (0, 0))
+        self.assertEqual(p1["limit"], 1)
+        self.assertEqual(p1["offset"], 0)
+        self.assertEqual(p1["count"], 1)
+        self.assertEqual(p1["total"], full["total"])
+        self.assertTrue(p1["truncated"])
+        self.assertEqual(p2["truncated"], p2["offset"] + p2["count"] < p2["total"])
+        self.assertEqual([p1["demands"][0]["demand_id"], p2["demands"][0]["demand_id"]],
+                         ids[:2])
+        self.assertEqual(p1["by_status"], full["by_status"])
+        self.assertEqual(p2["by_status"], full["by_status"])
+
+    def test_reports_pagination_and_detail_mode(self):
+        rc, full, _ = run("--project", TEST_PROJECT, "reports", "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(full["total"], 2)
+        ids = [r["report_id"] for r in full["reports"]]
+        rc, p1, _ = run("--project", TEST_PROJECT, "reports", "--limit", "1", "--offset", "0")
+        rc2, p2, _ = run("--project", TEST_PROJECT, "reports", "--limit", "1", "--offset", "1")
+        self.assertEqual((rc, rc2), (0, 0))
+        self.assertEqual(p1["total"], full["total"])
+        self.assertEqual(p1["count"], 1)
+        self.assertEqual(p1["limit"], 1)
+        self.assertTrue(p1["truncated"])
+        self.assertEqual([p1["reports"][0]["report_id"], p2["reports"][0]["report_id"]],
+                         ids[:2])
+        # --demand 详情模式保持原样，不受列表分页参数影响
+        dm = ids and full["reports"][0]["demand_id"]
+        rc, detail, err = run("--project", TEST_PROJECT, "reports", "--demand", dm)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(detail["report"]["report_id"], ids[0])
+        rc, detail2, err = run("--project", TEST_PROJECT, "reports", "--demand", dm,
+                               "--limit", "0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(detail2["report"]["report_id"], ids[0])
+
+    def test_suites_pagination_and_status_filter(self):
+        rc, full, _ = run("--project", TEST_PROJECT, "suites", "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertEqual(full["total"], 3)
+        ids = [s["suite_id"] for s in full["suites"]]
+        self.assertEqual(ids, sorted(ids, reverse=True))
+        for s in full["suites"]:
+            self.assertEqual(set(s), {"suite_id", "status", "members"})
+        rc, p1, _ = run("--project", TEST_PROJECT, "suites", "--limit", "1", "--offset", "0")
+        rc2, p2, _ = run("--project", TEST_PROJECT, "suites", "--limit", "1", "--offset", "1")
+        self.assertEqual((rc, rc2), (0, 0))
+        self.assertEqual((p1["total"], p1["count"], p1["limit"], p1["offset"]), (3, 1, 1, 0))
+        self.assertTrue(p1["truncated"])
+        self.assertEqual([p1["suites"][0]["suite_id"], p2["suites"][0]["suite_id"]], ids[:2])
+        for status, expected in (("built", self.suite_built),
+                                 ("consumed", self.suite_consumed),
+                                 ("closed", self.suite_closed)):
+            rc, filtered, _ = run("--project", TEST_PROJECT, "suites", "--status", status)
+            self.assertEqual(rc, 0)
+            self.assertEqual(filtered["total"], 1)
+            self.assertEqual(filtered["suites"][0]["suite_id"], expected)
+            self.assertEqual(filtered["suites"][0]["status"], status)
+
+    def test_ledger_pending_scenarios_filters_and_facets(self):
+        # ledger：ops facet 全库口径 + op/q 下推筛选 + event 事件所在页定位
+        rc, full, _ = run("--project", TEST_PROJECT, "ledger", "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertIn("ops", full)
+        self.assertIn("created", full["ops"])
+        rc, created, _ = run("--project", TEST_PROJECT, "ledger", "--op", "created",
+                             "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertTrue(created["entries"])
+        self.assertTrue(all(e["op"] == "created" for e in created["entries"]))
+        self.assertEqual(created["ops"], full["ops"])
+        self.assertLessEqual(created["total"], full["total"])
+        rc, byq, _ = run("--project", TEST_PROJECT, "ledger", "--q", "SC-951",
+                         "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertTrue(byq["entries"])
+        self.assertTrue(any("SC-951" in json.dumps(e, ensure_ascii=False)
+                            for e in byq["entries"]))
+        target_ev = full["entries"][0]["event_id"]
+        rc, loc, err = run("--project", TEST_PROJECT, "ledger", "--limit", "2",
+                           "--event", target_ev)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(loc["offset"] % 2, 0)
+        self.assertIn(target_ev, [e["event_id"] for e in loc["entries"]])
+        rc, _, err = run("--project", TEST_PROJECT, "ledger", "--event", "LE-99999")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("NOT_FOUND", err)
+
+        # pending：op/q 下推筛选；auto_ops facet 不受筛选影响；counts 保持全量口径
+        rc, filt, _ = run("--project", TEST_PROJECT, "pending", "--status", "pending",
+                          "--op", "new_scenario", "--q", "SC-961", "--limit", "50")
+        self.assertEqual(rc, 0)
+        self.assertEqual(filt["pending_total"], 1)
+        self.assertEqual(filt["pending"][0]["op"], "new_scenario")
+        self.assertIs(filt["pending"][0]["target_exists"], False)
+        self.assertIn("auto_ops", filt)
+        self.assertEqual(filt["counts"]["pending"], 3)
+        rc, autos, _ = run("--project", TEST_PROJECT, "pending", "--status", "auto_approved",
+                           "--op", "append_failure_mode", "--limit", "50")
+        self.assertEqual(rc, 0)
+        self.assertEqual(autos["auto_total"], 2)
+        self.assertIn("append_failure_mode", autos["auto_ops"])
+        rc, nohit, _ = run("--project", TEST_PROJECT, "pending", "--status", "auto_approved",
+                           "--q", "不存在的关键字", "--limit", "50")
+        self.assertEqual(rc, 0)
+        self.assertEqual(nohit["auto_total"], 0)
+        self.assertIn("append_failure_mode", nohit["auto_ops"])  # facet 不受 q 筛选影响
+
+        # scenarios：q/persona 下推筛选（先筛选后分页）
+        rc, qres, _ = run("--project", TEST_PROJECT, "list", "--q", "SC-951", "--limit", "50")
+        self.assertEqual(rc, 0)
+        self.assertEqual([s["id"] for s in qres["scenarios"]], ["SC-951"])
+        rc, pres, _ = run("--project", TEST_PROJECT, "list", "--persona", "P-001",
+                          "--limit", "500")
+        self.assertEqual(rc, 0)
+        self.assertTrue(pres["scenarios"])
+        self.assertTrue(all(s["persona_anchor"] == "P-001" for s in pres["scenarios"]))
+        rc, none, _ = run("--project", TEST_PROJECT, "list", "--persona", "P-999",
+                          "--limit", "50")
+        self.assertEqual((rc, none["total"], none["scenarios"]), (0, 0, []))
+
+    def test_demands_embedded_report_and_order(self):
+        rc, full, _ = run("--project", TEST_PROJECT, "demands", "--limit", "500")
+        self.assertEqual(rc, 0)
+        ids = [d["demand_id"] for d in full["demands"]]
+        self.assertEqual(ids, sorted(ids, reverse=True))
+        self.assertTrue(all("report" in d for d in full["demands"]))
+        rpts = [d["report"] for d in full["demands"] if d["report"]]
+        self.assertGreaterEqual(len(rpts), 2)
+        for r in rpts:
+            self.assertIn("avg_total", r)
+            self.assertIn("failed_scenarios", r)
+
 
 class TestSuiteDedup(unittest.TestCase):
     """组卷防重：build-suite 策略 A + custom-suite 策略 C。独立临时项目。"""

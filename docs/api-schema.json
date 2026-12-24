@@ -561,6 +561,12 @@
         "mcp": "sf_suite_detail"
       },
       {
+        "capability": "suites",
+        "cli": "suites",
+        "http": "GET /api/suites",
+        "mcp": "sf_suites"
+      },
+      {
         "capability": "ledger",
         "cli": "ledger",
         "http": "GET /api/ledger",
@@ -717,7 +723,7 @@
         "mcp": "sf_enums"
       }
     ],
-    "count": 34,
+    "count": 35,
     "diff": {
       "cli_missing": [],
       "http_missing": [],
@@ -910,7 +916,7 @@
       "method": "GET",
       "path": "/api/scenarios",
       "capability": "list",
-      "summary": "按状态列场景（含画像名并置）",
+      "summary": "按状态/画像/关键字列场景（含画像名并置；筛选先于分页）",
       "params": {
         "query": {
           "project": {
@@ -928,13 +934,25 @@
               "deprecated"
             ]
           },
+          "persona": {
+            "type": "string",
+            "required": false,
+            "desc": "按画像锚点过滤（如 P-001）"
+          },
+          "q": {
+            "type": "string",
+            "required": false,
+            "desc": "关键字检索（id/任务/预期结果/画像/判据/失败模式）"
+          },
           "limit": {
             "type": "integer",
-            "required": false
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
           },
           "offset": {
             "type": "integer",
-            "required": false
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
           }
         }
       },
@@ -942,11 +960,14 @@
         "project",
         "count",
         "total",
+        "offset",
+        "limit",
         "truncated",
         "scenarios"
       ],
       "errors": [
-        "NOT_FOUND"
+        "NOT_FOUND",
+        "VALIDATION"
       ]
     },
     {
@@ -1060,11 +1081,11 @@
       ]
     },
     {
-      "id": "ledger",
+      "id": "suites",
       "method": "GET",
-      "path": "/api/ledger",
-      "capability": "ledger",
-      "summary": "台账（追加写审计链，按时间倒序返回窗口）",
+      "path": "/api/suites",
+      "capability": "suites",
+      "summary": "场景集列表（按 suite_id 倒序分页，支持 status 过滤）",
       "params": {
         "query": {
           "project": {
@@ -1072,15 +1093,25 @@
             "required": false,
             "desc": "项目名，缺省 default"
           },
+          "status": {
+            "type": "string",
+            "required": false,
+            "enum": [
+              "built",
+              "consumed",
+              "closed"
+            ],
+            "desc": "可选 built/consumed/closed（未关闭卷为 built 或 consumed）"
+          },
           "limit": {
             "type": "integer",
             "required": false,
-            "desc": "返回条数，缺省 200"
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
           },
           "offset": {
             "type": "integer",
             "required": false,
-            "desc": "从最新往回跳过的条数，缺省 0"
+            "desc": "跳过的条数，缺省 0"
           }
         }
       },
@@ -1091,10 +1122,66 @@
         "offset",
         "limit",
         "truncated",
+        "suites"
+      ],
+      "errors": [
+        "NOT_FOUND",
+        "VALIDATION"
+      ]
+    },
+    {
+      "id": "ledger",
+      "method": "GET",
+      "path": "/api/ledger",
+      "capability": "ledger",
+      "summary": "台账（追加写审计链，按时间倒序返回窗口；支持 op/q 筛选与 event 事件所在页定位）",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "op": {
+            "type": "string",
+            "required": false,
+            "desc": "按操作类型过滤（可选值见返回 ops facet）"
+          },
+          "q": {
+            "type": "string",
+            "required": false,
+            "desc": "关键字检索（场景/事件号/PR/原因/执行者等）"
+          },
+          "event": {
+            "type": "string",
+            "required": false,
+            "desc": "按事件号定位所在页（忽略 op/q/offset，自动换算 offset）"
+          },
+          "limit": {
+            "type": "integer",
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+          },
+          "offset": {
+            "type": "integer",
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
+          }
+        }
+      },
+      "returns": [
+        "project",
+        "total",
+        "count",
+        "offset",
+        "limit",
+        "truncated",
+        "ops",
         "entries"
       ],
       "errors": [
-        "NOT_FOUND"
+        "NOT_FOUND",
+        "VALIDATION"
       ]
     },
     {
@@ -1102,7 +1189,7 @@
       "method": "GET",
       "path": "/api/pending",
       "capability": "pending",
-      "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态过滤；带全量内容与审批人/审批时间/驳回理由",
+      "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态/op/q 过滤；带全量内容、审批信息与 target_exists/prior，三个结果集分别分页",
       "params": {
         "query": {
           "project": {
@@ -1121,6 +1208,26 @@
               "rejected",
               "all"
             ]
+          },
+          "op": {
+            "type": "string",
+            "required": false,
+            "desc": "按操作类型过滤（auto_ops 为自动生效提案全量 facet）"
+          },
+          "q": {
+            "type": "string",
+            "required": false,
+            "desc": "关键字检索（提案号/场景/理由/幂等键/执行者等）"
+          },
+          "limit": {
+            "type": "integer",
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+          },
+          "offset": {
+            "type": "integer",
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
           }
         }
       },
@@ -1129,10 +1236,19 @@
         "status",
         "count",
         "pending",
+        "pending_total",
+        "pending_truncated",
         "auto_count",
         "auto",
+        "auto_total",
+        "auto_truncated",
+        "auto_ops",
         "history_count",
         "history",
+        "history_total",
+        "history_truncated",
+        "limit",
+        "offset",
         "counts"
       ],
       "errors": [
@@ -1145,24 +1261,39 @@
       "method": "GET",
       "path": "/api/demands",
       "capability": "demands",
-      "summary": "需求卡与状态分布",
+      "summary": "需求卡与状态分布（按 demand_id 倒序分页，by_status 全量口径）；每条内嵌对应报告摘要 report（未评估为 null）",
       "params": {
         "query": {
           "project": {
             "type": "string",
             "required": false,
             "desc": "项目名，缺省 default"
+          },
+          "limit": {
+            "type": "integer",
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+          },
+          "offset": {
+            "type": "integer",
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
           }
         }
       },
       "returns": [
         "project",
         "count",
+        "total",
+        "offset",
+        "limit",
+        "truncated",
         "by_status",
         "demands"
       ],
       "errors": [
-        "NOT_FOUND"
+        "NOT_FOUND",
+        "VALIDATION"
       ]
     },
     {
@@ -1170,7 +1301,7 @@
       "method": "GET",
       "path": "/api/reports",
       "capability": "reports",
-      "summary": "评估报告清单（按卡归档）；demand 查看单卡报告全文",
+      "summary": "评估报告清单（按卡归档，支持分页）；demand 查看单卡报告全文",
       "params": {
         "query": {
           "project": {
@@ -1182,17 +1313,32 @@
             "type": "string",
             "required": false,
             "desc": "需求卡编号，返回该卡报告全文"
+          },
+          "limit": {
+            "type": "integer",
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+          },
+          "offset": {
+            "type": "integer",
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
           }
         }
       },
       "returns": [
         "project",
         "count",
+        "total",
+        "offset",
+        "limit",
+        "truncated",
         "reports",
         "report"
       ],
       "errors": [
-        "NOT_FOUND"
+        "NOT_FOUND",
+        "VALIDATION"
       ]
     },
     {
@@ -1979,7 +2125,7 @@
       "method": "GET",
       "path": "/api/agent-activity",
       "capability": "agent-activity",
-      "summary": "智能体调用日志（含越权被拒），支持项目/智能体/状态/时间过滤",
+      "summary": "智能体调用日志（含越权被拒），支持项目/智能体/状态/时间过滤，筛选在分页前生效；stats_24h 为近 24h 全量聚合（不受筛选与分页影响）",
       "params": {
         "query": {
           "project": {
@@ -2000,19 +2146,28 @@
           },
           "limit": {
             "type": "integer",
-            "required": false
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
           },
           "offset": {
             "type": "integer",
-            "required": false
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
           }
         }
       },
       "returns": [
         "total",
-        "items"
+        "count",
+        "offset",
+        "limit",
+        "truncated",
+        "items",
+        "stats_24h"
       ],
-      "errors": []
+      "errors": [
+        "VALIDATION"
+      ]
     },
     {
       "id": "session-pair",
@@ -2122,14 +2277,32 @@
       "method": "GET",
       "path": "/api/agents",
       "capability": "agents",
-      "summary": "智能体列表（脱敏，仅 token_prefix）",
+      "summary": "智能体列表（脱敏，仅 token_prefix；支持分页）",
       "params": {
-        "query": {}
+        "query": {
+          "limit": {
+            "type": "integer",
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+          },
+          "offset": {
+            "type": "integer",
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
+          }
+        }
       },
       "returns": [
-        "agents"
+        "agents",
+        "total",
+        "count",
+        "offset",
+        "limit",
+        "truncated"
       ],
-      "errors": []
+      "errors": [
+        "VALIDATION"
+      ]
     },
     {
       "id": "agents-create",
@@ -2326,7 +2499,7 @@
       "method": "GET",
       "path": "/api/runs",
       "capability": "runs",
-      "summary": "运行列表（P2：run_id 关联的任务轨迹）",
+      "summary": "运行列表（P2：run_id 关联的任务轨迹；支持分页）",
       "params": {
         "query": {
           "project": {
@@ -2340,40 +2513,74 @@
           "status": {
             "type": "string",
             "required": false
+          },
+          "limit": {
+            "type": "integer",
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+          },
+          "offset": {
+            "type": "integer",
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
           }
         }
       },
       "returns": [
-        "items"
+        "items",
+        "total",
+        "count",
+        "offset",
+        "limit",
+        "truncated"
       ],
-      "errors": []
+      "errors": [
+        "VALIDATION"
+      ]
     },
     {
       "id": "run-detail",
       "method": "GET",
       "path": "/api/run-detail",
       "capability": "run-detail",
-      "summary": "单次运行轨迹（run + 关联事件）",
+      "summary": "单次运行轨迹（run + 关联事件，事件按 run_id 过滤后分页）",
       "params": {
         "query": {
           "run_id": {
             "type": "string",
             "required": true
+          },
+          "limit": {
+            "type": "integer",
+            "required": false,
+            "desc": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+          },
+          "offset": {
+            "type": "integer",
+            "required": false,
+            "desc": "跳过的条数，缺省 0"
           }
         }
       },
       "returns": [
         "run",
-        "events"
+        "events",
+        "total",
+        "count",
+        "offset",
+        "limit",
+        "truncated"
       ],
       "errors": [
-        "NOT_FOUND"
+        "MISSING_FIELD",
+        "NOT_FOUND",
+        "VALIDATION"
       ]
     }
   ],
   "notes": {
     "idempotency": "写操作接受 client_ref；同键重复提交返回已有记录（duplicate=true）",
-    "pagination": "list/ledger 支持 limit/offset，响应带 total/count/truncated",
+    "pagination": "全部增长型列表（scenarios/pending/demands/reports/suites/ledger/agent-activity/agents/runs/run-detail events）支持 limit/offset：默认 20，上限 500 超限夹紧并回传实际 limit；响应带 total/count/offset/limit/truncated（pending 三个结果集另带 pending_total/auto_total/history_total 及各自 truncated，旧 count/auto_count/history_count 仍为全量总数；ledger 带全库 ops facet；agent-activity 带 stats_24h 全量 24h 聚合）；筛选在分页前生效，counts/by_status/聚合指标保持过滤后全量口径；limit=0/非整数/负数/负 offset 统一返回 VALIDATION",
     "auth": "默认本地回环无鉴权；--token 后管理员用 X-SF-Token 头或 sf_session 会话 Cookie，智能体用 Bearer/X-SF-Agent-Token sfk_…（按项目×能力组授权），人专属操作 403 HUMAN_ONLY",
     "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 HTTP 30s / MCP 60s，超时返回 TIMEOUT，建议拆分批量操作",
     "mcp_transports": "两种：stdio（scripts/mcp-server.py，本机子进程）与 Streamable HTTP（POST /mcp，远程/容器/多机）；两者工具表与 scope 口径相同"
@@ -2670,7 +2877,7 @@
       "/api/scenarios": {
         "get": {
           "operationId": "scenarios",
-          "summary": "按状态列场景（含画像名并置）",
+          "summary": "按状态/画像/关键字列场景（含画像名并置；筛选先于分页）",
           "tags": [
             "list"
           ],
@@ -2685,12 +2892,17 @@
                       "project",
                       "count",
                       "total",
+                      "offset",
+                      "limit",
                       "truncated",
                       "scenarios"
                     ]
                   }
                 }
               }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2724,12 +2936,31 @@
               }
             },
             {
+              "name": "persona",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "按画像锚点过滤（如 P-001）"
+            },
+            {
+              "name": "q",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "关键字检索（id/任务/预期结果/画像/判据/失败模式）"
+            },
+            {
               "name": "limit",
               "in": "query",
               "required": false,
               "schema": {
                 "type": "integer"
-              }
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
             },
             {
               "name": "offset",
@@ -2737,7 +2968,8 @@
               "required": false,
               "schema": {
                 "type": "integer"
-              }
+              },
+              "description": "跳过的条数，缺省 0"
             }
           ]
         }
@@ -2940,12 +3172,12 @@
           ]
         }
       },
-      "/api/ledger": {
+      "/api/suites": {
         "get": {
-          "operationId": "ledger",
-          "summary": "台账（追加写审计链，按时间倒序返回窗口）",
+          "operationId": "suites",
+          "summary": "场景集列表（按 suite_id 倒序分页，支持 status 过滤）",
           "tags": [
-            "ledger"
+            "suites"
           ],
           "responses": {
             "200": {
@@ -2961,11 +3193,14 @@
                       "offset",
                       "limit",
                       "truncated",
-                      "entries"
+                      "suites"
                     ]
                   }
                 }
               }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -2985,13 +3220,27 @@
               "description": "项目名，缺省 default"
             },
             {
+              "name": "status",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "built",
+                  "consumed",
+                  "closed"
+                ]
+              },
+              "description": "可选 built/consumed/closed（未关闭卷为 built 或 consumed）"
+            },
+            {
               "name": "limit",
               "in": "query",
               "required": false,
               "schema": {
                 "type": "integer"
               },
-              "description": "返回条数，缺省 200"
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
             },
             {
               "name": "offset",
@@ -3000,7 +3249,103 @@
               "schema": {
                 "type": "integer"
               },
-              "description": "从最新往回跳过的条数，缺省 0"
+              "description": "跳过的条数，缺省 0"
+            }
+          ]
+        }
+      },
+      "/api/ledger": {
+        "get": {
+          "operationId": "ledger",
+          "summary": "台账（追加写审计链，按时间倒序返回窗口；支持 op/q 筛选与 event 事件所在页定位）",
+          "tags": [
+            "ledger"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "project",
+                      "total",
+                      "count",
+                      "offset",
+                      "limit",
+                      "truncated",
+                      "ops",
+                      "entries"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            },
+            {
+              "name": "op",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "按操作类型过滤（可选值见返回 ops facet）"
+            },
+            {
+              "name": "q",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "关键字检索（场景/事件号/PR/原因/执行者等）"
+            },
+            {
+              "name": "event",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "按事件号定位所在页（忽略 op/q/offset，自动换算 offset）"
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "跳过的条数，缺省 0"
             }
           ]
         }
@@ -3008,7 +3353,7 @@
       "/api/pending": {
         "get": {
           "operationId": "pending",
-          "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态过滤；带全量内容与审批人/审批时间/驳回理由",
+          "summary": "提案清单（历史可查）：待审/已通过/已驳回/自动生效，按状态/op/q 过滤；带全量内容、审批信息与 target_exists/prior，三个结果集分别分页",
           "tags": [
             "pending"
           ],
@@ -3024,10 +3369,19 @@
                       "status",
                       "count",
                       "pending",
+                      "pending_total",
+                      "pending_truncated",
                       "auto_count",
                       "auto",
+                      "auto_total",
+                      "auto_truncated",
+                      "auto_ops",
                       "history_count",
                       "history",
+                      "history_total",
+                      "history_truncated",
+                      "limit",
+                      "offset",
                       "counts"
                     ]
                   }
@@ -3069,6 +3423,42 @@
                 ]
               },
               "description": "pending（默认，含自动生效）｜auto_approved｜approved｜rejected｜all"
+            },
+            {
+              "name": "op",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "按操作类型过滤（auto_ops 为自动生效提案全量 facet）"
+            },
+            {
+              "name": "q",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "关键字检索（提案号/场景/理由/幂等键/执行者等）"
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "跳过的条数，缺省 0"
             }
           ]
         }
@@ -3076,7 +3466,7 @@
       "/api/demands": {
         "get": {
           "operationId": "demands",
-          "summary": "需求卡与状态分布",
+          "summary": "需求卡与状态分布（按 demand_id 倒序分页，by_status 全量口径）；每条内嵌对应报告摘要 report（未评估为 null）",
           "tags": [
             "demands"
           ],
@@ -3090,12 +3480,19 @@
                     "x-returns": [
                       "project",
                       "count",
+                      "total",
+                      "offset",
+                      "limit",
+                      "truncated",
                       "by_status",
                       "demands"
                     ]
                   }
                 }
               }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3113,6 +3510,24 @@
                 "type": "string"
               },
               "description": "项目名，缺省 default"
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "跳过的条数，缺省 0"
             }
           ]
         }
@@ -3120,7 +3535,7 @@
       "/api/reports": {
         "get": {
           "operationId": "reports",
-          "summary": "评估报告清单（按卡归档）；demand 查看单卡报告全文",
+          "summary": "评估报告清单（按卡归档，支持分页）；demand 查看单卡报告全文",
           "tags": [
             "reports"
           ],
@@ -3134,12 +3549,19 @@
                     "x-returns": [
                       "project",
                       "count",
+                      "total",
+                      "offset",
+                      "limit",
+                      "truncated",
                       "reports",
                       "report"
                     ]
                   }
                 }
               }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3166,6 +3588,24 @@
                 "type": "string"
               },
               "description": "需求卡编号，返回该卡报告全文"
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "跳过的条数，缺省 0"
             }
           ]
         }
@@ -3252,7 +3692,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3373,7 +3813,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3436,7 +3876,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3710,7 +4150,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3866,7 +4306,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4205,7 +4645,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4280,7 +4720,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4365,7 +4805,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4575,7 +5015,7 @@
       "/api/agent-activity": {
         "get": {
           "operationId": "agent_activity",
-          "summary": "智能体调用日志（含越权被拒），支持项目/智能体/状态/时间过滤",
+          "summary": "智能体调用日志（含越权被拒），支持项目/智能体/状态/时间过滤，筛选在分页前生效；stats_24h 为近 24h 全量聚合（不受筛选与分页影响）",
           "tags": [
             "agent-activity"
           ],
@@ -4588,11 +5028,19 @@
                     "type": "object",
                     "x-returns": [
                       "total",
-                      "items"
+                      "count",
+                      "offset",
+                      "limit",
+                      "truncated",
+                      "items",
+                      "stats_24h"
                     ]
                   }
                 }
               }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
             },
             "default": {
               "description": "结构化错误：见 components.schemas.Error"
@@ -4637,7 +5085,8 @@
               "required": false,
               "schema": {
                 "type": "integer"
-              }
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
             },
             {
               "name": "offset",
@@ -4645,7 +5094,8 @@
               "required": false,
               "schema": {
                 "type": "integer"
-              }
+              },
+              "description": "跳过的条数，缺省 0"
             }
           ]
         }
@@ -4815,7 +5265,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "401": {
               "description": "UNAUTHORIZED: UNAUTHORIZED"
@@ -4861,7 +5311,7 @@
       "/api/agents": {
         "get": {
           "operationId": "agents",
-          "summary": "智能体列表（脱敏，仅 token_prefix）",
+          "summary": "智能体列表（脱敏，仅 token_prefix；支持分页）",
           "tags": [
             "agents"
           ],
@@ -4873,16 +5323,44 @@
                   "schema": {
                     "type": "object",
                     "x-returns": [
-                      "agents"
+                      "agents",
+                      "total",
+                      "count",
+                      "offset",
+                      "limit",
+                      "truncated"
                     ]
                   }
                 }
               }
             },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
+            },
             "default": {
               "description": "结构化错误：见 components.schemas.Error"
             }
-          }
+          },
+          "parameters": [
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "跳过的条数，缺省 0"
+            }
+          ]
         }
       },
       "/api/agents/create": {
@@ -5295,7 +5773,7 @@
       "/api/runs": {
         "get": {
           "operationId": "runs",
-          "summary": "运行列表（P2：run_id 关联的任务轨迹）",
+          "summary": "运行列表（P2：run_id 关联的任务轨迹；支持分页）",
           "tags": [
             "runs"
           ],
@@ -5307,11 +5785,19 @@
                   "schema": {
                     "type": "object",
                     "x-returns": [
-                      "items"
+                      "items",
+                      "total",
+                      "count",
+                      "offset",
+                      "limit",
+                      "truncated"
                     ]
                   }
                 }
               }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
             },
             "default": {
               "description": "结构化错误：见 components.schemas.Error"
@@ -5341,6 +5827,24 @@
               "schema": {
                 "type": "string"
               }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "跳过的条数，缺省 0"
             }
           ]
         }
@@ -5348,7 +5852,7 @@
       "/api/run-detail": {
         "get": {
           "operationId": "run_detail",
-          "summary": "单次运行轨迹（run + 关联事件）",
+          "summary": "单次运行轨迹（run + 关联事件，事件按 run_id 过滤后分页）",
           "tags": [
             "run-detail"
           ],
@@ -5361,11 +5865,19 @@
                     "type": "object",
                     "x-returns": [
                       "run",
-                      "events"
+                      "events",
+                      "total",
+                      "count",
+                      "offset",
+                      "limit",
+                      "truncated"
                     ]
                   }
                 }
               }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -5382,6 +5894,24 @@
               "schema": {
                 "type": "string"
               }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "返回条数（默认 20，上限 500，超限夹紧并回传实际 limit）"
+            },
+            {
+              "name": "offset",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              },
+              "description": "跳过的条数，缺省 0"
             }
           ]
         }
@@ -6369,6 +6899,12 @@
           "mcp": "sf_suite_detail"
         },
         {
+          "capability": "suites",
+          "cli": "suites",
+          "http": "GET /api/suites",
+          "mcp": "sf_suites"
+        },
+        {
           "capability": "ledger",
           "cli": "ledger",
           "http": "GET /api/ledger",
@@ -6525,7 +7061,7 @@
           "mcp": "sf_enums"
         }
       ],
-      "count": 34,
+      "count": 35,
       "diff": {
         "cli_missing": [],
         "http_missing": [],
@@ -6602,6 +7138,7 @@
         "sf_personas",
         "sf_grid",
         "sf_suite_detail",
+        "sf_suites",
         "sf_ledger",
         "sf_pending",
         "sf_demands",

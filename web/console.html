@@ -113,7 +113,7 @@
   </section>
 
   <section class="panel" id="p-ledger">
-    <div class="hint">台账是库的审计事实源（最近 200 条，倒序）。执行者列为本次变更的发起人（智能体或控制台）。智能体调用会自动带 actor 标记（服务端注入，不可伪造）。</div>
+    <div class="hint">台账是库的审计事实源（按时间倒序分页，每页 20 条；支持操作类型筛选与关键字检索，事件号可定位所在页）。执行者列为本次变更的发起人（智能体或控制台）。智能体调用会自动带 actor 标记（服务端注入，不可伪造）。</div>
     <div id="ledger-table"></div>
   </section>
 
