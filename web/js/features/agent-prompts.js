@@ -1,10 +1,11 @@
 // 智能体子页：提示词（两栏布局 · 左栏角色列表带徽标 · 变量点击插入 · 历史/复制/接入包）
+// 作用项目一律取顶部右侧全局项目下拉（getProject），本页不再独立选项目。
 import { $, esc, $$ } from '../core/dom.js';
 import { api, apiPost, rawGet } from '../core/api.js';
 import { toast } from '../core/toast.js';
 import { modal } from '../core/modal.js';
 import { registerAction } from '../core/actions.js';
-import { getProject, setProject } from '../core/project.js';
+import { getProject } from '../core/project.js';
 import {
   ROLE_CN, state, ensureContract, fetchKit,
   buildAgentKitMarkdown, downloadText, copyText,
@@ -27,17 +28,12 @@ async function loadMeta(roles, project) {
 
 export async function renderPrompts() {
   const c = await ensureContract();
-  if (!state.promptProject) state.promptProject = getProject();
+  const project = getProject();
   const roles = Object.keys(c.rolePresets);
-  await loadMeta(roles, state.promptProject);
+  await loadMeta(roles, project);
   const role = state.promptRole || roles[0];
   state.promptRole = role;
-  const p = await rawGet('/api/prompts', { role, project: state.promptProject });
-
-  // 项目下拉（作用项目 = 提示词覆盖挂在哪个项目上）
-  const pj = await api('/api/projects');
-  const projOptions = (pj.projects || []).map(x =>
-    `<option value="${esc(x)}"${x === state.promptProject ? ' selected' : ''}>${esc(x)}</option>`).join('');
+  const p = await rawGet('/api/prompts', { role, project });
 
   // 左栏：角色列表（带徽标：内置模板 / 覆盖 vN）
   const roleList = roles.map(r => {
@@ -58,9 +54,7 @@ export async function renderPrompts() {
     <div class="prompt-right">
       <div class="toolbar" style="flex-wrap:wrap">
         <b style="font-size:15px">${esc(ROLE_CN[role] || role)}</b>
-        <label class="hint" style="margin:0">作用项目
-          <select data-action="agents:prompt-project" id="prompt-project">${projOptions}</select>
-        </label>
+        <span class="hint" style="margin:0">作用项目：${esc(project)}（跟随顶部项目切换）</span>
         <span class="hint" style="margin:0">${p.source === 'override'
           ? `项目覆盖 v${esc(p.version)} · ${esc(p.saved_at || '')} 由 ${esc(p.saved_by || '')} 保存`
           : '内置默认（未做项目覆盖）'}</span>
@@ -84,24 +78,17 @@ export async function renderPrompts() {
 }
 
 export async function refreshPromptPreview() {
-  const kit = await fetchKit(state.promptRole || 'dev', state.promptProject || getProject());
+  const kit = await fetchKit(state.promptRole || 'dev', getProject());
   const el = $('#prompt-preview');
   if (el) el.textContent = kit.rendered_prompt || '';
 }
 
-// 渲染后绑定非 click 交互（select change）
+// 渲染后绑定交互
 export function bindPrompts() {
-  const sel = $('#prompt-project');
-  if (sel) sel.onchange = () => { state.promptProject = sel.value; rerender(); };
   refreshPromptPreview();
 }
 
 registerAction('agents:prompt-role', d => { state.promptRole = d.role; return rerender(); });
-registerAction('agents:prompt-project', () => {
-  const sel = $('#prompt-project');
-  if (sel) state.promptProject = sel.value;
-  return rerender();
-});
 
 async function rerender() {
   const m = await import('../views/agents.js');
@@ -123,14 +110,14 @@ registerAction('agents:prompt-save', async d => {
   const ta = $('#prompt-md');
   if (!ta || !ta.value.trim()) { toast('提示词正文不能为空'); return; }
   const j = await apiPost('/api/prompts/save', {
-    role: d.role, project: state.promptProject || getProject(), md: ta.value,
+    role: d.role, project: getProject(), md: ta.value,
   });
   toast(`已保存为 v${j.version}，通过 MCP 拉取的智能体下次调用生效`);
   await rerender();
 });
 
 registerAction('agents:prompt-reset', async d => {
-  await apiPost('/api/prompts/reset', { role: d.role, project: state.promptProject || getProject() });
+  await apiPost('/api/prompts/reset', { role: d.role, project: getProject() });
   toast('已恢复内置默认模板');
   await rerender();
 });
@@ -142,7 +129,7 @@ registerAction('agents:prompt-copy', async () => {
 });
 
 registerAction('agents:prompt-history', async d => {
-  const p = await rawGet('/api/prompts', { role: d.role, project: state.promptProject || getProject() });
+  const p = await rawGet('/api/prompts', { role: d.role, project: getProject() });
   const rows = (p.history || []).slice().reverse().map(h =>
     `<tr><td style="padding:3px 8px;white-space:nowrap">v${esc(h.version)}</td><td style="padding:3px 8px;white-space:nowrap">${esc(h.at || '')}</td>
      <td style="padding:3px 8px">${esc(h.by || '')}</td><td style="padding:3px 8px">${esc(h.project || '')}</td></tr>`).join('');
