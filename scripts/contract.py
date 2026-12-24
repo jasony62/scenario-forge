@@ -10,9 +10,10 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 CONTRACT_VERSION = "1.0"
-PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
+PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
+            "+ MCP Streamable HTTP（POST /mcp，远程接入）")
 
 # ---------------------------------------------------------------- 错误码
 
@@ -355,6 +356,33 @@ ROLE_PRESETS = {
 
 # 智能体自身元工具（不进能力组，任何有效令牌/本机均可调用）
 AGENT_META_TOOLS = {"sf_whoami", "sf_get_prompt", "sf_heartbeat"}
+
+# MCP Streamable HTTP 传输（远程接入）：不是 /api 端点，故不进 ENDPOINTS，
+# 但作为契约元数据随 openapi 的 x-sf-mcp-http 下发，三端与界面共用同一份口径。
+MCP_HTTP = {
+    "path": "/mcp",
+    "transport": "streamable-http",
+    "methods": ["POST", "DELETE"],
+    "protocol_versions": ["2025-06-18", "2025-03-26", "2024-11-05"],
+    "default_protocol_version": "2025-06-18",
+    "session_header": "Mcp-Session-Id",
+    "session_ttl_hours": 24,
+    "protocol_header": "MCP-Protocol-Version",
+    "prompt_roles": list(ROLE_PRESETS),
+    "auth": "Authorization: Bearer sfk_…（或 X-SF-Agent-Token）；管理员用 X-SF-Token 头或 sf_session 会话",
+    "notes": ("客户端直接连 POST http(s)://<host>:<port>/mcp，无需本机 Python 与仓库路径；"
+              "initialize 返回 Mcp-Session-Id，后续请求带该头（无状态客户端可加 ?stateless=1）；"
+              "响应为 application/json（不提供服务端主动推送流，GET 返回 405）；"
+              "tools/call 在服务端侧回环调用 /api/*，scope 与事件日志口径与 stdio 完全一致；"
+              "未开启 --token 时 /mcp 仅允许本机访问，远端接入须以 --token 启动"),
+    "error_mapping": {
+        "401": "UNAUTHORIZED（令牌缺失/无效/停用/过期，或远端未开 --token）",
+        "403": "FORBIDDEN_SCOPE（Cookie 会话非同源）/ HUMAN_ONLY（工具结果内 isError=true）",
+        "404": "会话不存在或已过期（Mcp-Session-Id 未知）",
+        "405": "GET /mcp（无推送流）或非 POST/DELETE 方法",
+        "400": "JSON-RPC 解析失败 / 缺 Mcp-Session-Id / 协议版本不支持",
+    },
+}
 
 # 一致性断言：能力矩阵的全部 MCP 工具必须恰被 TOOL_GROUPS 覆盖一次
 def _assert_groups_cover():
@@ -884,6 +912,7 @@ def openapi(server_base="http://127.0.0.1:8765"):
             "any_valid_credential": [e["path"] for e in AGENT_ENDPOINTS],
             "admin_only": [e["path"] for e in AGENT_ADMIN_ENDPOINTS],
         },
+        "x-sf-mcp-http": MCP_HTTP,
         "x-sf-tool-groups": TOOL_GROUPS,
         "x-sf-human-only-tools": sorted(HUMAN_ONLY_TOOLS),
         "x-sf-role-presets": ROLE_PRESETS,
@@ -902,6 +931,7 @@ def describe():
         "state_machines": STATE_MACHINES,
         "proposal_ops": PROPOSAL_OPS,
         "capabilities": capabilities(),
+        "mcp_http": MCP_HTTP,
         "endpoints": [{k: ep[k] for k in ("id", "method", "path", "capability", "summary")
                        if k in ep} | {"params": ep.get("params", {}),
                                       "returns": ep.get("returns", []),
@@ -914,5 +944,7 @@ def describe():
                      "智能体用 Bearer/X-SF-Agent-Token sfk_…（按项目×能力组授权），人专属操作 403 HUMAN_ONLY",
             "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 "
                      "HTTP 30s / MCP 60s，超时返回 TIMEOUT，建议拆分批量操作",
+            "mcp_transports": "两种：stdio（scripts/mcp-server.py，本机子进程）与 "
+                             "Streamable HTTP（POST /mcp，远程/容器/多机）；两者工具表与 scope 口径相同",
         },
     }

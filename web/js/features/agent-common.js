@@ -29,8 +29,7 @@ export const state = {
   sub: 'connect',            // 当前子页（默认接入配置，见设计文档 §7.1）
   kitRole: 'scene_manage',   // 接入配置页当前角色
   connectTab: 'generic',     // 客户端 Tab
-  promptRole: 'dev',         // 提示词页当前角色
-  promptProject: '',         // 提示词页作用项目（缺省当前项目）
+  promptRole: 'dev',         // 提示词页当前角色（作用项目一律取顶部全局项目）
   filterAgentId: '',         // 运行监控调用记录筛选：智能体（可由业务页「查看记录」带入）
   filterProject: '', filterStatus: '', filterRange: '24h',
 };
@@ -83,10 +82,21 @@ export async function buildAgentKitMarkdown(role) {
     '',
     '## 2. MCP 配置',
     '',
-    '把下方 JSON 按客户端要求放入配置（`SF_AGENT_TOKEN` 换成「权限与令牌」页创建智能体时拿到的一次性令牌）：',
+    '令牌统一换成「权限与令牌」页创建智能体时拿到的一次性令牌；两种接法工具表、scope、错误码完全一致，按部署形态选一种。',
+    '',
+    '### 2.1 本机 stdio（客户端能访问本机 Python 与仓库）',
     '',
     '```json',
     kit.mcp_json,
+    '```',
+    '',
+    '### 2.2 HTTP 远程（远程 / 容器 / 多机共享）',
+    '',
+    `客户端直接连 URL（MCP Streamable HTTP，POST ${kit.mcp_http_url || '/mcp'}），无需本机 Python 与仓库路径。`,
+    '服务端须以 `--token <管理员令牌>` 启动；未开 `--token` 时 `/mcp` 仅本机可连。',
+    '',
+    '```json',
+    kit.mcp_http_json,
     '```',
     '',
     '## 3. 提示词（渲染后，可直接粘贴给智能体系统提示词）',
@@ -97,7 +107,7 @@ export async function buildAgentKitMarkdown(role) {
     '',
     '## 4. 三步接入',
     '',
-    '1. 在 MCP 客户端配置上面的 JSON（替换令牌与路径）并重启客户端；',
+    '1. 在 MCP 客户端配置上面的 JSON（本机选 2.1，远程选 2.2；替换令牌）并重启客户端；',
     '2. 把第 3 节提示词设为该智能体的系统提示词；',
     '3. 让智能体调用 `sf_whoami` 自检身份与工具，再开始干活（首次先 `sf_contract` 读契约）。',
     '',
@@ -106,6 +116,7 @@ export async function buildAgentKitMarkdown(role) {
     '- `command not found`：command 字段用 Python 绝对路径（配置里已带 `sys.executable`）；',
     '- stdio 客户端没有输出：先手动 `python3 scripts/mcp-server.py` 看 stderr 的模式横幅；',
     '- `--token` 模式下控制台：浏览器打开会出现「管理员令牌」配对框，输入启动令牌即可（12 小时免再输）。',
+    '- 远程（HTTP）接法报 401：令牌无效/停用/过期，或服务未以 `--token` 启动；报 404：`Mcp-Session-Id` 会话已过期（24h），重新 initialize 即可。',
     '',
     '## 6. 安全边界',
     '',

@@ -21,7 +21,8 @@ TEST_PROJECTS = ["unittest-tmp", "unittest-srv", "unittest-srv2", "unittest-srv3
                  "unittest-srv4", "unittest-mcp", "unittest-empty", "unittest-ren",
                  "unittest-ren2"]
 
-SUITES = ("test_forge", "test_server", "test_agents", "test_mcp", "test_contract")
+SUITES = ("test_forge", "test_server", "test_agents", "test_mcp_http",
+          "test_mcp", "test_contract")
 
 
 def run_suite(module, verbose=False):

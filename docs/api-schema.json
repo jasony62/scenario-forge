@@ -1,7 +1,7 @@
 {
-  "version": "0.10.0",
+  "version": "0.11.0",
   "contract_version": "1.0",
-  "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0",
+  "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
   "error_codes": {
     "MISSING_FIELD": {
@@ -509,7 +509,7 @@
     }
   },
   "capabilities": {
-    "version": "0.10.0",
+    "version": "0.11.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -724,6 +724,39 @@
       "mcp_missing": []
     },
     "aligned": true
+  },
+  "mcp_http": {
+    "path": "/mcp",
+    "transport": "streamable-http",
+    "methods": [
+      "POST",
+      "DELETE"
+    ],
+    "protocol_versions": [
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05"
+    ],
+    "default_protocol_version": "2025-06-18",
+    "session_header": "Mcp-Session-Id",
+    "session_ttl_hours": 24,
+    "protocol_header": "MCP-Protocol-Version",
+    "prompt_roles": [
+      "scene_manage",
+      "demand_flow",
+      "dev",
+      "eval",
+      "custom"
+    ],
+    "auth": "Authorization: Bearer sfk_…（或 X-SF-Agent-Token）；管理员用 X-SF-Token 头或 sf_session 会话",
+    "notes": "客户端直接连 POST http(s)://<host>:<port>/mcp，无需本机 Python 与仓库路径；initialize 返回 Mcp-Session-Id，后续请求带该头（无状态客户端可加 ?stateless=1）；响应为 application/json（不提供服务端主动推送流，GET 返回 405）；tools/call 在服务端侧回环调用 /api/*，scope 与事件日志口径与 stdio 完全一致；未开启 --token 时 /mcp 仅允许本机访问，远端接入须以 --token 启动",
+    "error_mapping": {
+      "401": "UNAUTHORIZED（令牌缺失/无效/停用/过期，或远端未开 --token）",
+      "403": "FORBIDDEN_SCOPE（Cookie 会话非同源）/ HUMAN_ONLY（工具结果内 isError=true）",
+      "404": "会话不存在或已过期（Mcp-Session-Id 未知）",
+      "405": "GET /mcp（无推送流）或非 POST/DELETE 方法",
+      "400": "JSON-RPC 解析失败 / 缺 Mcp-Session-Id / 协议版本不支持"
+    }
   },
   "endpoints": [
     {
@@ -2314,13 +2347,14 @@
     "idempotency": "写操作接受 client_ref；同键重复提交返回已有记录（duplicate=true）",
     "pagination": "list/ledger 支持 limit/offset，响应带 total/count/truncated",
     "auth": "默认本地回环无鉴权；--token 后管理员用 X-SF-Token 头或 sf_session 会话 Cookie，智能体用 Bearer/X-SF-Agent-Token sfk_…（按项目×能力组授权），人专属操作 403 HUMAN_ONLY",
-    "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 HTTP 30s / MCP 60s，超时返回 TIMEOUT，建议拆分批量操作"
+    "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 HTTP 30s / MCP 60s，超时返回 TIMEOUT，建议拆分批量操作",
+    "mcp_transports": "两种：stdio（scripts/mcp-server.py，本机子进程）与 Streamable HTTP（POST /mcp，远程/容器/多机）；两者工具表与 scope 口径相同"
   },
   "openapi": {
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -3165,7 +3199,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3286,7 +3320,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3349,7 +3383,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3623,7 +3657,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -3779,7 +3813,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4113,7 +4147,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4187,7 +4221,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4268,7 +4302,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
@@ -4718,7 +4752,7 @@
               }
             },
             "400": {
-              "description": "MISSING_FIELD: MISSING_FIELD/VALIDATION"
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
             },
             "401": {
               "description": "UNAUTHORIZED: UNAUTHORIZED"
@@ -5382,7 +5416,7 @@
         }
       }
     },
-    "x-sf-version": "0.10.0",
+    "x-sf-version": "0.11.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -6220,7 +6254,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.10.0",
+      "version": "0.11.0",
       "contract_version": "1.0",
       "matrix": [
         {
@@ -6458,6 +6492,39 @@
         "/api/runs",
         "/api/run-detail"
       ]
+    },
+    "x-sf-mcp-http": {
+      "path": "/mcp",
+      "transport": "streamable-http",
+      "methods": [
+        "POST",
+        "DELETE"
+      ],
+      "protocol_versions": [
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05"
+      ],
+      "default_protocol_version": "2025-06-18",
+      "session_header": "Mcp-Session-Id",
+      "session_ttl_hours": 24,
+      "protocol_header": "MCP-Protocol-Version",
+      "prompt_roles": [
+        "scene_manage",
+        "demand_flow",
+        "dev",
+        "eval",
+        "custom"
+      ],
+      "auth": "Authorization: Bearer sfk_…（或 X-SF-Agent-Token）；管理员用 X-SF-Token 头或 sf_session 会话",
+      "notes": "客户端直接连 POST http(s)://<host>:<port>/mcp，无需本机 Python 与仓库路径；initialize 返回 Mcp-Session-Id，后续请求带该头（无状态客户端可加 ?stateless=1）；响应为 application/json（不提供服务端主动推送流，GET 返回 405）；tools/call 在服务端侧回环调用 /api/*，scope 与事件日志口径与 stdio 完全一致；未开启 --token 时 /mcp 仅允许本机访问，远端接入须以 --token 启动",
+      "error_mapping": {
+        "401": "UNAUTHORIZED（令牌缺失/无效/停用/过期，或远端未开 --token）",
+        "403": "FORBIDDEN_SCOPE（Cookie 会话非同源）/ HUMAN_ONLY（工具结果内 isError=true）",
+        "404": "会话不存在或已过期（Mcp-Session-Id 未知）",
+        "405": "GET /mcp（无推送流）或非 POST/DELETE 方法",
+        "400": "JSON-RPC 解析失败 / 缺 Mcp-Session-Id / 协议版本不支持"
+      }
     },
     "x-sf-tool-groups": {
       "read": [

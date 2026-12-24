@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402
 import agents as AG   # noqa: E402
 import prompts as PR  # noqa: E402
+import mcp_http as MH  # noqa: E402  远程接入：MCP Streamable HTTP 传输层（POST /mcp）
 
 ROOT = Path(__file__).resolve().parent.parent
 FORGE = ROOT / "scripts" / "forge.py"
@@ -562,9 +563,67 @@ class Handler(BaseHTTPRequestHandler):
     def _do_preflight(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-SF-Token, X-Request-Id")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers",
+                         "Content-Type, X-SF-Token, X-SF-Agent-Token, Authorization, "
+                         "X-Request-Id, X-SF-Run-Id, X-SF-Project, Mcp-Session-Id, "
+                         "MCP-Protocol-Version")
+        self.send_header("Access-Control-Expose-Headers",
+                         "Mcp-Session-Id, MCP-Protocol-Version, X-SF-Version")
         self.end_headers()
+
+    # ------------------------------------------------------------ MCP Streamable HTTP（远程接入）
+    def _mcp_ctx(self):
+        """组装 /mcp 传输层上下文：凭据解析、可用工具、回环转发头复用服务端口径。"""
+        q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+        kind, agent = self._credential()
+        if kind == "agent" and agent:
+            allowed = _allowed_tools(agent)
+        elif kind == "agent":
+            allowed = []
+        else:
+            allowed = sorted(set(C.TOOL_TO_GROUP) | C.AGENT_META_TOOLS)
+        remote = self.client_address[0] if self.client_address else "127.0.0.1"
+        forward = {}
+        for k in ("Authorization", "X-SF-Agent-Token", "X-SF-Token", "Cookie", "X-SF-Run-Id"):
+            v = self.headers.get(k)
+            if v:
+                forward[k] = v
+        host = self.headers.get("Host") or f"127.0.0.1:{self.server.server_address[1]}"
+        return {
+            "host": "127.0.0.1", "port": self.server.server_address[1],
+            "resolve_credential": self._credential,
+            "credential_required": bool(STATE["token"]),
+            "remote_ok": remote in ("127.0.0.1", "::1", "localhost"),
+            "origin_ok": self._origin_ok(),
+            "forward": forward,
+            "allowed_tools": allowed,
+            "stateless": str(q.get("stateless", "")) in ("1", "true"),
+            "default_project": self.headers.get("X-SF-Project") or q.get("project") or "",
+            "run_id": self.headers.get("X-SF-Run-Id") or "",
+            "url": f"http://{host}{C.MCP_HTTP['path']}",
+        }
+
+    def _mcp(self, method, raw_body=b""):
+        """MCP Streamable HTTP 入口：传输层细节全在 scripts/mcp_http.py。"""
+        ctx = self._mcp_ctx()
+        body = raw_body.encode("utf-8") if isinstance(raw_body, str) else (raw_body or b"")
+        status, extra, payload = MH.handle(method, body, self.headers, ctx)
+        payload = payload or b""
+        self.send_response(status)
+        if payload:
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("X-SF-Version", C.VERSION)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        if STATE["cors"]:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Expose-Headers",
+                             "Mcp-Session-Id, MCP-Protocol-Version, X-SF-Version")
+        self.end_headers()
+        if payload:
+            self.wfile.write(payload)
 
     # ------------------------------------------------------------ GET
     def do_GET(self):
@@ -574,6 +633,10 @@ class Handler(BaseHTTPRequestHandler):
         proj = self._project_of(q)
         pa = project_arg(proj)
         path = u.path
+
+        # MCP Streamable HTTP（远程接入）：GET 只回 405（无推送流）
+        if path in (C.MCP_HTTP["path"], C.MCP_HTTP["path"] + "/"):
+            return self._mcp("GET")
 
         # 页面与免鉴权自省（/、/health、/openapi.json 不查 token）
         if path in ("/", "/index.html", "/console"):
@@ -598,6 +661,9 @@ class Handler(BaseHTTPRequestHandler):
                 "forge": str(FORGE.relative_to(ROOT)),
                 "auth": ("token" if STATE["token"] else "none"),
                 "timeout_s": FORGE_TIMEOUT,
+                "mcp": {"stdio": "scripts/mcp-server.py",
+                        "http": C.MCP_HTTP["path"],
+                        "transport": C.MCP_HTTP["transport"]},
             })
         if path == "/openapi.json":
             base = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -713,6 +779,13 @@ class Handler(BaseHTTPRequestHandler):
                 "env": {"SF_SERVER_URL": server_url,
                         "SF_AGENT_TOKEN": "sfk_（创建智能体后填入实际令牌）",
                         "SF_PROJECT": project}}}}
+            # 远程接入（Streamable HTTP）：客户端直接连 URL，无需本机 Python 与仓库路径
+            host = self.headers.get("Host") or f"127.0.0.1:{self.server.server_address[1]}"
+            mcp_http_url = f"http://{host}{C.MCP_HTTP['path']}"
+            mcp_http_config = {"mcpServers": {"scenario-forge": {
+                "type": "http", "url": mcp_http_url,
+                "headers": {"Authorization": "Bearer sfk_（创建智能体后填入实际令牌）",
+                            "X-SF-Project": project}}}}
             ctx = {"project": project, "agent_name": agent_name,
                    "role_name": preset["name"], "server_url": server_url,
                    "repo_path": str(ROOT), "allowed_tools": ", ".join(tools),
@@ -723,6 +796,10 @@ class Handler(BaseHTTPRequestHandler):
                 "role": role, "defaults": preset,
                 "mcp_config": mcp_config,
                 "mcp_json": json.dumps(mcp_config, ensure_ascii=False, indent=2),
+                "mcp_http_config": mcp_http_config,
+                "mcp_http_json": json.dumps(mcp_http_config, ensure_ascii=False, indent=2),
+                "mcp_http_url": mcp_http_url,
+                "mcp_http_protocols": C.MCP_HTTP["protocol_versions"],
                 "prompt_md": raw["md"], "prompt_source": raw["source"],
                 "prompt_version": raw["version"],
                 "rendered_prompt": rendered, "scope_summary": scope_summary,
@@ -777,6 +854,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_body()
         if body is None:
             return self._err("VALIDATION", "请求体过大", http=413)
+        # MCP Streamable HTTP（远程接入）：先于 JSON 解析，错误由传输层按 JSON-RPC 回包
+        if u.path in (C.MCP_HTTP["path"], C.MCP_HTTP["path"] + "/"):
+            return self._mcp("POST", body)
         try:
             payload = json.loads(body) if body else {}
         except json.JSONDecodeError:
@@ -1099,6 +1179,12 @@ class Handler(BaseHTTPRequestHandler):
                         note=payload.get("note"), status=payload.get("status"))
             return self._send(200, {"ok": True, "run_id": rid})
         self._err("NOT_FOUND", f"未知路径 {path}")
+
+    def do_DELETE(self):
+        u = urlparse(self.path)
+        if u.path in (C.MCP_HTTP["path"], C.MCP_HTTP["path"] + "/"):
+            return self._mcp("DELETE")
+        self._err("NOT_FOUND", f"未知路径 {u.path}")
 
     def do_OPTIONS(self):
         self._do_preflight()

@@ -18,7 +18,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 57 + server 21 + agents 13 + mcp 13 + contract 9 = 113）
+# 4. 全量单元测试（forge 57 + server 21 + agents 13 + mcp_http 19 + mcp 13 + contract 9 = 132）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -39,10 +39,11 @@ python3 scripts/acceptance.py --project default
 | HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、台账分页 |
 | MCP 协议 | tests/test_mcp.py | 握手/ping、37 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
 | 智能体接入 | tests/test_agents.py | 令牌签发/落盘无明文、HUMAN_ONLY 硬拦（含手改注册表）、scope 矩阵、过期/停用/轮换、--token 会话配对、事件日志与轮转、提示词版本、MCP 映射快照 |
+| MCP 远程接入 | tests/test_mcp_http.py | POST /mcp 握手与协议协商、Mcp-Session-Id 会话（缺/未知/结束/无状态）、scope 过滤与人专属剔除、越权与令牌错误、GET/DELETE 边界、审计 via=mcp-http |
 | 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具（元工具单独对账）、落盘 api-schema.json 与代码同源（防漂移） |
 | 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，18 项 |
 
-统一入口 `python3 tests/run_tests.py`（113 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（132 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -96,10 +97,33 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 
 ## MCP 接入
 
-外部智能体经标准 MCP（Model Context Protocol）协议接入（取代「记命令行再 shell 调用」）。两种执行模式：
+外部智能体经标准 MCP（Model Context Protocol）协议接入（取代「记命令行再 shell 调用」）。三种接入形态：stdio 子进程（下面两种执行模式）、HTTP 远程（`POST /mcp`，本节末）。
 
 - **HTTP 网关模式（推荐）**：配置 `SF_AGENT_TOKEN`（`sfk_…` 智能体令牌）后自动启用，所有调用经 server.py 统一鉴权（项目×能力组 scope）并记调用日志与运行轨迹。环境变量：`SF_SERVER_URL`（默认 http://127.0.0.1:8765）、`SF_PROJECT`、`SF_RUN_ID`（选填）。
 - **本机 CLI 模式**：未设令牌时向后兼容，直连 forge.py（管理员/调试通道）；`SF_LEGACY_CLI=1` 强制。
+
+**远程接入（MCP Streamable HTTP）**：客户端不必启动子进程，直接连 `POST /mcp`：
+
+```json
+{
+  "mcpServers": {
+    "scenario-forge": {
+      "type": "http",
+      "url": "http://192.168.1.10:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer sfk_...（控制台「智能体→权限与令牌」创建后填入）",
+        "X-SF-Project": "default"
+      }
+    }
+  }
+}
+```
+
+- 握手：`initialize` → 回 `Mcp-Session-Id`（后续请求带回，24h 有效）；`?stateless=1` 可免会话；
+- 协议：支持 `2025-06-18` / `2025-03-26` / `2024-11-05`，`MCP-Protocol-Version` 头校验；
+- 响应：`application/json`（不提供服务端主动推送流，`GET /mcp` 返 405）；`DELETE /mcp` 结束会话；
+- 鉴权与审计：与 stdio 完全同一套——`tools/call` 在服务端内侧回环调用 `/api/*`，由中间件判 scope、记事件（`via=mcp-http`）；
+- 边界：未开 `--token` 时 `/mcp` 仅允许本机访问；对局域网/公网暴露须 `--token`（并建议反向代理加 TLS）。
 
 ```json
 {
@@ -117,7 +141,10 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 }
 ```
 
-37 个工具（`sf_` 前缀，34 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写），
+17 个智能体接入端点经 `/openapi.json` 暴露；MCP 两种传输的端点与协议版本见 `x-sf-mcp-http`。
+
+37 个工具（`sf_` 前缀，34 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写）
+与 Streamable HTTP（同一工具表，`POST /mcp`），
 另实现 MCP 标准 `prompts/list` / `prompts/get`（拉取角色提示词）。返回结构：
 `result.content[0].text`（JSON 字符串，兼容旧客户端）+ `result.structuredContent`（解析后结构）
 + `result.isError`（失败时为 true，错误码与 HTTP 一致原样透传）。
@@ -162,9 +189,10 @@ scenario-forge/
     prompts.py             # 角色提示词模板（内置默认 + 项目覆盖 + 版本历史）
     server.py              # 本地薄服务：托管控制台 + JSON API + 鉴权中间件/事件日志/运行监控
     mcp-server.py          # MCP stdio 服务（37 工具；HTTP 网关或本机 CLI 双模式）
+    mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
-  tests/                   # 113 用例：forge / server / agents / mcp / contract
+  tests/                   # 132 用例：forge / server / agents / mcp_http / mcp / contract
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
   web/
@@ -297,5 +325,9 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
   统一鉴权中间件（管理员头/会话 Cookie/智能体令牌 sfk_…，项目×能力组 scope，人专属硬拦 403 HUMAN_ONLY）；
   MCP HTTP 网关化（SF_AGENT_TOKEN，37 工具 + prompts/* 标准）；台账/提案/报告/流转注入执行者上下文（SF_ACTOR_JSON）；
   调用日志与运行轨迹（events.jsonl / runs.json）；角色提示词版本化（内置默认 + 项目覆盖 + 历史十版）
+- v0.11.0：MCP 远程接入——新增 Streamable HTTP 传输（`POST /mcp`，协议 2025-06-18/2025-03-26/2024-11-05，
+  Mcp-Session-Id 会话与 `?stateless=1` 无状态模式，DELETE 结束会话）；工具表与 scope/事件日志复用既有单点
+  （tools/call 回环调用 /api/*，`via=mcp-http`）；控制台「接入配置」新增「HTTP 远程」Tab 与接入包 2.2 节；
+  未开 `--token` 时 /mcp 仅本机可连；契约升 0.11.0（`x-sf-mcp-http` 随 OpenAPI 下发），测试 132 用例全过
 
 > AI生成

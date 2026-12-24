@@ -11,8 +11,10 @@ import {
 } from './agent-common.js';
 
 // 客户端 Tab：JSON 内容一致，仅外层放置说明不同（设计 §7.2）
+// http：远程接入（MCP Streamable HTTP，POST /mcp），客户端直接连 URL
 const CLIENT_TABS = [
   { key: 'generic', label: '通用 JSON', place: '任何支持 MCP stdio 的客户端：放入其 mcpServers 配置节点。' },
+  { key: 'http', label: 'HTTP 远程', place: '远程 / 容器 / 多机共享：客户端直接连 URL（POST /mcp），无需本机 Python 与仓库路径；服务端须以 --token 启动，令牌走 Authorization 头。' },
   { key: 'claude', label: 'Claude Desktop', place: 'macOS：~/Library/Application Support/Claude/claude_desktop_config.json；Windows：%APPDATA%\\Claude\\claude_desktop_config.json。' },
   { key: 'cursor', label: 'Cursor', place: 'Cursor 设置 → MCP → Add Server（或全局 ~/.cursor/mcp.json 的 mcpServers 节点）。' },
   { key: 'cline', label: 'Cline', place: 'VS Code Cline 扩展：cline_mcp_settings.json 的 mcpServers 节点。' },
@@ -48,7 +50,8 @@ export async function renderConnect() {
     `<button class="btn${state.connectTab === t.key ? ' on' : ''}" style="padding:2px 12px" data-action="agents:client-tab" data-tab="${esc(t.key)}">${esc(t.label)}</button>`).join('');
   const tabMeta = CLIENT_TABS.find(t => t.key === state.connectTab) || CLIENT_TABS[0];
   const tokenPlaceholder = !hasAgents;
-  const configJson = kit.mcp_json;
+  const isHttp = state.connectTab === 'http';
+  const configJson = isHttp ? kit.mcp_http_json : kit.mcp_json;
 
   // ③ 测试连接
   const agentOptions = latestAgents.map(a =>
@@ -77,10 +80,10 @@ export async function renderConnect() {
     <div class="step">
       <div class="step-title">② 复制配置</div>
       <div class="toolbar" style="margin-top:4px">${tabs}</div>
-      <div class="hint" style="margin:4px 0">${esc(tabMeta.place)}${tokenPlaceholder ? ' · <b>尚未创建令牌</b>：SF_AGENT_TOKEN 暂为占位符，创建后替换。' : ''}</div>
+      <div class="hint" style="margin:4px 0">${esc(tabMeta.place)}${tokenPlaceholder ? ' · <b>尚未创建令牌</b>：令牌暂为占位符，创建后替换。' : ''}</div>
       <div class="toolbar" style="margin:0 0 4px">
         <button class="btn" style="padding:1px 8px;font-size:12px" data-action="agents:copy" data-target="kit-mcp">复制 JSON</button>
-        <span class="hint" style="margin:0">路径已取本机 Python 与仓库绝对路径；多项目授权时建议建多个条目或切换 SF_PROJECT。</span>
+        <span class="hint" style="margin:0">${isHttp ? `端点 ${esc(kit.mcp_http_url || '/mcp')}；协议版本 ${esc((kit.mcp_http_protocols || []).join(' / '))}；远端须以 <code>--token</code> 启动服务。` : '路径已取本机 Python 与仓库绝对路径；多项目授权时建议建多个条目或切换 SF_PROJECT。'}</span>
       </div>
       <pre class="mono${tokenPlaceholder ? ' dimmed' : ''}" id="kit-mcp">${esc(configJson)}</pre>
     </div>
@@ -91,6 +94,7 @@ export async function renderConnect() {
     <div style="padding-top:6px;font-size:13px;line-height:1.9">
       · <b>command not found</b>：command 字段用 Python 绝对路径（上面 JSON 已带）；<br>
       · <b>stdio 客户端没有输出</b>：先手动 <code>python3 scripts/mcp-server.py</code> 看_stderr 的模式横幅（正常会打印「HTTP 网关模式」或「本机 CLI 直连」）；<br>
+      · <b>远程 / 多机怎么接</b>：选「HTTP 远程」Tab，客户端填 url + Authorization 头即可（POST /mcp，Streamable HTTP）；服务端须以 <code>--token</code> 启动，未开 token 时 /mcp 仅本机可连；<br>
       · <b>--token 模式下如何登录控制台</b>：浏览器打开会出现「管理员令牌」配对框，输入启动令牌即可（12 小时免再输），智能体令牌不受影响。
     </div>
   </details>
