@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""agents.py — 智能体注册表与令牌管理（Python 标准库，零依赖）。
+
+存储 projects/_agents.json（全局单文件，平铺风格与 projects/ 一致）：
+  {version, agents:[{agent_id, name, display_name, role, token_prefix,
+                     token_hash, scopes{project:[groups]}, status, expires_at,
+                     created_at, created_by, rotated_at, last_seen_at, notes}]}
+
+令牌策略：
+  - 格式 sfk_<env>_<agent_id 后 4 位>_<随机串>（secrets.token_urlsafe(24)）；
+  - 只落盘 sha256(token)，比较用 hmac.compare_digest；
+  - 明文仅在创建/轮换响应里返回一次；
+  - 不把 token 传给 forge.py。
+
+last_seen_at 更新节流：内存缓存每 30 秒落盘一次，避免高频写文件。
+"""
+
+import hashlib
+import hmac
+import json
+import secrets
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENTS_FILE = ROOT / "projects" / "_agents.json"
+TOKEN_TTL_DEFAULT_DAYS = None      # None = 永不过期
+LAST_SEEN_FLUSH_INTERVAL = 30.0    # 秒
+
+_lock = threading.Lock()
+_last_seen_cache = {}              # agent_id -> (timestamp, dirty)
+_loaded = {"mtime": None, "data": None}
+
+
+def _now_iso():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _hash_token(token):
+    return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _load():
+    """读注册表（按 mtime 缓存；并发读多写少，粗锁足够）。"""
+    with _lock:
+        if not AGENTS_FILE.exists():
+            return {"version": 1, "agents": []}
+        mtime = AGENTS_FILE.stat().st_mtime
+        if _loaded["data"] is None or mtime != _loaded["mtime"]:
+            try:
+                _loaded["data"] = json.loads(AGENTS_FILE.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                return {"version": 1, "agents": []}
+            _loaded["mtime"] = mtime
+        return _loaded["data"]
+
+
+def _save(data):
+    """写回注册表（原子写；更新缓存）。"""
+    AGENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = AGENTS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(AGENTS_FILE)
+    with _lock:
+        _loaded["data"] = data
+        _loaded["mtime"] = AGENTS_FILE.stat().st_mtime
+
+
+def _public(agent):
+    """脱敏视图：不含 token_hash；只留 token_prefix。"""
+    return {k: v for k, v in agent.items() if k != "token_hash"}
+
+
+def create_agent(name, role, scopes, expires_days=None, notes="", created_by="console",
+                 display_name=None, env="live"):
+    """新建智能体并签发令牌。返回 (agent_view, token)。"""
+    data = _load()
+    if any(a["name"] == name for a in data["agents"]):
+        raise ValueError(f"智能体名称 {name} 已存在")
+    agent_id = "agt-" + secrets.token_hex(3)
+    rand = secrets.token_urlsafe(24)
+    token = f"sfk_{env}_{agent_id[-4:]}_{rand}"
+    expires_at = None
+    if expires_days:
+        expires_at = (datetime.now().astimezone()
+                      + timedelta(days=int(expires_days))).isoformat(timespec="seconds")
+    agent = {
+        "agent_id": agent_id,
+        "name": name,
+        "display_name": display_name or name,
+        "role": role,
+        "token_prefix": token[:16] + "…",
+        "token_hash": _hash_token(token),
+        "scopes": scopes or {},
+        "status": "active",
+        "expires_at": expires_at,
+        "created_at": _now_iso(),
+        "created_by": created_by,
+        "rotated_at": None,
+        "last_seen_at": None,
+        "notes": notes or "",
+    }
+    data["agents"].append(agent)
+    _save(data)
+    return _public(agent), token
+
+
+def find_by_token(token):
+    """令牌 → 智能体（常数时间比较）。返回 agent dict 或 None；
+    过期/停用的也返回（由调用方判 status/expires_at 决定 401 细节）。"""
+    if not token or not token.startswith("sfk_"):
+        return None
+    h = _hash_token(token)
+    for a in _load()["agents"]:
+        if a.get("token_hash") and hmac.compare_digest(a["token_hash"], h):
+            return a
+    return None
+
+
+def find_by_id(agent_id):
+    for a in _load()["agents"]:
+        if a["agent_id"] == agent_id:
+            return a
+    return None
+
+
+def find_by_name(name):
+    for a in _load()["agents"]:
+        if a["name"] == name:
+            return a
+    return None
+
+
+def is_expired(agent):
+    if not agent.get("expires_at"):
+        return False
+    try:
+        return datetime.fromisoformat(agent["expires_at"]) <= datetime.now().astimezone()
+    except ValueError:
+        return False
+
+
+def touch_last_seen(agent_id):
+    """记最近活跃（30 秒节流落盘）。"""
+    now = time.time()
+    with _lock:
+        prev = _last_seen_cache.get(agent_id)
+        if prev and now - prev[0] < LAST_SEEN_FLUSH_INTERVAL:
+            _last_seen_cache[agent_id] = (now, True)
+            return
+        _last_seen_cache[agent_id] = (now, False)
+    data = _load()
+    for a in data["agents"]:
+        if a["agent_id"] == agent_id:
+            a["last_seen_at"] = _now_iso()
+    _save(data)
+
+
+def update_agent(agent_id, patch):
+    """局部更新（name/display_name/role/scopes/status/expires_at/notes）。"""
+    data = _load()
+    for a in data["agents"]:
+        if a["agent_id"] == agent_id:
+            allowed = ("name", "display_name", "role", "scopes",
+                       "status", "expires_at", "notes")
+            for k, v in patch.items():
+                if k not in allowed:
+                    raise ValueError(f"不允许更新的字段：{k}")
+                a[k] = v
+            _save(data)
+            return _public(a)
+    return None
+
+
+def rotate_token(agent_id, env="live"):
+    """轮换令牌：旧令牌立即失效，返回新明文令牌（仅此次返回）。"""
+    data = _load()
+    for a in data["agents"]:
+        if a["agent_id"] == agent_id:
+            rand = secrets.token_urlsafe(24)
+            token = f"sfk_{env}_{agent_id[-4:]}_{rand}"
+            a["token_hash"] = _hash_token(token)
+            a["token_prefix"] = token[:16] + "…"
+            a["rotated_at"] = _now_iso()
+            _save(data)
+            return token
+    return None
+
+
+def delete_agent(agent_id):
+    data = _load()
+    before = len(data["agents"])
+    data["agents"] = [a for a in data["agents"] if a["agent_id"] != agent_id]
+    if len(data["agents"]) == before:
+        return False
+    _save(data)
+    return True
+
+
+def list_agents():
+    return [_public(a) for a in _load()["agents"]]
+
+
+def agent_stats(events_file, hours=24):
+    """每智能体近 N 小时调用统计（从事件日志聚合）。返回 {agent_id: {calls, failed}}。"""
+    cutoff = datetime.now().astimezone() - timedelta(hours=hours)
+    stats = {}
+    try:
+        lines = Path(events_file).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return stats
+    for line in lines[-2000:]:
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        try:
+            if datetime.fromisoformat(e["ts"]) < cutoff:
+                continue
+        except (ValueError, KeyError):
+            continue
+        aid = e.get("agent_id")
+        if not aid:
+            continue
+        s = stats.setdefault(aid, {"calls": 0, "failed": 0, "denied": 0})
+        s["calls"] += 1
+        if e.get("status") == "fail":
+            s["failed"] += 1
+        elif e.get("status") == "denied":
+            s["denied"] += 1
+    return stats

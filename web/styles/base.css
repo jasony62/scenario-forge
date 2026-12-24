@@ -1,0 +1,80 @@
+/* 应用外壳与布局工具类 */
+header {
+  background: var(--accent);
+  color: #fff;
+  padding: 14px 24px;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+header h1 { font-size: 18px; font-weight: 600; }
+header .tag { font-size: 12px; opacity: .85; }
+
+nav {
+  display: flex;
+  gap: 4px;
+  padding: 10px 24px 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+nav button {
+  border: none;
+  background: none;
+  padding: 8px 14px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--sub);
+  border-bottom: 2px solid transparent;
+}
+nav button.on {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+main { padding: 20px 24px; max-width: 1100px; margin: 0 auto; }
+
+.panel { display: none; }
+.panel.on { display: block; }
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.kpi {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+}
+.kpi .num { font-size: 22px; font-weight: 700; color: var(--accent); }
+.kpi .lab { font-size: 12px; color: var(--sub); }
+button.kpi {
+  font: inherit;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--card);
+  cursor: pointer;
+}
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.hint { font-size: 12px; color: var(--sub); margin: 6px 0 12px; }
+.empty-note {
+  color: var(--sub);
+  font-size: 13px;
+  padding: 20px;
+  text-align: center;
+  background: var(--card);
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+}

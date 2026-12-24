@@ -1,0 +1,130 @@
+// 待审变更面板：审核全量内容展示（不盲批）、批准/驳回（分页）
+import { $, esc } from '../core/dom.js';
+import { api, apiPost } from '../core/api.js';
+import { modal } from '../core/modal.js';
+import { toast } from '../core/toast.js';
+import { paginate } from '../core/pagination.js';
+import { registerAction } from '../core/actions.js';
+import {
+  FIELD_CN, OP_PROPS_CN, PROPS_BY_CN, STATUS_CN, valTxt,
+} from '../core/labels.js';
+
+let pendingMap = {};
+let scenarioMapReady = {};
+
+export async function loadPending() {
+  const [j, sj] = await Promise.all([api('/api/pending'), api('/api/scenarios')]);
+  const S_MAP = {};
+  (sj.scenarios || []).forEach(s => { S_MAP[s.id] = s; });
+  pendingMap = Object.fromEntries((j.pending || []).map(x => [x.pr_id, x]));
+  scenarioMapReady = S_MAP;
+  const wrap = $('#pending-list');
+  if (!j.count) { wrap.innerHTML = `<div class="empty-note">没有待审的变更申请。</div>`; return; }
+  const cardOf = p => {
+    const target = p.scenario_id || (p.scenario && p.scenario.id) || '';
+    const targetHtml = target
+      ? `<div class="row"><b>目标场景</b><a href="javascript:void(0)" style="color:var(--accent)" data-action="scenario:detail" data-scenario="${esc(target)}">${esc(target)}</a>${target && !S_MAP[target] ? ' <span style="color:var(--sub)">(待新建)</span>' : ''}</div>` : '';
+    let body = '';
+    if (p.scenario) {
+      const s = p.scenario;
+      body = `${targetHtml}
+      <div class="row"><b>画像 / 轴</b>${esc(s.persona || '—')} · ${esc(s.task_axis || '—')}</div>
+      <div class="row"><b>任务</b>${esc(s.task)}</div>
+      <div class="row"><b>预期结果</b>${esc(s.expected_outcome)}</div>
+      <div class="row"><b>预判失败</b>${(s.failure_modes || []).map(esc).join('；')}</div>
+      <div class="row"><b>判据</b>${esc(s.acceptance_ref)}</div>`;
+    } else if (p.changes) {
+      const old = S_MAP[target] || {};
+      body = `${targetHtml}
+        <div class="row"><b>修改内容（旧值 → 新值）</b></div>` +
+        Object.entries(p.changes).map(([k, v]) => {
+          const fcn = FIELD_CN[k] || k;
+          const ov = valTxt(old[k] ?? '（无）');
+          const nv = Array.isArray(v) ? v.join('；') : valTxt(v);
+          return `<div class="row"><b>${esc(fcn)}</b>${esc(ov)} → <b>${esc(nv)}</b></div>`;
+        }).join('');
+    } else if (p.failure_mode) {
+      body = `${targetHtml}
+        <div class="row"><b>追加失败模式</b>${esc(p.failure_mode)}</div>
+        ${p.evidence_ref ? `<div class="row"><b>证据</b>${esc(valTxt(p.evidence_ref))}</div>` : ''}`;
+    } else if (p.new_status) {
+      body = `${targetHtml}
+        <div class="row"><b>新状态</b>${esc(STATUS_CN[p.new_status] || p.new_status)}</div>`;
+    } else if (p.target_scenario_id) {
+      body = `${targetHtml}
+        <div class="row"><b>合并目标</b>${esc(p.target_scenario_id)}（源 ${esc(p.scenario_id)} 标记已淘汰）</div>`;
+    }
+    return `
+    <div class="detail">
+      <h3>${esc(p.pr_id)} <span class="badge pending" title="${esc(p.op)}">${esc(OP_PROPS_CN[p.op] || p.op)}</span></h3>
+      ${body}
+      <div class="row"><b>提案时间</b>${esc(p.proposed_at)}；执行者 ${esc(p.actor_name || PROPS_BY_CN[p.proposed_by] || p.proposed_by)}${p.actor_id && p.actor_name && p.actor_id !== 'admin' ? ' · ' + esc(p.actor_id) : ''}${p.via === 'mcp' ? ' · 经 MCP' : ''}</div>
+      ${p.reason ? `<div class="row"><b>理由</b>${esc(p.reason)}</div>` : ''}
+      <div class="row" style="margin-top:8px">
+        <button class="btn ok" data-action="pending:approve" data-pr="${esc(p.pr_id)}">批准</button>
+        <button class="btn no" data-action="pending:reject" data-pr="${esc(p.pr_id)}" style="margin-left:8px">驳回</button>
+      </div>
+    </div>`;
+  };
+  paginate({ items: j.pending, pageKey: 'pending',
+    render: list => list.map(cardOf).join(''), wrap, total: j.count,
+    onPageChange: () => loadPending() });
+}
+
+async function actApprove(pr) {
+  // 确认框内联回显提案摘要（op 类型/目标/关键字段），不盖住被审内容；
+  // 删除/合并/状态变更类追加红色警示，批准是不可逆入活库动作
+  const p = pendingMap[pr];
+  let summary = '';
+  if (p) {
+    const target = p.scenario_id || (p.scenario && p.scenario.id) || '';
+    const rows = [`<div class="row"><b>操作类型</b>${esc(OP_PROPS_CN[p.op] || p.op)}</div>`,
+      target ? `<div class="row"><b>目标场景</b>${esc(target)}${!scenarioMapReady[target] ? ' <span style="color:var(--sub)">（待新建）</span>' : ''}</div>` : ''];
+    if (p.scenario) {
+      rows.push(`<div class="row"><b>任务</b>${esc(p.scenario.task)}</div>`);
+      rows.push(`<div class="row"><b>画像 / 轴</b>${esc(p.scenario.persona || '—')} · ${esc(p.scenario.task_axis || '—')}</div>`);
+      rows.push(`<div class="row"><b>判据</b>${esc(p.scenario.acceptance_ref || '')}</div>`);
+    } else if (p.changes) {
+      rows.push(`<div class="row"><b>修改字段</b>${esc(Object.keys(p.changes).map(k => FIELD_CN[k] || k).join('、'))}</div>`);
+    } else if (p.failure_mode) {
+      rows.push(`<div class="row"><b>追加失败模式</b>${esc(p.failure_mode)}</div>`);
+    } else if (p.new_status) {
+      rows.push(`<div class="row"><b>新状态</b>${esc(STATUS_CN[p.new_status] || p.new_status)}</div>`);
+    } else if (p.target_scenario_id) {
+      rows.push(`<div class="row"><b>合并</b>${esc(p.scenario_id)} → ${esc(p.target_scenario_id)}（源场景标记已淘汰）</div>`);
+    }
+    if (p.reason) rows.push(`<div class="row"><b>提案理由</b>${esc(p.reason)}</div>`);
+    const risky = p.op === 'delete_scenario' || p.op === 'merge_scenarios' || p.op === 'status_change';
+    summary = `<div style="border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin-bottom:10px;background:#fff">${rows.filter(Boolean).join('')}</div>` +
+      (risky ? `<div style="color:var(--warn);font-size:12.5px;margin-bottom:10px">⚠️ 这是${p.op === 'delete_scenario' ? '物理删除' : p.op === 'merge_scenarios' ? '合并' : '状态变更'}提案：批准后立即生效且不可撤销（台账留痕）。</div>` : '');
+  } else {
+    summary = `<div style="color:var(--sub);font-size:12.5px;margin-bottom:10px">（提案摘要未加载，请回列表确认内容后再批准）</div>`;
+  }
+  const ok = await modal(`批准提案 ${pr}`,
+    `${summary}<div>批准提案 <b>${esc(pr)}</b>？批准后将提交入活库并记台账。</div>`,
+    { okText: '批准', wide: true });
+  if (!ok) return;
+  try {
+    await apiPost('/api/approve', { pr_id: pr });
+    toast(`已批准 ${pr}`);
+    loadPending();
+  } catch (e) { toast('批准失败：' + e.message); }
+}
+
+async function actReject(pr) {
+  const reason = await modal('驳回提案 ' + pr,
+    `<div>驳回提案 <b>${esc(pr)}</b>，请填写理由（必填；提案方可据此修改重提）：</div>
+     <input type="text" id="reject-reason" placeholder="驳回理由" maxlength="200">`,
+    { okText: '驳回', okClass: 'no',
+      validate: f => f['reject-reason'].trim() ? '' : '驳回必须填写理由',
+      valueGetter: f => f['reject-reason'].trim() });
+  if (!reason) return;
+  try {
+    await apiPost('/api/reject', { pr_id: pr, reason });
+    toast(`已驳回 ${pr}`);
+    loadPending();
+  } catch (e) { toast('驳回失败：' + e.message); }
+}
+
+registerAction('pending:approve', d => actApprove(d.pr));
+registerAction('pending:reject', d => actReject(d.pr));

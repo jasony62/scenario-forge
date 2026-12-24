@@ -8,6 +8,15 @@
 
 零第三方依赖：MCP 用 JSON-RPC 2.0 over stdio 手写实现。
 
+执行模式（设计文档 §5.4）：
+  - HTTP 网关模式（推荐，配置 SF_AGENT_TOKEN 后自动启用）：所有工具调用经
+    scripts/server.py 统一鉴权（项目×能力组 scope），台账号/事件日志/run 由服务端记录；
+    环境变量 SF_SERVER_URL（默认 http://127.0.0.1:8765）、SF_AGENT_TOKEN（sfk_…）、
+    SF_PROJECT（参数缺省值）、SF_RUN_ID（透传 X-SF-Run-Id）。
+  - 本机 CLI 模式（未设 SF_AGENT_TOKEN，或 SF_LEGACY_CLI=1 强制）：直接起
+    forge.py 子进程（管理员/调试通道，不受 scope 约束）。
+  - sf_whoami / sf_get_prompt / sf_heartbeat 三个元工具始终走 HTTP（无 CLI 等价物）。
+
 返回结构：
   tools/call 的 result = {content:[{type:"text", text:JSON字符串}],
                           structuredContent: <解析后的结构>,
@@ -22,18 +31,34 @@
 """
 
 import json
+import os
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402
+import prompts as PR  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FORGE = ROOT / "scripts" / "forge.py"
 PROTOCOL_VERSION = "2024-11-05"
 
+# ------------------------------------------------------------ 运行环境（模式选择）
+SERVER_URL = (os.environ.get("SF_SERVER_URL") or "http://127.0.0.1:8765").rstrip("/")
+AGENT_TOKEN = os.environ.get("SF_AGENT_TOKEN") or ""
+DEFAULT_PROJECT = os.environ.get("SF_PROJECT") or ""
+RUN_ID = os.environ.get("SF_RUN_ID") or ""
+LEGACY_CLI = os.environ.get("SF_LEGACY_CLI") == "1"
+HTTP_TIMEOUT = 60          # 与既有 MCP 超时对齐（HTTP 30s/MCP 60s）
+
+USE_HTTP = bool(AGENT_TOKEN) and not LEGACY_CLI
+
 ERR_PREFIX = "[SFERR]"
+
 
 
 # ---------------------------------------------------------------- 工具面定义
@@ -369,14 +394,15 @@ TOOLS = [
     },
     {
         "name": "sf_delete_demand",
-        "description": "删需求卡（误派生清理）：未流转（derived）可删；已流转/有归档报告是结算链凭证，"
-                       "须 force=true 知情越过并连带删报告。删除记台账。返回 {ok,demand,status_at_delete,report_deleted,ledger_event}。",
+        "description": "【人专属】删需求卡（误派生清理）：未流转（derived）可删；已流转/有归档报告是结算链凭证，"
+                       "须 force=true 知情越过并连带删报告。智能体令牌会被服务端 403 HUMAN_ONLY 拒绝，人在控制台或本机 CLI 执行。"
+                       "返回 {ok,demand,status_at_delete,report_deleted,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
             "demand_id": _p("demand_id", "需求卡编号 DM-xxx"),
             "force": _p("force", "已流转/有报告时知情越过（默认拒绝）"),
         }, "required": ["demand_id"]},
-        "annotate": "write",
+        "annotate": "human",
         "args": lambda kw: ["--project", kw.get("project") or "default",
                             "delete-demand", "--demand", kw["demand_id"],
                             "--confirm", kw["demand_id"]]
@@ -492,8 +518,150 @@ TOOLS = [
         "args": lambda kw: _cli_args(["delete-persona"],
                       {"project": ["--project"], "persona_id": ["--persona-id"],
                        "force": ["--force"]}, kw),
+        "annotate": "human",
+    },
+    # ---------- 智能体元工具（不进能力组；任何有效令牌 / 本机均可调用）
+    {
+        "name": "sf_whoami",
+        "description": "确认当前身份与权限：返回 {kind:agent|admin|anonymous, "
+                       "agent{agent_id,name,role,scopes}, projects, allowed_tools}。"
+                       "接入第一步先调它（配合 sf_contract），不要凭记忆猜权限。只读。",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotate": "read",
+        "args": None,  # 元工具：仅 HTTP
+        "http": ("GET", "/api/whoami", lambda kw: (None, None)),
+    },
+    {
+        "name": "sf_get_prompt",
+        "description": "拉取提示词模板（项目覆盖优先于内置默认）：返回 {role, source, version, md, "
+                       "variables, history}。角色缺省取令牌对应智能体的角色；模板变量（{{project}} 等）"
+                       "由接入包渲染，这里返回可编辑原文。只读。",
+        "inputSchema": {"type": "object", "properties": {
+            "role": _p("role", "角色 key：scene_manage/demand_flow/dev/eval/custom（缺省取智能体自身角色）"),
+            "project": _p("project", "项目名，缺省 SF_PROJECT 或 default"),
+        }},
+        "annotate": "read",
+        "args": None,  # 元工具：仅 HTTP
+        "http": ("GET", "/api/prompts",
+                 lambda kw: ({"role": kw.get("role") or "", "project": kw.get("project") or DEFAULT_PROJECT}, None)),
+    },
+    {
+        "name": "sf_heartbeat",
+        "description": "运行心跳：登记/刷新一次 run（运行轨迹可在控制台「智能体→运行监控」查看）。"
+                       "run_id 缺省用启动时注入的 SF_RUN_ID；可报 status=running/completed/failed 与 note。"
+                       "返回 {ok, run_id}。",
+        "inputSchema": {"type": "object", "properties": {
+            "run_id": _p("run_id", "运行 id（缺省用 SF_RUN_ID 环境注入值）"),
+            "note": _p("note", "备注（可选），如“已完成首批 5 个场景提案”"),
+            "status": {"type": "string", "enum": ["running", "completed", "failed"],
+                       "description": "运行状态（可选）"},
+            "project": _p("project", "项目名（可选）"),
+        }},
+        "annotate": "write",
+        "args": None,  # 元工具：仅 HTTP
+        "http": ("POST", "/api/run-heartbeat",
+                 lambda kw: (None, {"run_id": kw.get("run_id") or RUN_ID,
+                                    "note": kw.get("note"), "status": kw.get("status"),
+                                    "project": kw.get("project") or DEFAULT_PROJECT})),
     },
 ]
+
+
+# ---------------------------------------------------------------- 工具 ↔ HTTP 映射表
+# 设计文档 §5.4：tool → (method, path, 参数构造)；构造器返回 (query, body)。
+# 注意 MCP 参数名与 HTTP 参数名的差异（如 scenario_id → query 参数 scenario）。
+
+def _pj(kw):
+    return str(kw.get("project") or DEFAULT_PROJECT or "default")
+
+
+def _pick(kw, **fields):
+    """拾取非空字段：如 _pick(kw, status='status', limit='limit')。"""
+    out = {}
+    for dst, src in fields.items():
+        v = kw.get(src)
+        if v is not None and v != "":
+            out[dst] = v
+    return out
+
+
+def _g(path, qfields=None, qbuilder=None):
+    """GET 端点简写：query 里永远带 project。"""
+    def build(kw):
+        q = {"project": _pj(kw)}
+        if qbuilder:
+            q.update(qbuilder(kw))
+        q.update({k: v for k, v in (qfields or {}).items() if kw.get(v) not in (None, "")})
+        return q, None
+    return build
+
+
+def _p_post(path, bfields):
+    """POST 端点简写：body 里带 project + 映射字段（值映射恒等）。"""
+    def build(kw):
+        body = {"project": _pj(kw)}
+        for src, dst in bfields.items():
+            v = kw.get(src)
+            if v is not None and v != "":
+                body[dst] = v
+        return None, body
+    return build
+
+
+TOOL_HTTP = {
+    "sf_contract": ("GET", "/openapi.json", lambda kw: (None, None)),
+    "sf_enums": ("GET", "/api/enums", lambda kw: (None, None)),
+    "sf_projects": ("GET", "/api/projects", lambda kw: (None, None)),
+    "sf_new_project": ("POST", "/api/new-project", _p_post("/api/new-project", {"name": "name"})),
+    "sf_rename_project": ("POST", "/api/rename-project", _p_post("/api/rename-project", {"old": "old", "new": "new"})),
+    "sf_delete_project": ("POST", "/api/delete-project", _p_post("/api/delete-project", {"name": "name", "confirm": "confirm"})),
+    "sf_stats": ("GET", "/api/stats", _g("/api/stats")),
+    "sf_check": ("GET", "/api/check", _g("/api/check")),
+    "sf_list_scenarios": ("GET", "/api/scenarios", _g("/api/scenarios",
+        qbuilder=lambda kw: _pick(kw, status="status", limit="limit", offset="offset"))),
+    "sf_scenario_detail": ("GET", "/api/scenario-detail", _g("/api/scenario-detail",
+        qbuilder=lambda kw: {"scenario": kw.get("scenario_id")})),
+    "sf_demand_detail": ("GET", "/api/demand-detail", _g("/api/demand-detail",
+        qbuilder=lambda kw: {"demand": kw.get("demand_id")})),
+    "sf_personas": ("GET", "/api/personas", _g("/api/personas")),
+    "sf_grid": ("GET", "/api/grid", _g("/api/grid")),
+    "sf_suite_detail": ("GET", "/api/suite-detail", _g("/api/suite-detail",
+        qbuilder=lambda kw: {"suite": kw.get("suite_id")})),
+    "sf_ledger": ("GET", "/api/ledger", _g("/api/ledger",
+        qbuilder=lambda kw: _pick(kw, limit="limit", offset="offset"))),
+    "sf_pending": ("GET", "/api/pending", _g("/api/pending")),
+    "sf_demands": ("GET", "/api/demands", _g("/api/demands")),
+    "sf_reports": ("GET", "/api/reports", _g("/api/reports",
+        qbuilder=lambda kw: {"demand": kw.get("demand_id")} if kw.get("demand_id") else {})),
+    "sf_rubrics": ("GET", "/api/rubrics", _g("/api/rubrics")),
+    "sf_propose": ("POST", "/api/propose", lambda kw: (
+        None, {**kw.get("payload", {}), "project": _pj(kw),
+               **({"client_ref": kw["client_ref"]} if kw.get("client_ref") and not kw.get("payload", {}).get("client_ref") else {})})),
+    "sf_approve": ("POST", "/api/approve", _p_post("/api/approve", {"pr_id": "pr_id"})),
+    "sf_reject": ("POST", "/api/reject", _p_post("/api/reject", {"pr_id": "pr_id", "reason": "reason"})),
+    "sf_build_suite": ("POST", "/api/build-suite", _p_post("/api/build-suite",
+        {"iteration_ref": "iteration_ref", "client_ref": "client_ref"})),
+    "sf_custom_suite": ("POST", "/api/custom-suite", _p_post("/api/custom-suite",
+        {"scenario_ids": "scenario_ids", "iteration_ref": "iteration_ref",
+         "note": "note", "client_ref": "client_ref"})),
+    "sf_derive": ("POST", "/api/derive", _p_post("/api/derive", {"suite_id": "suite_id", "client_ref": "client_ref"})),
+    "sf_demand_status": ("POST", "/api/demand-status", _p_post("/api/demand-status",
+        {"demand_id": "demand_id", "to": "to", "actor": "actor"})),
+    "sf_report": ("POST", "/api/report", _p_post("/api/report",
+        {"demand_id": "demand_id", "scenario_id": "scenario_id", "actor": "actor", "evidence": "evidence"})),
+    "sf_delete_demand": ("POST", "/api/delete-demand", _p_post("/api/delete-demand",
+        {"demand_id": "demand_id", "force": "force"})),
+    "sf_close_suite": ("POST", "/api/close-suite", _p_post("/api/close-suite",
+        {"suite_id": "suite_id", "note": "note"})),
+    "sf_add_persona": ("POST", "/api/add-persona", _p_post("/api/add-persona",
+        {"name": "name", "anchor": "anchor", "negative": "negative"})),
+    "sf_update_persona": ("POST", "/api/update-persona", _p_post("/api/update-persona",
+        {"persona_id": "persona_id", "name": "name", "anchor": "anchor", "negative": "negative"})),
+    "sf_delete_persona": ("POST", "/api/delete-persona", _p_post("/api/delete-persona",
+        {"persona_id": "persona_id", "force": "force"})),
+    "sf_set_grid": ("POST", "/api/set-grid", _p_post("/api/set-grid", {"tasks": "tasks"})),
+    "sf_init_rubric": ("POST", "/api/init-rubric", _p_post("/api/init-rubric", {})),
+}
 
 
 # ---------------------------------------------------------------- MCP 执行层
@@ -512,7 +680,7 @@ def parse_sferr(stderr):
 
 
 def run_forge(args_list):
-    """调 forge.py，返回结构化输出（ok/result 或 ok/error{code,message,details}）。"""
+    """调 forge.py（本机 CLI 模式），返回结构化输出。"""
     try:
         proc = subprocess.run([sys.executable, str(FORGE)] + args_list,
                               capture_output=True, text=True, timeout=60)
@@ -534,6 +702,72 @@ def run_forge(args_list):
     except (json.JSONDecodeError, ValueError):
         msg = (proc.stderr.strip().replace(ERR_PREFIX, "") or out or "forge.py 执行失败")[:800]
         return {"ok": False, "error": {"code": "UNKNOWN", "message": msg, "details": {}}}
+
+
+def http_call(method, path, query=None, body=None):
+    """HTTP 网关调用（设计 §5.4）：urllib.request，60s 超时；错误码原样透传。
+
+    统一带 X-SF-Via: mcp（服务端事件日志 via 字段）；令牌不打印。"""
+    url = SERVER_URL + path
+    if query:
+        qs = {k: v for k, v in query.items() if v is not None and v != ""}
+        if qs:
+            url += "?" + urllib.parse.urlencode(qs)
+    headers = {"X-SF-Via": "mcp", "X-SF-Client": f"mcp-server/{C.VERSION}"}
+    if AGENT_TOKEN:
+        headers["Authorization"] = "Bearer " + AGENT_TOKEN
+    if RUN_ID:
+        headers["X-SF-Run-Id"] = RUN_ID
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            ebody = json.loads(e.read().decode("utf-8"))
+        except Exception:
+            ebody = {}
+        err = ebody.get("error") or {}
+        details = dict(err.get("details") or {})
+        details.setdefault("http_status", e.code)
+        return {"ok": False, "error": {"code": err.get("code") or "UNKNOWN",
+                                       "message": err.get("message") or f"HTTP {e.code}",
+                                       "details": details}}
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        code = "TIMEOUT" if "timed out" in str(e).lower() else "UNAVAILABLE"
+        return {"ok": False, "error": {
+            "code": code,
+            "message": f"服务不可达 {SERVER_URL}（{e}）",
+            "details": {"hint": "确认 scripts/server.py 已启动、SF_SERVER_URL 正确；"
+                                 "或设 SF_LEGACY_CLI=1 回退本机 CLI 模式"}}}
+    if isinstance(payload, dict) and payload.get("error"):
+        return {"ok": False, "error": payload["error"]}
+    return {"ok": True, "result": payload}
+
+
+def http_for(name):
+    """工具 → (method, path, builder)；元工具直接建在 TOOLS 条目里。"""
+    tool = tool_for(name)
+    if tool and tool.get("http"):
+        return tool["http"]
+    return TOOL_HTTP.get(name)
+
+
+def run_tool_http(name, kwargs):
+    """HTTP 网关执行一个工具。"""
+    method, path, build = http_for(name)
+    query, body = build(kwargs)
+    if body:
+        body = {k: v for k, v in body.items() if v is not None}
+    if name == "sf_heartbeat" and not (body or {}).get("run_id"):
+        return {"ok": False, "error": {"code": "VALIDATION",
+                                       "message": "心跳缺 run_id：传参数或设 SF_RUN_ID 环境变量",
+                                       "details": {}}}
+    return http_call(method, path, query, body)
 
 
 def tool_result(payload):
@@ -591,11 +825,15 @@ def handle_tools_call(params):
         return {"jsonrpc": "2.0", "id": params.get("_id"),
                 "error": {"code": -32602, "message": "；".join(type_errors)}}
     try:
-        args = tool["args"](kwargs)
+        if tool.get("http") or (USE_HTTP and TOOL_HTTP.get(name)):
+            # HTTP 网关路径（元工具始终走 HTTP；配令牌时全部工具走 HTTP）
+            result = run_tool_http(name, kwargs)
+        else:
+            # 本机 CLI 路径（legacy）
+            result = run_forge(tool["args"](kwargs))
     except KeyError as e:
         return {"jsonrpc": "2.0", "id": params.get("_id"),
                 "error": {"code": -32602, "message": f"参数构造失败：{e}"}}
-    result = run_forge(args)
     return {"jsonrpc": "2.0", "id": params.get("_id"), "result": tool_result(result)}
 
 
@@ -605,7 +843,7 @@ def handle_request(req):
     if method == "initialize":
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": {}, "prompts": {}},
             "serverInfo": {"name": "scenario-forge", "version": C.VERSION},
         }}
     if method == "notifications/initialized":
@@ -626,6 +864,26 @@ def handle_request(req):
         params = dict(req.get("params", {}))
         params["_id"] = rid
         return handle_tools_call(params)
+    if method == "prompts/list":
+        names = {"scene_manage": "场景管理智能体", "demand_flow": "需求发生智能体",
+                 "dev": "开发智能体", "eval": "评估智能体", "custom": "自定义智能体"}
+        return {"jsonrpc": "2.0", "id": rid, "result": {"prompts": [
+            {"name": f"role:{r}", "description": f"{names.get(r, r)}提示词模板（项目覆盖优先；变量未渲染）"}
+            for r in PR.ROLE_ORDER]}}
+    if method == "prompts/get":
+        name = (req.get("params") or {}).get("name", "")
+        role = name[len("role:"):] if name.startswith("role:") else name
+        if role not in PR.ROLE_ORDER:
+            return {"jsonrpc": "2.0", "id": rid,
+                    "error": {"code": -32602,
+                               "message": f"未知提示词 {name}（可用：role:{',role:'.join(PR.ROLE_ORDER)}）"}}
+        args = (req.get("params") or {}).get("arguments") or {}
+        res = http_call("GET", "/api/prompts",
+                        {"role": role, "project": args.get("project") or DEFAULT_PROJECT})
+        md = res.get("result", {}).get("md", "") if res.get("ok") else (res.get("error") or {}).get("message", "")
+        return {"jsonrpc": "2.0", "id": rid, "result": {
+            "description": f"role:{role} 提示词模板",
+            "messages": [{"role": "user", "content": {"type": "text", "text": md}}]}}
     if rid is not None:
         return {"jsonrpc": "2.0", "id": rid,
                 "error": {"code": -32601, "message": f"未知方法 {method}"}}
@@ -633,6 +891,18 @@ def handle_request(req):
 
 
 def main():
+    # 启动横幅：模式说明（不打印令牌）
+    _legacy_warn = ("SF_LEGACY_CLI=1 已启用：走本机 CLI 直连（管理员通道，不经服务端鉴权/日志），仅限调试。"
+                    if LEGACY_CLI else
+                    "未设 SF_AGENT_TOKEN：走本机 CLI 直连（管理员通道）。"
+                    "智能体接入请在环境配置 SF_AGENT_TOKEN 走 HTTP 网关。")
+    if USE_HTTP:
+        sys.stderr.write(f"[mcp-server] HTTP 网关模式 → {SERVER_URL}（SF_AGENT_TOKEN 已配置）"
+                         + (f"，项目缺省 {DEFAULT_PROJECT}" if DEFAULT_PROJECT else "")
+                         + (f"，run {RUN_ID}" if RUN_ID else "") + "\n")
+    else:
+        sys.stderr.write(f"[mcp-server] {_legacy_warn}\n")
+    sys.stderr.flush()
     # stdio JSON-RPC：逐行读请求，逐行回响应
     for line in sys.stdin:
         line = line.strip()

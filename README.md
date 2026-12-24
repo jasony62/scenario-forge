@@ -18,7 +18,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 47 + server 20 + mcp 13 + contract 9 = 89）
+# 4. 全量单元测试（forge 57 + server 21 + agents 13 + mcp 13 + contract 9 = 113）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -37,11 +37,12 @@ python3 scripts/acceptance.py --project default
 | 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（59 项），验证「能跑通」 |
 | CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op、组卷规则、需求卡状态机、评估回写、stats/check、结构化错误码、幂等/分页、错误分支 |
 | HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、台账分页 |
-| MCP 协议 | tests/test_mcp.py | 握手/ping、27 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
-| 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具、落盘 api-schema.json 与代码同源（防漂移） |
+| MCP 协议 | tests/test_mcp.py | 握手/ping、37 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
+| 智能体接入 | tests/test_agents.py | 令牌签发/落盘无明文、HUMAN_ONLY 硬拦（含手改注册表）、scope 矩阵、过期/停用/轮换、--token 会话配对、事件日志与轮转、提示词版本、MCP 映射快照 |
+| 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具（元工具单独对账）、落盘 api-schema.json 与代码同源（防漂移） |
 | 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，18 项 |
 
-统一入口 `python3 tests/run_tests.py`（89 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（113 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -66,10 +67,16 @@ curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true
 |---|---|---|
 | MISSING_FIELD | 400 | 缺必填，`details.missing` 列缺失项 |
 | VALIDATION | 400 | 格式或业务规则不通过 |
+| UNAUTHORIZED | 401 | 未提供凭据或凭据无效：令牌缺失/停用/过期/轮换后失效 |
+| FORBIDDEN_SCOPE | 403 | 智能体越权：目标项目不在 scope，或能力组未授予（details 带允许列表） |
+| HUMAN_ONLY | 403 | 人专属操作（审批、删库类），任何令牌均不可调用 |
 | NOT_FOUND | 404 | 项目/场景/提案/需求卡/场景集不存在 |
 | CONFLICT | 409 | 重复提交/重复批准/已终态/被引用不可删 |
 | TIMEOUT | 504 | forge 超时 |
 | UNKNOWN | 500 | 未分类 |
+
+**人专属硬拦**：approve / reject / delete-project / delete-persona / delete-demand
+任何令牌均不可调用（403 HUMAN_ONLY）；admin 能力组永不对智能体开放。
 
 **幂等**：`propose` 带 `client_ref`、`build-suite` 带 `client_ref`，同键重试返回已有记录（`duplicate:true`）；`derive` 对已消费场景集重复调用返回既有需求卡。
 
@@ -77,47 +84,68 @@ curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true
 
 **写响应可回溯**：所有写命令回传 `ledger_event`（台账事件 id），`propose` 回传 `pr_id` 与 `approval_required`（auto/human）及 `next` 提示。
 
-**部署边界**：默认仅本地回环、无鉴权。跨进程/容器接入：`--token T`（须带 `X-SF-Token`，此模式控制台不可直连）、`--cors`（开放跨源）。响应带 `X-Request-Id` 与 `X-SF-Version`。
+**部署边界与鉴权**：默认本地回环无鉴权。开启 `--token T` 后：管理员凭据
+`X-SF-Token` 头，或控制台经 `POST /api/session/pair` 配对获得 12h 会话 Cookie
+（HttpOnly/SameSite=Strict，POST 须同源）；智能体凭据 `Bearer sfk_…` 或
+`X-SF-Agent-Token`，按「项目 × 能力组」scope 授权。智能体与运行监控在控制台
+「智能体」页签管理（权限与令牌 / 接入包 / 提示词 / 运行监控）。注意：本方案是
+**协作约束，不是多租户强隔离**——给不可信方部署须收权（--token、MCP 只走
+HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version`。
 
 **长操作**：不提供异步任务接口——本地回环 + 单项目数据量小，同步超时 HTTP 30s / MCP 60s，超时返回 `TIMEOUT`，批量操作请拆分。
 
 ## MCP 接入
 
-外部智能体经标准 MCP（Model Context Protocol）协议接入，取代「记命令行再 shell 调用」：
+外部智能体经标准 MCP（Model Context Protocol）协议接入（取代「记命令行再 shell 调用」）。两种执行模式：
+
+- **HTTP 网关模式（推荐）**：配置 `SF_AGENT_TOKEN`（`sfk_…` 智能体令牌）后自动启用，所有调用经 server.py 统一鉴权（项目×能力组 scope）并记调用日志与运行轨迹。环境变量：`SF_SERVER_URL`（默认 http://127.0.0.1:8765）、`SF_PROJECT`、`SF_RUN_ID`（选填）。
+- **本机 CLI 模式**：未设令牌时向后兼容，直连 forge.py（管理员/调试通道）；`SF_LEGACY_CLI=1` 强制。
 
 ```json
 {
   "mcpServers": {
     "scenario-forge": {
       "command": "python3",
-      "args": ["/path/to/scenario-forge/scripts/mcp-server.py"]
+      "args": ["/path/to/scenario-forge/scripts/mcp-server.py"],
+      "env": {
+        "SF_SERVER_URL": "http://127.0.0.1:8765",
+        "SF_AGENT_TOKEN": "sfk_...（控制台「智能体→权限与令牌」创建后填入）",
+        "SF_PROJECT": "default"
+      }
     }
   }
 }
 ```
 
-27 个工具（`sf_` 前缀），协议为 stdio JSON-RPC（零依赖手写）。返回结构：
+37 个工具（`sf_` 前缀，34 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写），
+另实现 MCP 标准 `prompts/list` / `prompts/get`（拉取角色提示词）。返回结构：
 `result.content[0].text`（JSON 字符串，兼容旧客户端）+ `result.structuredContent`（解析后结构）
-+ `result.isError`（forge 失败时为 true）。
++ `result.isError`（失败时为 true，错误码与 HTTP 一致原样透传）。
 
 | 分组 | 工具 |
 |---|---|
 | 自省（接入第一步） | sf_contract（完整契约）/ sf_enums（枚举+状态机） |
-| 只读（11） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_personas / sf_grid / sf_suite_detail / sf_ledger / sf_pending / sf_demands |
-| 初始化写入 | sf_new_project / sf_rename_project / sf_add_persona / sf_set_grid / sf_init_rubric |
-| 提案线 | sf_propose（七种 op）/ sf_approve / sf_reject |
-| 循环驱动 | sf_build_suite / sf_derive / sf_demand_status / sf_report / sf_close_suite |
-| 高影响（标注需人授权） | sf_approve / sf_reject / sf_delete_project |
+| 只读（read 组，16） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_demand_detail / sf_personas / sf_grid / sf_suite_detail / sf_ledger / sf_pending / sf_demands / sf_reports / sf_rubrics … |
+| 初始化写入（scenario_edit 组） | sf_add_persona / sf_update_persona / sf_set_grid / sf_init_rubric / sf_propose |
+| 组卷关卷（suite 组） | sf_build_suite / sf_custom_suite / sf_close_suite |
+| 需求卡流转（demand 组） | sf_derive / sf_demand_status |
+| 评估回写（eval 组） | sf_report |
+| 人专属（403 HUMAN_ONLY，仅本机/控制台） | sf_approve / sf_reject / sf_delete_demand / sf_delete_persona / sf_delete_project |
+| 智能体元工具（任何有效令牌） | sf_whoami（身份与权限自检）/ sf_get_prompt（拉提示词）/ sf_heartbeat（运行心跳） |
 
-权限模型与 CLI 一致：approve / reject / delete-project 三个高影响操作在工具描述里
-明确标注；`sf_propose` 是智能体与人的统一提案入口；参数白名单校验防注入
-（schema 外字段直接拒绝）。工具调用全部转接 forge.py，不重复实现业务逻辑。
+权限执行在服务端（不在工具层）：HTTP 网关模式下按令牌的「项目 × 能力组」scope
+放行/拒绝（403 带允许列表）；台账与执行者上下文（actor_id/actor_name/run_id/via）
+由服务端注入，智能体不可自报。
 
 ## 目录结构
 
 ```
 scenario-forge/
   projects/                # 多项目容器，每项目数据完全隔离
+    _agents.json           # 智能体注册表（全局；token 只存 sha256）
+    _agent_events.jsonl    # 智能体调用日志（含被拒；2MB 轮转保留 1 份）
+    _agent_prompts.json    # 角色提示词（项目覆盖 + 版本历史）
+    _runs.json             # 运行轨迹（run_id 心跳，保留 200 条）
     default/               # 默认项目 = scenario-forge 仓库自身（自举）
       grid.json            # 坐标网格：画像轴 × 任务轴，cells 记录每格场景
       suite-rules.json     # 组卷规则（配比/覆盖/失败优先/规模上限），改版须记版本
@@ -126,19 +154,27 @@ scenario-forge/
       suites/              # 场景集 SUITE-YYYYMMDD-NN：一次迭代的冻结输入
       tasks/               # 需求卡 DM-*.json：需求发生智能体的产物
       pending/             # 待审提案 PR-xxxx.json：智能体写，人批准/驳回
-      ledger.jsonl         # 台账：审计事实源（追加写，不改历史）
+      ledger.jsonl         # 台账：审计事实源（追加写，不改历史；含 actor 执行者字段）
   scripts/
     forge.py               # 确定性操作脚本——提案提交与活库写入唯一入口
-    contract.py            # 接入契约单点：端点/枚举/错误码/状态机/能力矩阵
-    server.py              # 本地薄服务：托管控制台 + JSON API（subprocess 调 forge）
-    mcp-server.py          # MCP stdio 服务（27 工具，subprocess 调 forge）
+    contract.py            # 接入契约单点：端点/枚举/错误码/状态机/能力矩阵/能力组/角色预设
+    agents.py              # 智能体注册表与令牌管理（签发/轮换/停用/统计）
+    prompts.py             # 角色提示词模板（内置默认 + 项目覆盖 + 版本历史）
+    server.py              # 本地薄服务：托管控制台 + JSON API + 鉴权中间件/事件日志/运行监控
+    mcp-server.py          # MCP stdio 服务（37 工具；HTTP 网关或本机 CLI 双模式）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
-  tests/                   # 89 用例：forge / server / mcp / contract
+  tests/                   # 113 用例：forge / server / agents / mcp / contract
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
   web/
-    console.html           # Web 控制台（单文件，原生 JS）
+    console.html           # Web 控制台外壳（静态结构与挂载点，原生 ES 模块入口）
+    styles/                # 样式分层：tokens 设计令牌 / base 布局 / components 组件 / views 视图
+    js/
+      main.js              # 入口：项目切换、面板路由（含二级子页 hash）、全局动作装配
+      core/                # 基础设施：api（含 401 配对）/ dom / modal / toast / router / actions / meta / draft / pagination / labels
+      views/               # 8 个面板视图：overview / grid / scenarios / pending / suites / demands / ledger / agents（四子页）
+      features/            # 跨视图弹窗与动作：场景/场景集/需求卡详情、场景提案表单、评估报告表单
 ```
 
 业务逻辑只在 `forge.py` 一处实现；`server.py` 是转接壳，所有 API 经
@@ -256,5 +292,10 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
 - v0.7：智能体接入友好性整改——契约单点（contract.py + OpenAPI + docs/api-schema.json）、
   三端能力对齐（HTTP 补 check/demand-status/close-suite；MCP 补 6 读/管理 + 2 自省）、
   结构化错误码、幂等键、分页、写响应回传台账事件 id、健康/能力自省端点、token/CORS 边界
+- v0.9：前端 ES 模块化拆分（core/views/features）；静态资源由服务托管；自选场景清单人工特卷（custom-suite 三端联动）
+- v0.10.0：智能体接入与运行监控——控制台新增「智能体」页签（权限与令牌/接入包/提示词/运行监控四子页）；
+  统一鉴权中间件（管理员头/会话 Cookie/智能体令牌 sfk_…，项目×能力组 scope，人专属硬拦 403 HUMAN_ONLY）；
+  MCP HTTP 网关化（SF_AGENT_TOKEN，37 工具 + prompts/* 标准）；台账/提案/报告/流转注入执行者上下文（SF_ACTOR_JSON）；
+  调用日志与运行轨迹（events.jsonl / runs.json）；角色提示词版本化（内置默认 + 项目覆盖 + 历史十版）
 
 > AI生成

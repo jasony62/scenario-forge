@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.9.2"
+VERSION = "0.10.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0"
 
@@ -21,6 +21,9 @@ ERROR_CODES = {
     "VALIDATION": {"http": 400, "desc": "参数格式或业务规则校验未通过，details 给出修正提示"},
     "NOT_FOUND": {"http": 404, "desc": "项目/场景/提案/需求卡/场景集/路径不存在"},
     "CONFLICT": {"http": 409, "desc": "状态冲突：重复提交、重复批准、已终态、被引用不可删"},
+    "UNAUTHORIZED": {"http": 401, "desc": "未提供凭据或凭据无效：令牌缺失/停用/过期/轮换后失效；开启 --token 时无凭据访问"},
+    "FORBIDDEN_SCOPE": {"http": 403, "desc": "智能体越权：目标项目不在其 scope，或工具所属能力组未被授予（details 给出 project/allowed）"},
+    "HUMAN_ONLY": {"http": 403, "desc": "人专属操作（审批、删除项目/画像/需求卡），任何令牌均不可调用，须人在控制台执行"},
     "TIMEOUT": {"http": 504, "desc": "forge 子进程超时（批量操作建议拆小）"},
     "UNKNOWN": {"http": 500, "desc": "未分类内部错误"},
 }
@@ -298,6 +301,183 @@ CAPABILITIES = [
     ("enums", "enums", "GET /api/enums", "sf_enums"),
 ]
 
+# ---------------------------------------------------------------- 智能体能力组
+# 能力组 → 工具集合：智能体令牌按「项目 × 能力组」授权（scopes）
+TOOL_GROUPS = {
+    "read": [
+        "sf_contract", "sf_enums", "sf_projects", "sf_stats", "sf_check",
+        "sf_list_scenarios", "sf_scenario_detail", "sf_demand_detail",
+        "sf_personas", "sf_grid", "sf_suite_detail", "sf_ledger",
+        "sf_pending", "sf_demands", "sf_reports", "sf_rubrics",
+    ],
+    "scenario_edit": [
+        "sf_propose", "sf_add_persona", "sf_set_grid", "sf_init_rubric",
+        "sf_update_persona",
+    ],
+    "suite": ["sf_build_suite", "sf_custom_suite", "sf_close_suite"],
+    "demand": ["sf_derive", "sf_demand_status"],
+    "eval": ["sf_report"],
+    # admin 组永不对智能体开放（人专属；含 sf_delete_demand/sf_delete_persona 删库类）
+    "admin": [
+        "sf_new_project", "sf_rename_project", "sf_delete_project",
+        "sf_approve", "sf_reject", "sf_delete_demand", "sf_delete_persona",
+    ],
+}
+GROUP_ORDER = ["read", "scenario_edit", "suite", "demand", "eval", "admin"]
+
+# 人专属工具硬拦（即使有人手改注册表写入 admin scope，服务端也拒绝智能体调用）
+HUMAN_ONLY_TOOLS = {
+    "sf_approve", "sf_reject", "sf_delete_project",
+    "sf_delete_persona", "sf_delete_demand",
+}
+
+# 工具 → 能力组（反向索引）
+TOOL_TO_GROUP = {t: g for g, ts in TOOL_GROUPS.items() for t in ts}
+
+# 角色预设：创建智能体时的默认能力组模板
+ROLE_PRESETS = {
+    "scene_manage": {"name": "场景管理智能体",
+                     "groups": ["read", "scenario_edit", "suite"],
+                     "desc": "写提案、初始化坐标网格、组卷与关轮"},
+    "demand_flow": {"name": "需求发生智能体",
+                    "groups": ["read", "demand"],
+                    "desc": "消费场景集派生需求卡"},
+    "dev": {"name": "开发智能体",
+            "groups": ["read", "demand"],
+            "desc": "领取/交付需求卡，读场景与报告"},
+    "eval": {"name": "评估智能体",
+             "groups": ["read", "eval"],
+             "desc": "提交卷级评估报告"},
+    "custom": {"name": "自定义",
+               "groups": [],
+               "desc": "不绑定模板提示词，手工勾选能力组"},
+}
+
+# 智能体自身元工具（不进能力组，任何有效令牌/本机均可调用）
+AGENT_META_TOOLS = {"sf_whoami", "sf_get_prompt", "sf_heartbeat"}
+
+# 一致性断言：能力矩阵的全部 MCP 工具必须恰被 TOOL_GROUPS 覆盖一次
+def _assert_groups_cover():
+    mcp_tools = [row[3] for row in CAPABILITIES if row[3]]
+    grouped = [t for ts in TOOL_GROUPS.values() for t in ts]
+    if sorted(mcp_tools) != sorted(grouped):
+        missing = set(mcp_tools) - set(grouped)
+        extra = set(grouped) - set(mcp_tools)
+        raise AssertionError(f"TOOL_GROUPS 与能力矩阵不一致: 缺 {missing} 多 {extra}")
+
+_assert_groups_cover()  # import 即校验，防漂移
+
+AGENT_ENDPOINTS = [
+    {"id": "whoami", "method": "GET", "path": "/api/whoami", "capability": "whoami",
+     "summary": "当前调用者身份（管理员/智能体/匿名）与可用工具",
+     "params": {"query": {}}, "returns": ["kind", "agent", "allowed_tools"],
+     "errors": ["UNAUTHORIZED"]},
+    {"id": "agent-kit", "method": "GET", "path": "/api/agent-kit", "capability": "agent-kit",
+     "summary": "生成接入包：MCP 配置 JSON、渲染后提示词、权限摘要、工具清单",
+     "params": {"query": {"role": {"type": "string", "required": False, "desc": "角色 key，缺省 scene_manage"},
+                          "project": {"type": "string", "required": False}}},
+     "returns": ["role", "mcp_config", "mcp_json", "prompt_md", "rendered_prompt",
+                 "scope_summary", "tool_list", "warnings"],
+     "errors": ["VALIDATION"]},
+    {"id": "agent-activity", "method": "GET", "path": "/api/agent-activity",
+     "capability": "agent-activity",
+     "summary": "智能体调用日志（含越权被拒），支持项目/智能体/状态/时间过滤",
+     "params": {"query": {"project": {"type": "string", "required": False},
+                          "agent_id": {"type": "string", "required": False},
+                          "status": {"type": "string", "required": False},
+                          "since": {"type": "string", "required": False},
+                          "limit": {"type": "integer", "required": False},
+                          "offset": {"type": "integer", "required": False}}},
+     "returns": ["total", "items"], "errors": []},
+    {"id": "session-pair", "method": "POST", "path": "/api/session/pair",
+     "capability": "session-pair",
+     "summary": "管理员配对：校验 --token 令牌并下发 HttpOnly 会话 Cookie",
+     "params": {"body": {"token": {"type": "string", "required": True}}},
+     "returns": ["ok", "expires_at"], "errors": ["UNAUTHORIZED"]},
+    {"id": "session-logout", "method": "POST", "path": "/api/session/logout",
+     "capability": "session-logout",
+     "summary": "退出管理员会话（清 Cookie）",
+     "params": {"body": {}}, "returns": ["ok"], "errors": []},
+    {"id": "prompts", "method": "GET", "path": "/api/prompts", "capability": "prompts",
+     "summary": "取角色提示词模板（项目覆盖优先于内置默认；管理员与智能体均可拉取）",
+     "params": {"query": {"role": {"type": "string", "required": True},
+                          "project": {"type": "string", "required": False}}},
+     "returns": ["role", "source", "version", "md", "variables", "history"],
+     "errors": ["VALIDATION"]},
+    {"id": "run-heartbeat", "method": "POST", "path": "/api/run-heartbeat",
+     "capability": "run-heartbeat",
+     "summary": "运行心跳：登记/刷新一次 run（run_id 由智能体生成并自报）",
+     "params": {"body": {"run_id": {"type": "string", "required": True},
+                         "note": {"type": "string", "required": False},
+                         "status": {"type": "string", "required": False,
+                                    "desc": "running/completed/failed"},
+                         "project": {"type": "string", "required": False}}},
+     "returns": ["ok", "run_id"], "errors": ["UNAUTHORIZED", "MISSING_FIELD", "VALIDATION"]},
+]
+
+# 管理端点（仅管理员会话/头可调；创建/更新/删除/轮换令牌不进能力矩阵）
+AGENT_ADMIN_ENDPOINTS = [
+    {"id": "agents", "method": "GET", "path": "/api/agents", "capability": "agents",
+     "summary": "智能体列表（脱敏，仅 token_prefix）",
+     "params": {"query": {}}, "returns": ["agents"], "errors": []},
+    {"id": "agents-create", "method": "POST", "path": "/api/agents/create",
+     "capability": "agents-create",
+     "summary": "新建智能体并签发令牌（明文仅此次返回）",
+     "params": {"body": {"name": {"type": "string", "required": True},
+                         "role": {"type": "string", "required": True},
+                         "scopes": {"type": "object", "required": True},
+                         "expires_days": {"type": "integer", "required": False},
+                         "notes": {"type": "string", "required": False}}},
+     "returns": ["agent", "token"], "errors": ["VALIDATION", "UNAUTHORIZED", "FORBIDDEN_SCOPE"]},
+    {"id": "agents-update", "method": "POST", "path": "/api/agents/update",
+     "capability": "agents-update",
+     "summary": "更新智能体（改名/改 scope/启停/过期）",
+     "params": {"body": {"agent_id": {"type": "string", "required": True},
+                         "patch": {"type": "object", "required": True}}},
+     "returns": ["agent"], "errors": ["VALIDATION", "NOT_FOUND"]},
+    {"id": "agents-rotate", "method": "POST", "path": "/api/agents/rotate-token",
+     "capability": "agents-rotate",
+     "summary": "轮换令牌（旧令牌立即失效）",
+     "params": {"body": {"agent_id": {"type": "string", "required": True}}},
+     "returns": ["token"], "errors": ["NOT_FOUND"]},
+    {"id": "agents-delete", "method": "POST", "path": "/api/agents/delete",
+     "capability": "agents-delete",
+     "summary": "删除智能体（历史事件保留）",
+     "params": {"body": {"agent_id": {"type": "string", "required": True}}},
+     "returns": ["ok"], "errors": ["NOT_FOUND"]},
+    {"id": "prompts-save", "method": "POST", "path": "/api/prompts/save",
+     "capability": "prompts-save",
+     "summary": "保存提示词新版本（该项目覆盖）",
+     "params": {"body": {"role": {"type": "string", "required": True},
+                         "project": {"type": "string", "required": True},
+                         "md": {"type": "string", "required": True}}},
+     "returns": ["version"], "errors": ["VALIDATION"]},
+    {"id": "prompts-reset", "method": "POST", "path": "/api/prompts/reset",
+     "capability": "prompts-reset",
+     "summary": "恢复该项目为内置默认模板",
+     "params": {"body": {"role": {"type": "string", "required": True},
+                         "project": {"type": "string", "required": True}}},
+     "returns": ["version"], "errors": ["VALIDATION"]},
+    {"id": "agent-kit-test", "method": "POST", "path": "/api/agent-kit/test",
+     "capability": "agent-kit-test",
+     "summary": "测试连接：用指定智能体令牌在服务端内部调用 whoami+contract",
+     "params": {"body": {"agent_id": {"type": "string", "required": True}}},
+     "returns": ["ok", "agent", "server_version", "latency_ms", "allowed_tools",
+                 "prompt_ok", "errors"],
+     "errors": ["NOT_FOUND", "VALIDATION"]},
+    {"id": "runs", "method": "GET", "path": "/api/runs", "capability": "runs",
+     "summary": "运行列表（P2：run_id 关联的任务轨迹）",
+     "params": {"query": {"project": {"type": "string", "required": False},
+                          "agent_id": {"type": "string", "required": False},
+                          "status": {"type": "string", "required": False}}},
+     "returns": ["items"], "errors": []},
+    {"id": "run-detail", "method": "GET", "path": "/api/run-detail",
+     "capability": "run-detail",
+     "summary": "单次运行轨迹（run + 关联事件）",
+     "params": {"query": {"run_id": {"type": "string", "required": True}}},
+     "returns": ["run", "events"], "errors": ["NOT_FOUND"]},
+]
+
 # 端点明细：params 的 query/body 均给出必填与类型，returns 列关键字段
 ENDPOINTS = [
     # ---- 自省与健康
@@ -538,6 +718,10 @@ ENDPOINTS = [
      "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT"]},
 ]
 
+# 智能体接入端点并入总表（鉴权分层见 x-sf-agent-endpoints：
+# AGENT_ENDPOINTS 任何有效凭据可调；AGENT_ADMIN_ENDPOINTS 仅管理员）
+ENDPOINTS = ENDPOINTS + AGENT_ENDPOINTS + AGENT_ADMIN_ENDPOINTS
+
 # ---------------------------------------------------------------- 汇总输出
 
 def _cap_index():
@@ -696,6 +880,13 @@ def openapi(server_base="http://127.0.0.1:8765"):
         "x-sf-proposal-ops": PROPOSAL_OPS,
         "x-sf-proposal-schema": proposal_schema(),
         "x-sf-capabilities": capabilities(),
+        "x-sf-agent-endpoints": {
+            "any_valid_credential": [e["path"] for e in AGENT_ENDPOINTS],
+            "admin_only": [e["path"] for e in AGENT_ADMIN_ENDPOINTS],
+        },
+        "x-sf-tool-groups": TOOL_GROUPS,
+        "x-sf-human-only-tools": sorted(HUMAN_ONLY_TOOLS),
+        "x-sf-role-presets": ROLE_PRESETS,
     }
 
 
@@ -719,7 +910,8 @@ def describe():
         "notes": {
             "idempotency": "写操作接受 client_ref；同键重复提交返回已有记录（duplicate=true）",
             "pagination": "list/ledger 支持 limit/offset，响应带 total/count/truncated",
-            "auth": "默认本地回环无鉴权；启动 --token 后须带 X-SF-Token 头，--cors 开放跨源",
+            "auth": "默认本地回环无鉴权；--token 后管理员用 X-SF-Token 头或 sf_session 会话 Cookie，"
+                     "智能体用 Bearer/X-SF-Agent-Token sfk_…（按项目×能力组授权），人专属操作 403 HUMAN_ONLY",
             "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 "
                      "HTTP 30s / MCP 60s，超时返回 TIMEOUT，建议拆分批量操作",
         },

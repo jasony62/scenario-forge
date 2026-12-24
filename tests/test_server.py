@@ -88,6 +88,24 @@ class TestServerAPI(unittest.TestCase):
         self.assertIn("modal-mask", html)          # 模态框结构在
         self.assertIn("setup-wizard", html)        # 向导在
         self.assertNotIn("prompt(", html)          # 无系统弹窗
+        self.assertIn("/js/main.js", html)          # ES 模块入口
+
+    def test_10b_console_static_assets_served(self):
+        for path, ctype in (
+            ("/styles/tokens.css", "text/css"),
+            ("/styles/components.css", "text/css"),
+            ("/js/main.js", "text/javascript"),
+            ("/js/views/overview.js", "text/javascript"),
+        ):
+            with urllib.request.urlopen(BASE + path, timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn(ctype, r.headers.get("Content-Type", ""))
+                self.assertGreater(len(r.read()), 0)
+        # 目录穿越与未知静态路径拒绝
+        for path in ("/js/../scripts/server.py", "/styles/../console.html", "/js/nope.js"):
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(BASE + path, timeout=5)
+            self.assertIn(cm.exception.code, (400, 404))
 
     # ---- 只读端点
     def test_11_stats_with_project(self):

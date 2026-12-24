@@ -1,0 +1,23 @@
+{
+  "pr_id": "PR-0030",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-24T09:12:14+08:00",
+  "proposed_by": "smoke-mcp-agent",
+  "scenario": {
+    "id": "SC-999",
+    "persona_anchor": "P-001",
+    "task": "冒烟",
+    "expected_outcome": "冒烟",
+    "status": "candidate",
+    "failure_modes": [
+      "x"
+    ],
+    "acceptance_ref": "rubric-v1#D1"
+  },
+  "status": "rejected",
+  "reason": "p0e 冒烟",
+  "client_ref": "p0e-smoke-1",
+  "rejected_at": "2026-12-24T09:12:14+08:00",
+  "rejected_by": "human",
+  "reject_reason": "P0e 冒烟清理"
+}

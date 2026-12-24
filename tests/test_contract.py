@@ -60,13 +60,18 @@ class TestContractConsistency(unittest.TestCase):
         self.assertFalse(missing, f"契约路径 server 未实现: {missing}")
 
     def test_capability_matrix_matches_mcp_tools(self):
-        """能力矩阵声明的能力与 MCP 工具一一对应。"""
+        """能力矩阵声明的能力与 MCP 工具一一对应（元工具另行对账）。"""
         tools = mcp_tool_names()
         for _cap, _cli, _http, mcp in C.CAPABILITIES:
             self.assertIn(mcp, tools, f"契约声明 MCP 工具 {mcp}，但 mcp-server.py 未实现")
-        declared = {c[3] for c in C.CAPABILITIES}
+        declared = {c[3] for c in C.CAPABILITIES} | C.AGENT_META_TOOLS
         ghost = tools - declared
-        self.assertFalse(ghost, f"mcp-server.py 有工具未入能力矩阵: {ghost}")
+        self.assertFalse(ghost, f"mcp-server.py 有工具未入能力矩阵/元工具表: {ghost}")
+        # 元工具不在能力矩阵（不进能力组），但必须已实现且确属 mcp-server 声明集
+        self.assertTrue(C.AGENT_META_TOOLS <= tools,
+                        f"元工具未实现: {C.AGENT_META_TOOLS - tools}")
+        self.assertFalse(C.AGENT_META_TOOLS & {c[3] for c in C.CAPABILITIES},
+                         "元工具不应进入能力矩阵")
 
     def test_capabilities_have_no_gaps(self):
         d = C.capabilities()

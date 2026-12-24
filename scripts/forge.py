@@ -23,6 +23,7 @@ suites/ / tasks/ / ledger.jsonl），项目间完全隔离。
 """
 
 import argparse
+import os
 import json
 import re
 import shutil
@@ -168,8 +169,41 @@ def dump_json(path, obj):
             Path(tmp).unlink()
 
 
+def actor_context():
+    """执行者上下文（服务端注入）：读环境变量 SF_ACTOR_JSON（有就写台账，
+    不传递则不写，不由智能体自报）。返回 dict 或 None。字段见设计文档 §4.6：
+    {actor_type, actor_id, actor_name, run_id, via}（均可选，旧条目缺字段照常读）。"""
+    raw = os.environ.get("SF_ACTOR_JSON", "")
+    if not raw:
+        return None
+    try:
+        ctx = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(ctx, dict):
+        return None
+    allowed = ("actor_type", "actor_id", "actor_name", "run_id", "via")
+    return {k: v for k, v in ctx.items() if k in allowed and v not in (None, "")}
+
+
+def apply_actor(rec):
+    """把执行者上下文并入提案/报告等记录（展示优先 actor_name，保留原有兼容字段）。"""
+    ctx = actor_context()
+    if ctx:
+        rec.update(ctx)
+    return rec
+
+
 def append_ledger(proj, entry):
-    """追加台账（append-only）并为条目分配 event_id（LE-序号），返回该条目。"""
+    """追加台账（append-only）并为条目分配 event_id（LE-序号），返回该条目。
+
+    若环境注入了执行者上下文（SF_ACTOR_JSON，由 server 鉴权层产生），
+    自动并入 actor_* / run_id / via 字段；CLI 直跑无上下文时不写。"""
+    ctx = actor_context()
+    if ctx:
+        proc = {k: v for k, v in ctx.items() if k not in entry or not entry.get(k)}
+        if proc:
+            entry.update(proc)
     proj.ledger.parent.mkdir(parents=True, exist_ok=True)
     seq = 0
     if proj.ledger.exists():
@@ -471,6 +505,7 @@ def cmd_propose(proj, args):
 
     if client_ref:
         pr["client_ref"] = client_ref
+    apply_actor(pr)  # 服务端注入的执行者上下文（actor_id/actor_name/run_id/via，兼容保留 proposed_by）
     dump_json(proj.pending / f"{pr['pr_id']}.json", pr)
     print(json.dumps({"ok": True, "pr_id": pr["pr_id"], "op": op,
                       "status": pr["status"], "duplicate": False,
@@ -493,6 +528,7 @@ def cmd_pending(proj, _args):
         item = {"pr_id": pr["pr_id"], "op": pr["op"],
                 "proposed_at": pr["proposed_at"],
                 "proposed_by": pr.get("proposed_by", ""),
+                "actor_id": pr.get("actor_id", ""), "actor_name": pr.get("actor_name", ""),
                 "reason": pr.get("reason", ""),
                 "scenario_id": pr.get("scenario_id") or pr.get("scenario", {}).get("id")}
         # 审核者要看的实质内容全量带上
@@ -1059,13 +1095,15 @@ def cmd_report(proj, args):
             "avg_total": avg_total, "failed_scenarios": failed,
             "summary": evidence.get("summary", ""),
         }
-        dump_json(proj.reports / f"{report_id}.json", report)
+        dump_json(proj.reports / f"{report_id}.json", apply_actor(report))
         # 报告即流转：delivered → evaluated（重评仅覆盖报告）
         if cur == "delivered":
             card["status"] = "evaluated"
             card.setdefault("history", []).append(
                 {"ts": now_iso(), "from": "delivered", "to": "evaluated",
-                 "actor": actor, "via": "report"})
+                 "actor": actor, "via": "report",
+                 **{k: v for k, v in (actor_context() or {}).items()
+                    if k in ("actor_id", "actor_name", "run_id")}})
             dump_json(path, card)
         # 台账逐场景（recent_failures / 失败优先组卷按 scenario_id + failure_level 读台账）
         for e in evals:
@@ -1379,7 +1417,9 @@ def cmd_demand_status(proj, args):
             {"missing": ["actor"]})
     card["status"] = FLOW[cur]
     card.setdefault("history", []).append(
-        {"ts": now_iso(), "from": cur, "to": FLOW[cur], "actor": args.actor})
+        {"ts": now_iso(), "from": cur, "to": FLOW[cur], "actor": args.actor,
+         **{k: v for k, v in (actor_context() or {}).items()
+            if k in ("actor_id", "actor_name", "run_id")}})
     dump_json(path, card)
     ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
                               "reason": f"demand {args.demand}: {cur} -> {FLOW[cur]} ({args.actor})",
