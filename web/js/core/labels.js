@@ -16,7 +16,8 @@ export const SUITE_CN = { built: '已组卷', consumed: '已消费', closed: '�
 
 export const OP_PROPS_CN = {
   new_scenario: '新建场景', update_scenario: '修改场景', delete_scenario: '删除场景',
-  append_failure_mode: '追加失败模式', status_change: '状态变更', merge_scenarios: '合并场景',
+  append_failure_mode: '追加失败模式', status_change: '状态变更', merge: '合并场景',
+  merge_scenarios: '合并场景', deprecate: '软淘汰',
 };
 
 export const FIELD_CN = {

@@ -90,6 +90,8 @@ select {
   pointer-events: none;
 }
 #toast.show { opacity: 1; }
+#toast.actionable { pointer-events: auto; }
+#toast a { color: #fff; text-decoration: underline; margin-left: 6px; }
 
 #modal-mask {
   display: none;

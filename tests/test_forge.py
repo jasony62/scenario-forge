@@ -360,6 +360,8 @@ class TestSuiteAndDemand(ForgeTestBase):
         # 重复成员禁止
         ids = [m["scenario_id"] for m in members]
         self.assertEqual(len(ids), len(set(ids)))
+        rc, _, err = run("--project", TEST_PROJECT, "close-suite", "--suite", sid)
+        self.assertEqual(rc, 0, err)
 
     def test_build_empty_library_rejected(self):
         run("new-project", "--name", "unittest-empty")
@@ -392,12 +394,15 @@ class TestSuiteAndDemand(ForgeTestBase):
                          "--demand", first, "--actor", "x")
         self.assertNotEqual(rc, 0)
         self.assertIn("终态", err)
+        rc, _, err = run("--project", TEST_PROJECT, "close-suite", "--suite", sid)
+        self.assertEqual(rc, 0, err)
         # 非法跳转拒绝：另建一卷新卡
         rc, out2, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-jump")
         rc, out2, _ = run("--project", TEST_PROJECT, "derive", "--suite", out2["suite_id"])
         rc, _, _ = run("--project", TEST_PROJECT, "demand-status",
                        "--demand", out2["demands"][0], "--to", "evaluated", "--actor", "x")
         self.assertNotEqual(rc, 0)
+        run("--project", TEST_PROJECT, "close-suite", "--suite", out2["suite_id"])
 
     def test_custom_suite_manual_selection(self):
         """人工特卷：自选清单成卷；缺场景拒收；幂等；与规则卷同构可派生。"""
@@ -550,6 +555,7 @@ class TestReportAndStats(ForgeTestBase):
         self.assertEqual(out["demand"]["demand_id"], dm)
         self.assertEqual(out["suite_status"], "consumed")
         self.assertEqual(len(out["report"]["scenario_evals"]), len(evals))
+        run("--project", TEST_PROJECT, "close-suite", "--suite", sid)
 
     def test_demand_delete_layered_guards(self):
         """删卡分层：derived 可删；已流转/有报告须 force 并连带删报告；无确认拒收。"""
@@ -569,6 +575,7 @@ class TestReportAndStats(ForgeTestBase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(out["status_at_delete"], "derived")
         self.assertFalse((PDIR / "tasks" / f"{dm0}.json").exists())
+        run("--project", TEST_PROJECT, "close-suite", "--suite", sid_a)
         # 第二卷：流转+报告后 force 删，连带删报告
         rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-del-b")
         sid_b = out["suite_id"]
@@ -598,6 +605,7 @@ class TestReportAndStats(ForgeTestBase):
                         str([r for r in reasons if "delete" in r]))
         self.assertTrue(any(r.startswith(f"delete demand {dm1}") and "with report" in r
                             for r in reasons))
+        run("--project", TEST_PROJECT, "close-suite", "--suite", sid_b)
 
     def test_report_by_demand_requires_delivered(self):
         rc, out, _ = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-early")
@@ -612,6 +620,7 @@ class TestReportAndStats(ForgeTestBase):
         rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", "DM-19000101-99",
                          "--evidence", json.dumps(ev, ensure_ascii=False))
         self.assertNotEqual(rc, 0)
+        run("--project", TEST_PROJECT, "close-suite", "--suite", sid)
 
     def test_report_writes_and_autoflows_failure(self):
         ev = {"scores": {"D1": 5, "D2": 3, "D3": 4, "D4": 4, "D5": 4},
@@ -838,6 +847,7 @@ class TestAgentAccess(ForgeTestBase):
         self.assertEqual(rc, 0, err)
         self.assertTrue(again["duplicate"])
         self.assertEqual(again["suite_id"], first["suite_id"])
+        run("--project", TEST_PROJECT, "close-suite", "--suite", first["suite_id"])
 
     def test_derive_duplicate_returns_existing(self):
         rc, suite, _ = run("--project", TEST_PROJECT, "build-suite")
@@ -949,6 +959,142 @@ class TestPersonaUpdateDelete(ForgeTestBase):
             self.assertEqual(rc, 0)
             run("--project", TEST_PROJECT, "set-grid",
                 "--tasks", "T1:核心:5,T2:周边:3,T3:边缘:2")  # 恢复
+
+class TestSuiteDedup(unittest.TestCase):
+    """组卷防重：build-suite 策略 A + custom-suite 策略 C。独立临时项目。"""
+
+    PROJECT = "unittest-dedup"
+    PDIR = ROOT / "projects" / PROJECT
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        if cls.PDIR.exists():
+            shutil.rmtree(cls.PDIR)
+        rc, out, err = run("new-project", "--name", cls.PROJECT)
+        assert rc == 0, err
+        rc, out, err = run("--project", cls.PROJECT, "add-persona",
+                           "--name", "防重画像", "--anchor", "防重测试")
+        assert rc == 0, err
+        rc, out, err = run("--project", cls.PROJECT, "set-grid",
+                           "--tasks", "T1:核心:5")
+        assert rc == 0, err
+        for sid in ("SC-901", "SC-902"):
+            rc, out, err = run("--project", cls.PROJECT, "propose", "--json", json.dumps({
+                "op": "new_scenario", "proposed_by": "unittest-dedup",
+                "scenario": {"id": sid, "persona_anchor": "P-001",
+                             "task": f"防重场景 {sid}", "expected_outcome": "x",
+                             "failure_modes": ["y"], "acceptance_ref": "rubric-v1#D1",
+                             "status": "active", "task_axis": "T1"}}, ensure_ascii=False))
+            assert rc == 0, err
+            rc, out2, err = run("--project", cls.PROJECT, "approve", "--pr", out["pr_id"])
+            assert rc == 0, err
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.PDIR, ignore_errors=True)
+
+    @staticmethod
+    def sferr(err):
+        for line in err.splitlines():
+            if line.startswith("[SFERR]"):
+                return json.loads(line[len("[SFERR]"):])
+        raise AssertionError(f"缺少 [SFERR] 行: {err}")
+
+    def suite_files(self):
+        return sorted(p.name for p in (self.PDIR / "suites").glob("SUITE-*.json"))
+
+    def test_build_suite_dedup_and_close_reopen(self):
+        rc, out, err = run("--project", self.PROJECT, "ledger", "--limit", "500")
+        self.assertEqual(rc, 0, err)
+        built_before = sum(1 for e in out["entries"] if e.get("op") == "suite_built")
+        files_before = self.suite_files()
+
+        rc, first, err = run("--project", self.PROJECT, "build-suite")
+        self.assertEqual(rc, 0, err)
+        sid1 = first["suite_id"]
+        fp = first["fingerprint"]
+        files_after_first = self.suite_files()
+        self.assertEqual(len(files_after_first), len(files_before) + 1)
+        rc, led, err = run("--project", self.PROJECT, "ledger", "--limit", "500")
+        built_after_first = sum(1 for e in led["entries"] if e.get("op") == "suite_built")
+        self.assertGreater(built_after_first, built_before)
+
+        # 第二次同成员同规则：409/CONFLICT，details 带既有卷编号/状态/指纹
+        rc, out2, err = run("--project", self.PROJECT, "build-suite")
+        self.assertNotEqual(rc, 0)
+        e = self.sferr(err)
+        self.assertEqual(e["code"], "CONFLICT")
+        self.assertEqual(e["details"]["existing_suite_id"], sid1)
+        self.assertEqual(e["details"]["existing_status"], "built")
+        self.assertEqual(e["details"]["fingerprint"], fp)
+        # 不产生新卷、不写 suite_built 台账事件
+        self.assertEqual(self.suite_files(), files_after_first)
+        rc, led2, err = run("--project", self.PROJECT, "ledger", "--limit", "500")
+        self.assertEqual(
+            sum(1 for x in led2["entries"] if x.get("op") == "suite_built"),
+            built_after_first)
+
+        # 关轮后同成员允许新建（跨轮复测合法）
+        rc, _, err = run("--project", self.PROJECT, "close-suite", "--suite", sid1)
+        self.assertEqual(rc, 0, err)
+        rc, second, err = run("--project", self.PROJECT, "build-suite")
+        self.assertEqual(rc, 0, err)
+        self.assertNotEqual(second["suite_id"], sid1)
+        self.assertEqual(second["fingerprint"], fp)
+        self.assertEqual(second["build_mode"], "rule")
+        run("--project", self.PROJECT, "close-suite", "--suite", second["suite_id"])
+
+    def test_custom_suite_window_confirmation(self):
+        rc, first, err = run("--project", self.PROJECT, "custom-suite",
+                             "--scenario", "SC-901", "--scenario", "SC-902")
+        self.assertEqual(rc, 0, err)
+        sid1 = first["suite_id"]
+        fp = first["fingerprint"]
+        files_after_first = self.suite_files()
+
+        # 30 分钟滑窗内重复提交：确认提示，不直接成卷
+        rc, out2, err = run("--project", self.PROJECT, "custom-suite",
+                            "--scenario", "SC-902", "--scenario", "SC-901")
+        self.assertNotEqual(rc, 0)
+        e = self.sferr(err)
+        self.assertEqual(e["code"], "CONFLICT")
+        self.assertTrue(e["details"].get("confirm_required"))
+        self.assertEqual(e["details"]["existing_suite_id"], sid1)
+        self.assertEqual(e["details"]["fingerprint"], fp)
+        self.assertEqual(e["details"].get("window_minutes"), 30)
+        self.assertEqual(self.suite_files(), files_after_first)
+
+        # confirm 二次确认后放行
+        rc, second, err = run("--project", self.PROJECT, "custom-suite",
+                              "--scenario", "SC-901", "--scenario", "SC-902", "--confirm")
+        self.assertEqual(rc, 0, err)
+        self.assertNotEqual(second["suite_id"], sid1)
+
+        # 带 client_ref 同样视为二次确认（同成员）；同 client_ref 重试仍幂等返回既有卷
+        rc, third, err = run("--project", self.PROJECT, "custom-suite",
+                             "--scenario", "SC-901", "--scenario", "SC-902",
+                             "--client-ref", "dedup-confirm-1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(third["fingerprint"], fp)
+        rc, again, err = run("--project", self.PROJECT, "custom-suite",
+                             "--scenario", "SC-901", "--scenario", "SC-902",
+                             "--client-ref", "dedup-confirm-1")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(again.get("duplicate"))
+        self.assertEqual(again["suite_id"], third["suite_id"])
+
+    def test_build_suite_client_ref_idempotent_open(self):
+        rc, first, err = run("--project", self.PROJECT, "build-suite",
+                             "--client-ref", "dedup-build-idem")
+        self.assertEqual(rc, 0, err)
+        rc, again, err = run("--project", self.PROJECT, "build-suite",
+                             "--client-ref", "dedup-build-idem")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(again.get("duplicate"))
+        self.assertEqual(again["suite_id"], first["suite_id"])
+        run("--project", self.PROJECT, "close-suite", "--suite", first["suite_id"])
 
 
 def cleanup_test_project():

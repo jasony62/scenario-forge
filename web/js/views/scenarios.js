@@ -46,7 +46,8 @@ export async function loadScenarios(params) {
     <td>${esc(s.task)}</td>
     <td title="${esc(s.acceptance_ref)} · 维度全文见网格页「判据集」区块" style="white-space:nowrap">${esc(dimShort(s.acceptance_ref))}</td>
     <td style="white-space:nowrap"><button class="btn" style="padding:3px 10px" data-action="scenario:edit" data-scenario="${esc(s.id)}">改</button>
-        <button class="btn no" style="padding:3px 10px;margin-left:4px" data-action="scenario:delete" data-scenario="${esc(s.id)}">删</button></td></tr>`).join('');
+        <button class="btn" style="padding:3px 10px;margin-left:4px" title="软淘汰：置为已淘汰，保留可查、不可组卷" data-action="scenario:deprecate" data-scenario="${esc(s.id)}">淘</button>
+        ${s.status === 'deprecated' ? '' : `<button class="btn no" style="padding:3px 10px;margin-left:4px" data-action="scenario:delete" data-scenario="${esc(s.id)}">删</button>`}</td></tr>`).join('');
   paginate({ items: filtered, pageKey: 'scenarios',
     render: slice => slice.length
       ? `<table><tr><th>id</th><th>状态</th><th>画像锚点</th><th>任务</th><th>判据</th><th>操作</th></tr>${renderRows(slice)}</table>`

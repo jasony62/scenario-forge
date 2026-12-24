@@ -48,6 +48,8 @@ export async function api(path, opts = {}) {
     const e = j && j.error;
     const err = new Error((e && e.message) || (typeof e === 'string' ? e : '') || r.statusText);
     err.httpStatus = r.status;
+    err.code = (e && e.code) || '';
+    err.details = (e && e.details) || {};
     throw err;
   }
   return j;

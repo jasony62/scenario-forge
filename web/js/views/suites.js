@@ -2,7 +2,7 @@
 import { $, esc } from '../core/dom.js';
 import { api, apiPost } from '../core/api.js';
 import { modal } from '../core/modal.js';
-import { toast } from '../core/toast.js';
+import { toast, toastHtml } from '../core/toast.js';
 import { registerAction } from '../core/actions.js';
 import { STATUS_CN, SUITE_CN } from '../core/labels.js';
 import { navigateTo } from '../core/router.js';
@@ -56,7 +56,16 @@ async function openBuildSuite() {
       toast(`组卷完成：${r.suite_id}（${r.members} 条，画像保底全部满足）`);
     }
     loadSuites();
-  } catch (e) { toast('组卷失败：' + e.message); }
+  } catch (e) {
+    const ex = e.details && e.details.existing_suite_id;
+    if (e.httpStatus === 409 && ex) {
+      toastHtml(`未生成新卷：存在未关闭的等价场景集 <b>${esc(ex)}</b>（状态 ${esc((e.details && e.details.existing_status) || '')}）。` +
+        `<a href="javascript:void(0)" data-action="suite:detail" data-suite="${esc(ex)}">查看既有场景集 →</a>`, 8000);
+      loadSuites();
+    } else {
+      toast('组卷失败：' + e.message);
+    }
+  }
 }
 
 async function openCustomSuite() {
@@ -80,16 +89,26 @@ async function openCustomSuite() {
        <div style="max-height:260px;overflow:auto;border:1px dashed var(--line);border-radius:6px;padding:6px 10px;margin-top:8px">${rows}</div>
        <div style="margin-top:8px">特卷说明（可选）：</div><input type="text" id="cs-note" placeholder="如：专项复测 SC-002 的恢复路径">`,
       { okText: '生成特卷', wide: true,
-        onSubmit: async () => {
-          const picked = [...document.querySelectorAll('.cs-pick:checked')].map(c => c.value);
-          if (!picked.length) throw new Error('未勾选任何场景（勾选要考查的场景后再生成）');
-          const note = ($('#cs-note') && $('#cs-note').value.trim()) || '';
-          try {
-            return await apiPost('/api/custom-suite', { scenario_ids: picked, note });
-          } catch (e) {
-            throw new Error('自选组卷失败：' + e.message + '（勾选已保留，可直接重试）');
-          }
-        } });
+        onSubmit: (() => {
+          let confirmedPick = '';
+          return async () => {
+            const picked = [...document.querySelectorAll('.cs-pick:checked')].map(c => c.value);
+            if (!picked.length) throw new Error('未勾选任何场景（勾选要考查的场景后再生成）');
+            const note = ($('#cs-note') && $('#cs-note').value.trim()) || '';
+            const pickKey = picked.slice().sort().join(',');
+            try {
+              return await apiPost('/api/custom-suite', {
+                scenario_ids: picked, note, confirm: confirmedPick === pickKey });
+            } catch (e) {
+              const d = e.details || {};
+              if (e.httpStatus === 409 && d.confirm_required) {
+                confirmedPick = pickKey;
+                throw new Error(`30 分钟内已组过相同成员的特卷 ${d.existing_suite_id || ''}，如确需再组一卷，请再次点击「生成特卷」确认继续（勾选已保留）`);
+              }
+              throw new Error('自选组卷失败：' + e.message + '（勾选已保留，可直接重试）');
+            }
+          };
+        })() });
     if (!out) return;
     toast(`特卷已生成：${out.suite_id}（${out.members} 条${(out.non_active || []).length ? '；含非活跃 ' + out.non_active.join('、') : ''}）`);
     loadSuites();

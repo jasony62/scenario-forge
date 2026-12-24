@@ -1,12 +1,18 @@
 // 人的场景增删改：统一走提案线（批准后生效，与智能体同规矩）
 import { $, esc } from '../core/dom.js';
 import { api, apiPost } from '../core/api.js';
-import { modal, collectModalFields } from '../core/modal.js';
-import { toast } from '../core/toast.js';
+import { modal, collectModalFields, closeModal } from '../core/modal.js';
+import { toast, toastHtml } from '../core/toast.js';
 import { registerAction } from '../core/actions.js';
 import { clearDraft, draftKey, loadDraft, saveDraft } from '../core/draft.js';
 import { navigateTo } from '../core/router.js';
+import { STATUS_CN } from '../core/labels.js';
 import { loadScenarios } from '../views/scenarios.js';
+
+function notifyProposal(text) {
+  const link = `<a href="javascript:void(0)" data-action="scenario:goto-pending">去「待审变更 → 待审」→</a>`;
+  toastHtml(`${esc(text)}${link}`, 8000);
+}
 
 export async function openScenarioNew() {
   // 先拉数据源（画像/任务轴/判据）再开表单
@@ -102,7 +108,7 @@ export async function openScenarioNew() {
       } });
   if (!out) return;
   clearDraft(draftKey('new-scenario', out.idVal));
-  toast(`提案已提交：${out.r.pr_id}，已切到「待审变更」页，批准前不会入库`);
+  notifyProposal(`提案已提交：${out.r.pr_id}，批准前不会入库`);
   loadScenarios();
   navigateTo('pending');
 }
@@ -119,12 +125,20 @@ export async function openScenarioEdit(sid) {
   const s = d.scenario || {};
   const draft = loadDraft(draftKey('edit-scenario', sid));
   const dv = k => (draft && draft[k] != null ? draft[k] : '');
+  const curStatus = s.status || '';
+  const isDeprecated = curStatus === 'deprecated';
+  let wantDeprecate = false;
   const out = await modal(`改场景 ${sid}（提案）`,
     `<div>可改：任务、预期结果、追加失败模式（id 与状态不可改，状态走专门提案）；原值已回填，不动的字段留原样即视为不改：</div>
      <div style="margin-top:8px">任务：</div><input type="text" id="m-e-task" value="${esc(dv('m-e-task') || s.task || '')}">
      <div style="margin-top:8px">预期结果：</div><input type="text" id="m-e-outcome" value="${esc(dv('m-e-outcome') || s.expected_outcome || '')}">
      <div style="margin-top:8px">追加失败模式（逗号分隔，只增不覆盖）：</div><input type="text" id="m-e-fm" value="${esc(dv('m-e-fm'))}" placeholder="留空则不追加">
-     <div style="margin-top:8px">提案理由：</div><input type="text" id="m-e-reason" value="${esc(dv('m-e-reason'))}">`,
+     <div style="margin-top:8px">提案理由：</div><input type="text" id="m-e-reason" value="${esc(dv('m-e-reason'))}">
+     <div style="margin-top:12px;padding-top:8px;border-top:1px dashed var(--line);font-size:12.5px;color:var(--sub)">
+       只读状态：<span class="badge ${esc(curStatus)}">${esc(STATUS_CN[curStatus] || curStatus || '—')}</span>${isDeprecated
+          ? '（终态，契约不支持恢复）'
+          : `<a href="javascript:void(0)" id="m-e-deprecate-link" style="color:var(--accent);margin-left:8px">申请淘汰 →</a>`}
+     </div>`,
     { okText: '提交提案',
       validate: f => (f['m-e-task'].trim() || f['m-e-outcome'].trim() || f['m-e-fm'].trim())
         ? '' : '至少填写一项修改（任务 / 预期结果 / 追加失败模式）',
@@ -132,7 +146,17 @@ export async function openScenarioEdit(sid) {
         const bodyEl = $('#modal-body');
         const onInput = () => saveDraft(draftKey('edit-scenario', sid), collectModalFields());
         bodyEl.addEventListener('input', onInput);
-        return () => bodyEl.removeEventListener('input', onInput);
+        const depLink = $('#m-e-deprecate-link');
+        const onDep = e => {
+          e.preventDefault();
+          wantDeprecate = true;
+          closeModal();
+        };
+        if (depLink) depLink.addEventListener('click', onDep);
+        return () => {
+          bodyEl.removeEventListener('input', onInput);
+          if (depLink) depLink.removeEventListener('click', onDep);
+        };
       },
       onSubmit: async f => {
         const changes = {};
@@ -163,10 +187,13 @@ export async function openScenarioEdit(sid) {
           throw new Error('提案失败：' + e.message + '（输入已保留，可直接重试）');
         }
       } });
-  if (!out) return;
+  if (!out) {
+    if (wantDeprecate) openScenarioDeprecate(sid);
+    return;
+  }
   clearDraft(draftKey('edit-scenario', sid));
   if (out.r2) {
-    toast(`修改提案已提交：${out.r2.pr_id}${out.fmNew.length ? '（另含失败模式追加提案 ' + out.fmNew.length + ' 条）' : ''}，已切到「待审变更」页`);
+    notifyProposal(`修改提案已提交：${out.r2.pr_id}${out.fmNew.length ? '（另含失败模式追加提案 ' + out.fmNew.length + ' 条）' : ''}`);
   } else {
     toast(`失败模式追加提案已提交 ${out.fmNew.length} 条，已切到「待审变更」页`);
   }
@@ -176,7 +203,7 @@ export async function openScenarioEdit(sid) {
 
 export async function openScenarioDelete(sid) {
   const ok = await modal(`删场景 ${sid}（提案）`,
-    `<div>删除提案：批准后物理删除文件、网格除名、快照入台账、<b>id 永不复用</b>。<br>被未关闭场景集引用的场景会拒删（软淘汰走 status_change 提案）。</div>
+    `<div>删除提案：批准后物理删除文件、网格除名、快照入台账、<b>id 永不复用</b>。<br>被未关闭场景集引用的场景会拒删（软淘汰请走「淘」按钮发起 deprecate 提案）。</div>
      <div style="margin-top:8px">删除理由：</div><input type="text" id="m-d-reason">`,
     { okText: '提交提案', okClass: 'no',
       validate: f => f['m-d-reason'].trim() ? '' : '删除必须填写理由',
@@ -191,11 +218,35 @@ export async function openScenarioDelete(sid) {
         }
       } });
   if (!ok) return;
-  toast(`删除提案已提交：${ok.pr_id}，已切到「待审变更」页，批准后物理删除`);
+  notifyProposal(`删除提案已提交：${ok.pr_id}，批准后物理删除`);
   loadScenarios();
   navigateTo('pending');
 }
 
+export async function openScenarioDeprecate(sid) {
+  const out = await modal(`淘场景 ${sid}（提案）`,
+    `<div>软淘汰：状态置 deprecated，保留可查、不可组卷；所属网格格子将出现空格子（进入派生任务清单）。</div>
+     <div style="margin-top:8px">淘汰理由（必填）：</div><input type="text" id="m-dep-reason" placeholder="淘汰理由：如判分口径问题长期未修复，暂淘汰，待新场景替代">`,
+    { okText: '提交提案',
+      validate: f => f['m-dep-reason'].trim() ? '' : '淘汰理由：必填（避免台账无理由记录）',
+      onSubmit: async f => {
+        try {
+          return await apiPost('/api/propose', {
+            op: 'deprecate', scenario_id: sid,
+            reason: f['m-dep-reason'].trim(), proposed_by: 'human(console)',
+          });
+        } catch (e) {
+          throw new Error('提案失败：' + e.message + '（理由已保留，可直接重试）');
+        }
+      } });
+  if (!out) return;
+  notifyProposal(`淘汰提案已提交：${out.pr_id}，等待人审批准`);
+  loadScenarios();
+  navigateTo('pending', { params: { sub: 'pending' } });
+}
+
 registerAction('scenario:new', openScenarioNew);
 registerAction('scenario:edit', d => openScenarioEdit(d.scenario));
+registerAction('scenario:deprecate', d => openScenarioDeprecate(d.scenario));
 registerAction('scenario:delete', d => openScenarioDelete(d.scenario));
+registerAction('scenario:goto-pending', () => navigateTo('pending', { params: { sub: 'pending' } }));

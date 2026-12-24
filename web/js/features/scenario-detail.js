@@ -17,8 +17,10 @@ export async function openScenarioDetail(sid) {
     const pname = getPersonaName(sc.persona_anchor);
     const rub = d.rubric || {};
     const dim = rub.dimension || {};
-    const hist = (d.history || []).map(e =>
-      `<li>${esc(e.ts)} · ${esc(OP_CN[e.op] || e.op)}${e.reason ? ' · ' + esc(String(e.reason).slice(0, 60)) : ''}</li>`).join('');
+    const hist = (d.history || []).map(e => {
+      const tail = [e.pr_id, e.event_id].filter(Boolean).join(' · ');
+      return `<li>${esc(e.ts)} · ${esc(OP_CN[e.op] || e.op)}${e.reason ? ' · ' + esc(String(e.reason).slice(0, 60)) : ''}${tail ? ` <span style="color:var(--sub);font-size:11px">${esc(tail)}</span>` : ''}</li>`;
+    }).join('');
     const suites = (d.suites || []).map(x =>
       `<span class="badge ${esc(x.status)}">${esc(x.suite_id)}</span> ${esc(x.reason || '')}`).join('、') || '无';
     await modal(`场景 ${sid} 详情`,

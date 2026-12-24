@@ -17,11 +17,25 @@
 .cell.empty { border-style: dashed; color: var(--sub); }
 .cell .sc { color: var(--accent); margin-right: 6px; }
 
-/* 智能体页：子页签 / 一次性令牌警示 / 等宽代码块 */
-#agent-subtabs { gap: 4px; }
-#agent-subtabs button.on {
+/* 智能体页 / 待审变更页：子页签 / 一次性令牌警示 / 等宽代码块 */
+#agent-subtabs, #pending-subtabs { gap: 4px; }
+#agent-subtabs button.on, #pending-subtabs button.on {
   font-weight: 600;
   box-shadow: inset 0 -2px 0 var(--accent, #2a6);
+}
+
+/* 待审变更 · 自动生效列表：行展开 payload 原文 / 台账事件详情展开 */
+.auto-row { cursor: pointer; }
+.auto-row:hover, .auto-row.expanded, .ledger-ev-row.expanded { background: var(--card); }
+.auto-detail td, .ledger-detail td {
+  background: var(--card);
+  border-top: 1px dashed var(--line);
+}
+pre.mono.auto-payload {
+  max-height: 320px;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .token-warn {
   background: rgba(214, 158, 46, 0.12);
