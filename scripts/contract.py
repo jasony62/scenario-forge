@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -44,13 +44,17 @@ ENUMS = {
         "deprecated": "已淘汰：软删除，仍可查不可组卷",
     },
     "proposal_op": {
-        "new_scenario": "新建场景卡（需人批准）",
+        "new_scenario": "新建场景卡（默认人批准；项目授权 assisted 且硬条件满足时自动生效）",
         "append_failure_mode": "追加失败模式（低影响，规则内置自动生效）",
         "update_scenario": "修改场景卡可改字段（需人批准）",
-        "delete_scenario": "物理删除场景（需人批准，id 永不复用）",
-        "status_change": "改场景状态（需人批准）",
-        "merge": "合并到目标场景（需人批准）",
-        "deprecate": "软淘汰（需人批准）",
+        "delete_scenario": "物理删除场景（需人批准，id 永不复用，永不自动）",
+        "status_change": "改场景状态（需人批准，永不自动）",
+        "merge": "合并到目标场景（需人批准，永不自动）",
+        "deprecate": "软淘汰（需人批准，永不自动）",
+    },
+    "approval_mode": {
+        "human": "人审（默认）：提案一律待审，approve/reject 仅人能调用",
+        "assisted": "受控自动：项目授权后，仅 policy 允许的 op 在硬条件与配额内自动生效",
     },
     "demand_status": {
         "derived": "已派生：场景集取出等待领取",
@@ -65,7 +69,7 @@ ENUMS = {
     },
     "proposal_status": {
         "pending": "待审：等人批准",
-        "auto_approved": "自动生效：命中 auto_approve_low_impact",
+        "auto_approved": "自动生效：命中规则白名单（auto:rule）或项目审批策略（auto:policy-vN）",
         "approved": "已批准",
         "rejected": "已驳回",
     },
@@ -123,14 +127,18 @@ STATE_MACHINES = {
         ],
     },
     "proposal": {
-        "description": "提案：append_failure_mode 命中规则时 pending 立即转 auto_approved。",
+        "description": "提案：append_failure_mode 命中规则白名单即转 auto_approved；"
+                       "new_scenario 在项目授权 assisted 且审批策略硬条件/配额满足时同样转 auto_approved"
+                       "（approval=auto:policy-vN）；其余一律 pending 等人批准。",
         "initial": "pending",
         "terminal": ["approved", "rejected", "auto_approved"],
         "transitions": [
             {"from": "pending", "to": "approved", "trigger": "approve（人）"},
             {"from": "pending", "to": "rejected", "trigger": "reject（人，理由必填）"},
             {"from": "pending", "to": "auto_approved",
-             "trigger": "propose 命中 suite-rules.auto_approve_low_impact"},
+             "trigger": "propose 命中 suite-rules.auto_approve_low_impact（auto:rule）"},
+            {"from": "pending", "to": "auto_approved",
+             "trigger": "propose 命中项目 approval-policy 硬条件与配额（auto:policy-vN）"},
         ],
     },
 }
@@ -147,7 +155,7 @@ def _s(desc, typ="string", required=True, example=None):
 PROPOSAL_OPS = {
     "new_scenario": {
         "summary": "新建场景卡（七字段齐备才收）",
-        "approval": "human",
+        "approval": "human | auto_policy（项目授权 assisted 且硬条件+配额满足时自动生效）",
         "required": ["scenario"],
         "optional": ["proposed_by", "reason", "client_ref"],
         "example": {
@@ -312,6 +320,9 @@ CAPABILITIES = [
     ("delete-project", "delete-project", "POST /api/delete-project", "sf_delete_project"),
     ("contract", "contract", "GET /openapi.json", "sf_contract"),
     ("enums", "enums", "GET /api/enums", "sf_enums"),
+    ("approval-policy", "approval-policy", "GET /api/approval-policy", "sf_approval_policy"),
+    ("set-approval-policy", "set-approval-policy", "POST /api/set-approval-policy",
+     "sf_set_approval_policy"),
 ]
 
 # ---------------------------------------------------------------- 智能体能力组
@@ -322,6 +333,7 @@ TOOL_GROUPS = {
         "sf_list_scenarios", "sf_scenario_detail", "sf_demand_detail",
         "sf_personas", "sf_grid", "sf_suite_detail", "sf_suites", "sf_ledger",
         "sf_pending", "sf_demands", "sf_reports", "sf_rubrics",
+        "sf_approval_policy",
     ],
     "scenario_edit": [
         "sf_propose", "sf_add_persona", "sf_set_grid", "sf_init_rubric",
@@ -334,6 +346,7 @@ TOOL_GROUPS = {
     "admin": [
         "sf_new_project", "sf_rename_project", "sf_delete_project",
         "sf_approve", "sf_reject", "sf_delete_demand", "sf_delete_persona",
+        "sf_set_approval_policy",
     ],
 }
 GROUP_ORDER = ["read", "scenario_edit", "suite", "demand", "eval", "admin"]
@@ -341,7 +354,7 @@ GROUP_ORDER = ["read", "scenario_edit", "suite", "demand", "eval", "admin"]
 # 人专属工具硬拦（即使有人手改注册表写入 admin scope，服务端也拒绝智能体调用）
 HUMAN_ONLY_TOOLS = {
     "sf_approve", "sf_reject", "sf_delete_project",
-    "sf_delete_persona", "sf_delete_demand",
+    "sf_delete_persona", "sf_delete_demand", "sf_set_approval_policy",
 }
 
 # 工具 → 能力组（反向索引）
@@ -557,7 +570,7 @@ ENDPOINTS = [
      "summary": "库况统计与健康指标", "params": {"query": Q_PROJECT},
      "returns": ["project", "coverage", "coverage_pct", "status_distribution", "pending",
                  "suites", "health", "ledger_events", "last_report_fail_rate",
-                 "last_report"],
+                 "last_report", "approval_policy"],
      "errors": ["NOT_FOUND"]},
     {"id": "check", "method": "GET", "path": "/api/check", "capability": "check",
      "summary": "数据一致性巡检（孤儿引用/网格不一致/悬空场景集引用）",
@@ -735,7 +748,7 @@ ENDPOINTS = [
                          "client_ref": {"type": "string", "required": False,
                                         "desc": "也可写在 payload.client_ref"}}},
      "returns": ["ok", "pr_id", "op", "status", "duplicate", "auto_approved",
-                 "approval_required"],
+                 "approval_required", "approval", "deferred_reason", "policy_version"],
      "errors": ["MISSING_FIELD", "VALIDATION", "NOT_FOUND", "CONFLICT"]},
     {"id": "approve", "method": "POST", "path": "/api/approve", "capability": "approve",
      "summary": "【高影响】批准提案入活库", "params": {"body": {**Q_PROJECT,
@@ -748,6 +761,27 @@ ENDPOINTS = [
                          "reason": {"type": "string", "required": True}}},
      "returns": ["ok", "pr_id", "status", "ledger_event"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "CONFLICT"]},
+    {"id": "approval-policy", "method": "GET", "path": "/api/approval-policy",
+     "capability": "approval-policy",
+     "summary": "读项目审批策略：模式/版本/自动 op/当前用量/支持与禁止清单",
+     "params": {"query": Q_PROJECT},
+     "returns": ["ok", "project", "policy", "effective", "usage", "supported_ops",
+                 "never_auto_ops"],
+     "errors": ["NOT_FOUND"],
+     "note": "智能体可读：接入时先确认本项目是否允许自动生效，避免反复提交被 defer"},
+    {"id": "set-approval-policy", "method": "POST", "path": "/api/set-approval-policy",
+     "capability": "set-approval-policy",
+     "summary": "【人专属】项目级授权：human ⇄ assisted（策略升版本并全量记台账）",
+     "params": {"body": {**Q_PROJECT,
+                         "mode": {"type": "string", "required": False,
+                                  "desc": "human（默认）| assisted"},
+                         "ops": {"type": "object", "required": False,
+                                 "desc": "{new_scenario: {enabled, max_per_day, "
+                                         "max_unreviewed, similarity_threshold}}"},
+                         "note": {"type": "string", "required": False}}},
+     "returns": ["ok", "changed", "policy", "effective", "usage", "ledger_event"],
+     "errors": ["MISSING_FIELD", "VALIDATION", "NOT_FOUND"],
+     "note": "智能体令牌一律 403 HUMAN_ONLY；控制台与本机 CLI 为人授权通道"},
     {"id": "build-suite", "method": "POST", "path": "/api/build-suite",
      "capability": "build-suite",
      "summary": "按规则组卷（支持 client_ref 幂等；存在未关闭等价卷返回 CONFLICT/409，"

@@ -34,6 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402  单点契约（枚举/错误码/状态机/能力矩阵）
+import policy as P  # noqa: E402  项目级审批策略（assisted 模式的自动生效判定）
 
 ROOT = Path(__file__).resolve().parent.parent
 PROJECTS_DIR = ROOT / "projects"
@@ -129,6 +130,8 @@ def ensure_project(name):
     }
     dump_json(proj.grid, grid)
     dump_json(proj.rules, rules)
+    # 审批策略随骨架落盘（默认 human：不授权任何自动生效）
+    P.save(proj, P.default_policy())
     append_project_event("project_created", name)
     print(json.dumps({"ok": True, "project": name, "created": True}, ensure_ascii=False))
     return proj
@@ -372,6 +375,94 @@ def _task_axis_of(sc):
     return ""
 
 
+# ---------------------------------------------------------------- 审批策略
+
+def _policy_context(proj, pr):
+    """自动生效判定的上下文：画像/任务轴/判据/活库卡/台账用量。"""
+    grid = load_json(proj.grid)
+    rubric_dims = {}
+    for p in sorted(proj.rubrics.glob("*.json")):
+        r = load_json(p)
+        rubric_dims[r.get("version") or p.stem] = set((r.get("dimensions") or {}).keys())
+    scenarios = []
+    for sid in list_scenario_ids(proj):
+        sc = read_scenario(proj, sid)
+        if sc:
+            scenarios.append(sc)
+    entries = load_ledger(proj)
+    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    retired = {e.get("scenario_id") for e in entries if e.get("op") == "deleted"}
+    return {
+        "persona_ids": set(load_persona_ids(proj)),
+        "task_axis_ids": {t.get("id") for t in grid.get("task_axis", []) if t.get("id")},
+        "rubric_dims": rubric_dims,
+        "scenarios": scenarios,
+        "existing_ids": set(list_scenario_ids(proj)),
+        "retired_ids": retired,
+        **P.usage(entries, today),
+    }
+
+
+def _auto_decision(proj, pr, rules):
+    """决定提案走自动生效还是人审。
+
+    返回 {applied, approval, approved_by, policy_version, deferred_reason}。
+    规则优先（suite-rules.auto_approve_low_impact），其次项目审批策略（assisted）。
+    策略允许但条件不满足时，给 deferred_reason（智能体据此改写，不反复重试）。
+    """
+    op = pr.get("op")
+    if op in (rules.get("auto_approve_low_impact") or []):
+        return {"applied": True, "approval": "auto:rule", "approved_by": "auto:rule",
+                "policy_version": None, "deferred_reason": ""}
+    pol = P.load(proj)
+    cfg = (pol.get("ops") or {}).get(op)
+    if pol.get("mode") != "assisted" or not cfg or not cfg.get("enabled"):
+        return {"applied": False, "approval": "human", "approved_by": "human",
+                "policy_version": pol.get("version"), "deferred_reason": ""}
+    ok, reason, meta = P.evaluate(pr, pol, _policy_context(proj, pr))
+    ver = pol.get("version")
+    if not ok:
+        return {"applied": False, "approval": "human", "approved_by": "human",
+                "policy_version": ver, "deferred_reason": reason, "meta": meta}
+    return {"applied": True, "approval": f"auto:policy-v{ver}",
+            "approved_by": f"auto:policy-v{ver}", "policy_version": ver,
+            "deferred_reason": "", "meta": meta}
+
+
+def cmd_approval_policy(proj, _args):
+    """读项目审批策略：模式/版本/自动 op/用量/支持与禁止清单。"""
+    out = P.view(proj, load_ledger(proj))
+    out["ok"] = True
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
+def cmd_set_approval_policy(proj, args):
+    """人专属：项目级授权（human ⇄ assisted）。每次变更升版本并全量记台账。"""
+    if args.json:
+        payload = json.loads(args.json)
+    else:
+        payload = json.load(sys.stdin)
+    cur = P.load(proj)
+    try:
+        new = P.validate(payload, cur)
+    except P.PolicyError as e:
+        die(e.message, e.code, e.details)
+    before = {k: v for k, v in cur.items() if k != "broken"}
+    new.update({
+        "version": int(cur.get("version") or 0) + 1,
+        "updated_at": now_iso(),
+        "updated_by": args.by or "human",
+    })
+    P.save(proj, new)
+    ev = append_ledger(proj, {
+        "ts": now_iso(), "op": "policy_changed", "scenario_id": "",
+        "reason": f"mode={new['mode']} ops={sorted((new.get('ops') or {}))}",
+        "evidence_ref": {"before": before, "after": new}})
+    out = P.view(proj, load_ledger(proj))
+    out.update({"ok": True, "changed": True, "ledger_event": ev["event_id"]})
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
 # ---------------------------------------------------------------- propose
 
 def cmd_propose(proj, args):
@@ -397,8 +488,6 @@ def cmd_propose(proj, args):
                                   "op": old.get("op"), "status": old.get("status"),
                                   "client_ref": client_ref}, ensure_ascii=False))
                 return
-
-    approval = "auto" if op in rules.get("auto_approve_low_impact", []) else "human"
 
     persona_ids = load_persona_ids(proj)
     pr = None
@@ -454,26 +543,6 @@ def cmd_propose(proj, args):
             "status": "pending",
             "reason": payload.get("reason", ""),
         }
-        # 低影响提案：按规则自动生效（仍记台账，Web 可追溯）
-        if op in rules.get("auto_approve_low_impact", []):
-            pr["status"] = "auto_approved"
-            pr["approved_at"] = now_iso()
-            pr["approved_by"] = "auto:rule"
-            sc.setdefault("failure_modes", [])
-            if fm not in sc["failure_modes"]:
-                sc["failure_modes"].append(fm)
-            dump_json(proj.scenarios / f"{sid}.json", sc)
-            ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
-                                      "reason": "append_failure_mode(auto)",
-                                      "evidence_ref": evidence, "pr_id": pr["pr_id"]})
-            if client_ref:
-                pr["client_ref"] = client_ref
-            dump_json(proj.pending / f"{pr['pr_id']}.json", pr)
-            print(json.dumps({"ok": True, "pr_id": pr["pr_id"],
-                              "auto_approved": True, "scenario_id": sid,
-                              "approval_required": "auto",
-                              "ledger_event": ev["event_id"]}, ensure_ascii=False))
-            return
     elif op in ("status_change", "deprecate", "merge"):
         sid = payload.get("scenario_id")
         if not sid:
@@ -549,13 +618,44 @@ def cmd_propose(proj, args):
     if client_ref:
         pr["client_ref"] = client_ref
     apply_actor(pr)  # 服务端注入的执行者上下文（actor_id/actor_name/run_id/via，兼容保留 proposed_by）
+
+    # 自动生效判定：规则白名单（低影响）→ 项目审批策略（assisted，带硬条件+配额）
+    decision = _auto_decision(proj, pr, rules)
+    if decision["applied"]:
+        pr["status"] = "auto_approved"
+        pr["approved_at"] = now_iso()
+        pr["approved_by"] = decision["approved_by"]
+        ev = apply_proposal(proj, pr, approval=decision["approval"])
+        pr["ledger_event"] = ev["event_id"] if ev else ""
+        dump_json(proj.pending / f"{pr['pr_id']}.json", pr)
+        out = {"ok": True, "pr_id": pr["pr_id"], "op": op, "status": "auto_approved",
+               "duplicate": False, "auto_approved": True,
+               "approval_required": "auto", "approval": decision["approval"],
+               "ledger_event": pr["ledger_event"],
+               "next": f"已自动生效（{decision['approval']}）"}
+        if decision.get("policy_version") is not None:
+            out["policy_version"] = decision["policy_version"]
+        if op == "new_scenario":
+            out["scenario_id"] = pr["scenario"]["id"]
+        elif pr.get("scenario_id"):
+            out["scenario_id"] = pr["scenario_id"]
+        print(json.dumps(out, ensure_ascii=False))
+        return
+
+    deferred = decision.get("deferred_reason") or ""
+    if deferred:
+        pr["deferred_reason"] = deferred
     dump_json(proj.pending / f"{pr['pr_id']}.json", pr)
-    print(json.dumps({"ok": True, "pr_id": pr["pr_id"], "op": op,
-                      "status": pr["status"], "duplicate": False,
-                      "approval_required": approval,
-                      "next": ("等待人批准：approve --pr %s" % pr["pr_id"])
-                               if pr["status"] == "pending" else "已自动生效"},
-                     ensure_ascii=False))
+    out = {"ok": True, "pr_id": pr["pr_id"], "op": op,
+           "status": "pending", "duplicate": False,
+           "approval_required": "human",
+           "next": "等待人批准：approve --pr %s" % pr["pr_id"]}
+    if deferred:
+        out["deferred_reason"] = deferred
+        out["next"] = f"未自动生效（{deferred}）；等待人批准：approve --pr {pr['pr_id']}"
+    if decision.get("policy_version") is not None:
+        out["policy_version"] = decision["policy_version"]
+    print(json.dumps(out, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- pending / list
@@ -575,6 +675,7 @@ def _pr_item(pr, name_map, decision=None, existing_ids=None, prior=None):
             "actor_id": pr.get("actor_id", ""), "actor_name": pr.get("actor_name", ""),
             "via": pr.get("via", ""),
             "reason": pr.get("reason", ""),
+            "deferred_reason": pr.get("deferred_reason", ""),
             "scenario_id": target}
     if existing_ids is not None:
         item["target_exists"] = target in existing_ids
@@ -657,6 +758,8 @@ def cmd_pending(proj, args):
                 "ledger_event": pr.get("ledger_event") or ev.get("event_id", ""),
                 "approval_required": "auto",
                 "auto_approved": True,
+                "approved_by": pr.get("approved_by", ""),
+                "approval": ev.get("approval", ""),
                 "failure_mode": pr.get("failure_mode", ""),
                 "evidence_ref": pr.get("evidence_ref", ""),
                 "payload": pr,
@@ -1449,16 +1552,15 @@ def cmd_report(proj, args):
     print(json.dumps(out, ensure_ascii=False))
 
 
-# ---------------------------------------------------------------- approve / reject
+# ---------------------------------------------------------------- 落库与审批
 
-def cmd_approve(proj, args):
-    pr_path = proj.pending / f"{args.pr}.json"
-    if not pr_path.exists():
-        die(f"提案 {args.pr} 不存在", "NOT_FOUND")
-    pr = load_json(pr_path)
-    if pr.get("status") != "pending":
-        die(f"提案 {args.pr} 状态为 {pr.get('status')}，不是 pending，拒绝重复批准", "CONFLICT")
+def apply_proposal(proj, pr, approval="human"):
+    """把一条提案提交入活库并记台账，返回台账事件。
 
+    人工批准（approve）与自动生效（auto:rule / auto:policy-vN）共用此函数，
+    校验与写入路径不分叉：自动生效不等于免校验，只是换了个拍板人。
+    本函数只改活库与台账，不改提案文件状态（由调用方决定）。
+    """
     op = pr["op"]
     ev = None
     if op == "new_scenario":
@@ -1482,7 +1584,7 @@ def cmd_approve(proj, args):
         dump_json(proj.grid, grid)
         ev = append_ledger(proj, {"ts": now_iso(), "op": "created", "scenario_id": sid,
                              "reason": pr.get("reason", ""), "evidence_ref": pr["pr_id"],
-                             "pr_id": pr["pr_id"]})
+                             "pr_id": pr["pr_id"], "approval": approval})
     elif op == "append_failure_mode":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
@@ -1494,7 +1596,7 @@ def cmd_approve(proj, args):
         ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
                                  "reason": "append_failure_mode",
                              "evidence_ref": pr.get("evidence_ref", ""),
-                             "pr_id": pr["pr_id"]})
+                             "pr_id": pr["pr_id"], "approval": approval})
     elif op == "update_scenario":
         sid = pr["scenario_id"]
         changes = pr.get("changes", {})
@@ -1524,7 +1626,8 @@ def cmd_approve(proj, args):
         dump_json(proj.scenarios / f"{sid}.json", sc)
         ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
                                  "reason": f"update_scenario: {sorted(changes)}",
-                             "evidence_ref": changes, "pr_id": pr["pr_id"]})
+                             "evidence_ref": changes, "pr_id": pr["pr_id"],
+                             "approval": approval})
     elif op == "delete_scenario":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
@@ -1548,7 +1651,7 @@ def cmd_approve(proj, args):
         ev = append_ledger(proj, {"ts": now_iso(), "op": "deleted", "scenario_id": sid,
                                   "reason": pr.get("reason", ""),
                                   "evidence_ref": {"card_snapshot": sc},
-                                  "pr_id": pr["pr_id"]})
+                                  "pr_id": pr["pr_id"], "approval": approval})
     elif op == "status_change":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
@@ -1559,7 +1662,7 @@ def cmd_approve(proj, args):
         ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": sid,
                                   "reason": f"status_change -> {pr['new_status']}",
                                   "evidence_ref": pr.get("evidence_ref", ""),
-                                  "pr_id": pr["pr_id"]})
+                                  "pr_id": pr["pr_id"], "approval": approval})
     elif op == "deprecate":
         sid = pr["scenario_id"]
         sc = read_scenario(proj, sid)
@@ -1576,7 +1679,7 @@ def cmd_approve(proj, args):
         ev = append_ledger(proj, {"ts": now_iso(), "op": "deprecated", "scenario_id": sid,
                                   "reason": pr.get("reason", ""),
                                   "evidence_ref": pr.get("evidence_ref", ""),
-                                  "pr_id": pr["pr_id"]})
+                                  "pr_id": pr["pr_id"], "approval": approval})
     elif op == "merge":
         sid = pr["scenario_id"]
         target = pr["target_scenario_id"]
@@ -1594,16 +1697,27 @@ def cmd_approve(proj, args):
         ev = append_ledger(proj, {"ts": now_iso(), "op": "merged", "scenario_id": sid,
                                   "reason": f"merged into {target}",
                                   "evidence_ref": pr.get("evidence_ref", ""),
-                                  "pr_id": pr["pr_id"]})
+                                  "pr_id": pr["pr_id"], "approval": approval})
     else:
         die(f"未知 op：{op}", "VALIDATION")
+    return ev
 
+
+def cmd_approve(proj, args):
+    """人专属：批准提案并入活库。"""
+    pr_path = proj.pending / f"{args.pr}.json"
+    if not pr_path.exists():
+        die(f"提案 {args.pr} 不存在", "NOT_FOUND")
+    pr = load_json(pr_path)
+    if pr.get("status") != "pending":
+        die(f"提案 {args.pr} 状态为 {pr.get('status')}，不是 pending，拒绝重复批准", "CONFLICT")
+    ev = apply_proposal(proj, pr, approval="human")
     pr["status"] = "approved"
     pr["approved_at"] = now_iso()
     pr["approved_by"] = "human"
     dump_json(pr_path, pr)
     print(json.dumps({"ok": True, "project": proj.name, "pr_id": args.pr,
-                      "op": op, "status": "approved",
+                      "op": pr["op"], "status": "approved",
                       "ledger_event": ev["event_id"] if ev else ""}, ensure_ascii=False))
 
 
@@ -1983,6 +2097,10 @@ def cmd_stats(proj, _args):
             "judging_decidable_pct": decidable if decidable is not None else None,
             "rubric_available": rubric_ok,
         },
+        # 审批策略治理指标（v0.12）：自动生效占比 / 未评估 / 首轮 F1F2
+        "approval_policy": {"mode": P.load(proj).get("mode", "human"),
+                            "version": P.load(proj).get("version", 0),
+                            **P.stats(entries)},
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
@@ -2428,6 +2546,15 @@ def main():
 
     p = sub.add_parser("stats", help="输出库统计")
     p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("approval-policy", help="读项目审批策略（模式/版本/自动 op/用量）")
+    p.set_defaults(func=cmd_approval_policy)
+
+    p = sub.add_parser("set-approval-policy",
+                       help="【人专属】项目级授权：human ⇄ assisted（受控自动生效）")
+    p.add_argument("--json", default="", help="策略载荷 JSON；省略则读 stdin")
+    p.add_argument("--by", default="human", help="授权人（记入策略版本与台账）")
+    p.set_defaults(func=cmd_set_approval_policy)
 
     args = ap.parse_args()
     # 全局命令（不针对单个项目）不需要项目存在

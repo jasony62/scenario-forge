@@ -1,5 +1,5 @@
 {
-  "version": "0.11.1",
+  "version": "0.12.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -49,13 +49,17 @@
       "deprecated": "已淘汰：软删除，仍可查不可组卷"
     },
     "proposal_op": {
-      "new_scenario": "新建场景卡（需人批准）",
+      "new_scenario": "新建场景卡（默认人批准；项目授权 assisted 且硬条件满足时自动生效）",
       "append_failure_mode": "追加失败模式（低影响，规则内置自动生效）",
       "update_scenario": "修改场景卡可改字段（需人批准）",
-      "delete_scenario": "物理删除场景（需人批准，id 永不复用）",
-      "status_change": "改场景状态（需人批准）",
-      "merge": "合并到目标场景（需人批准）",
-      "deprecate": "软淘汰（需人批准）"
+      "delete_scenario": "物理删除场景（需人批准，id 永不复用，永不自动）",
+      "status_change": "改场景状态（需人批准，永不自动）",
+      "merge": "合并到目标场景（需人批准，永不自动）",
+      "deprecate": "软淘汰（需人批准，永不自动）"
+    },
+    "approval_mode": {
+      "human": "人审（默认）：提案一律待审，approve/reject 仅人能调用",
+      "assisted": "受控自动：项目授权后，仅 policy 允许的 op 在硬条件与配额内自动生效"
     },
     "demand_status": {
       "derived": "已派生：场景集取出等待领取",
@@ -70,7 +74,7 @@
     },
     "proposal_status": {
       "pending": "待审：等人批准",
-      "auto_approved": "自动生效：命中 auto_approve_low_impact",
+      "auto_approved": "自动生效：命中规则白名单（auto:rule）或项目审批策略（auto:policy-vN）",
       "approved": "已批准",
       "rejected": "已驳回"
     },
@@ -185,7 +189,7 @@
       ]
     },
     "proposal": {
-      "description": "提案：append_failure_mode 命中规则时 pending 立即转 auto_approved。",
+      "description": "提案：append_failure_mode 命中规则白名单即转 auto_approved；new_scenario 在项目授权 assisted 且审批策略硬条件/配额满足时同样转 auto_approved（approval=auto:policy-vN）；其余一律 pending 等人批准。",
       "initial": "pending",
       "terminal": [
         "approved",
@@ -206,7 +210,12 @@
         {
           "from": "pending",
           "to": "auto_approved",
-          "trigger": "propose 命中 suite-rules.auto_approve_low_impact"
+          "trigger": "propose 命中 suite-rules.auto_approve_low_impact（auto:rule）"
+        },
+        {
+          "from": "pending",
+          "to": "auto_approved",
+          "trigger": "propose 命中项目 approval-policy 硬条件与配额（auto:policy-vN）"
         }
       ]
     }
@@ -214,7 +223,7 @@
   "proposal_ops": {
     "new_scenario": {
       "summary": "新建场景卡（七字段齐备才收）",
-      "approval": "human",
+      "approval": "human | auto_policy（项目授权 assisted 且硬条件+配额满足时自动生效）",
       "required": [
         "scenario"
       ],
@@ -509,7 +518,7 @@
     }
   },
   "capabilities": {
-    "version": "0.11.1",
+    "version": "0.12.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -721,9 +730,21 @@
         "cli": "enums",
         "http": "GET /api/enums",
         "mcp": "sf_enums"
+      },
+      {
+        "capability": "approval-policy",
+        "cli": "approval-policy",
+        "http": "GET /api/approval-policy",
+        "mcp": "sf_approval_policy"
+      },
+      {
+        "capability": "set-approval-policy",
+        "cli": "set-approval-policy",
+        "http": "POST /api/set-approval-policy",
+        "mcp": "sf_set_approval_policy"
       }
     ],
-    "count": 35,
+    "count": 37,
     "diff": {
       "cli_missing": [],
       "http_missing": [],
@@ -880,7 +901,8 @@
         "health",
         "ledger_events",
         "last_report_fail_rate",
-        "last_report"
+        "last_report",
+        "approval_policy"
       ],
       "errors": [
         "NOT_FOUND"
@@ -1725,7 +1747,10 @@
         "status",
         "duplicate",
         "auto_approved",
-        "approval_required"
+        "approval_required",
+        "approval",
+        "deferred_reason",
+        "policy_version"
       ],
       "errors": [
         "MISSING_FIELD",
@@ -1799,6 +1824,77 @@
         "MISSING_FIELD",
         "NOT_FOUND",
         "CONFLICT"
+      ]
+    },
+    {
+      "id": "approval-policy",
+      "method": "GET",
+      "path": "/api/approval-policy",
+      "capability": "approval-policy",
+      "summary": "读项目审批策略：模式/版本/自动 op/当前用量/支持与禁止清单",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "project",
+        "policy",
+        "effective",
+        "usage",
+        "supported_ops",
+        "never_auto_ops"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "set-approval-policy",
+      "method": "POST",
+      "path": "/api/set-approval-policy",
+      "capability": "set-approval-policy",
+      "summary": "【人专属】项目级授权：human ⇄ assisted（策略升版本并全量记台账）",
+      "params": {
+        "body": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          },
+          "mode": {
+            "type": "string",
+            "required": false,
+            "desc": "human（默认）| assisted"
+          },
+          "ops": {
+            "type": "object",
+            "required": false,
+            "desc": "{new_scenario: {enabled, max_per_day, max_unreviewed, similarity_threshold}}"
+          },
+          "note": {
+            "type": "string",
+            "required": false
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "changed",
+        "policy",
+        "effective",
+        "usage",
+        "ledger_event"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "VALIDATION",
+        "NOT_FOUND"
       ]
     },
     {
@@ -2589,7 +2685,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.11.1",
+      "version": "0.12.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -2803,7 +2899,8 @@
                       "health",
                       "ledger_events",
                       "last_report_fail_rate",
-                      "last_report"
+                      "last_report",
+                      "approval_policy"
                     ]
                   }
                 }
@@ -4299,7 +4396,10 @@
                       "status",
                       "duplicate",
                       "auto_approved",
-                      "approval_required"
+                      "approval_required",
+                      "approval",
+                      "deferred_reason",
+                      "policy_version"
                     ]
                   }
                 }
@@ -4478,6 +4578,122 @@
               }
             }
           }
+        }
+      },
+      "/api/approval-policy": {
+        "get": {
+          "operationId": "approval_policy",
+          "summary": "读项目审批策略：模式/版本/自动 op/当前用量/支持与禁止清单",
+          "tags": [
+            "approval-policy"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "project",
+                      "policy",
+                      "effective",
+                      "usage",
+                      "supported_ops",
+                      "never_auto_ops"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ],
+          "description": "智能体可读：接入时先确认本项目是否允许自动生效，避免反复提交被 defer"
+        }
+      },
+      "/api/set-approval-policy": {
+        "post": {
+          "operationId": "set_approval_policy",
+          "summary": "【人专属】项目级授权：human ⇄ assisted（策略升版本并全量记台账）",
+          "tags": [
+            "set-approval-policy"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "changed",
+                      "policy",
+                      "effective",
+                      "usage",
+                      "ledger_event"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "项目名，缺省 default"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "description": "human（默认）| assisted"
+                    },
+                    "ops": {
+                      "type": "object",
+                      "description": "{new_scenario: {enabled, max_per_day, max_unreviewed, similarity_threshold}}"
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": ""
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "description": "智能体令牌一律 403 HUMAN_ONLY；控制台与本机 CLI 为人授权通道"
         }
       },
       "/api/build-suite": {
@@ -6009,7 +6225,7 @@
         }
       }
     },
-    "x-sf-version": "0.11.1",
+    "x-sf-version": "0.12.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -6057,13 +6273,17 @@
         "deprecated": "已淘汰：软删除，仍可查不可组卷"
       },
       "proposal_op": {
-        "new_scenario": "新建场景卡（需人批准）",
+        "new_scenario": "新建场景卡（默认人批准；项目授权 assisted 且硬条件满足时自动生效）",
         "append_failure_mode": "追加失败模式（低影响，规则内置自动生效）",
         "update_scenario": "修改场景卡可改字段（需人批准）",
-        "delete_scenario": "物理删除场景（需人批准，id 永不复用）",
-        "status_change": "改场景状态（需人批准）",
-        "merge": "合并到目标场景（需人批准）",
-        "deprecate": "软淘汰（需人批准）"
+        "delete_scenario": "物理删除场景（需人批准，id 永不复用，永不自动）",
+        "status_change": "改场景状态（需人批准，永不自动）",
+        "merge": "合并到目标场景（需人批准，永不自动）",
+        "deprecate": "软淘汰（需人批准，永不自动）"
+      },
+      "approval_mode": {
+        "human": "人审（默认）：提案一律待审，approve/reject 仅人能调用",
+        "assisted": "受控自动：项目授权后，仅 policy 允许的 op 在硬条件与配额内自动生效"
       },
       "demand_status": {
         "derived": "已派生：场景集取出等待领取",
@@ -6078,7 +6298,7 @@
       },
       "proposal_status": {
         "pending": "待审：等人批准",
-        "auto_approved": "自动生效：命中 auto_approve_low_impact",
+        "auto_approved": "自动生效：命中规则白名单（auto:rule）或项目审批策略（auto:policy-vN）",
         "approved": "已批准",
         "rejected": "已驳回"
       },
@@ -6193,7 +6413,7 @@
         ]
       },
       "proposal": {
-        "description": "提案：append_failure_mode 命中规则时 pending 立即转 auto_approved。",
+        "description": "提案：append_failure_mode 命中规则白名单即转 auto_approved；new_scenario 在项目授权 assisted 且审批策略硬条件/配额满足时同样转 auto_approved（approval=auto:policy-vN）；其余一律 pending 等人批准。",
         "initial": "pending",
         "terminal": [
           "approved",
@@ -6214,7 +6434,12 @@
           {
             "from": "pending",
             "to": "auto_approved",
-            "trigger": "propose 命中 suite-rules.auto_approve_low_impact"
+            "trigger": "propose 命中 suite-rules.auto_approve_low_impact（auto:rule）"
+          },
+          {
+            "from": "pending",
+            "to": "auto_approved",
+            "trigger": "propose 命中项目 approval-policy 硬条件与配额（auto:policy-vN）"
           }
         ]
       }
@@ -6222,7 +6447,7 @@
     "x-sf-proposal-ops": {
       "new_scenario": {
         "summary": "新建场景卡（七字段齐备才收）",
-        "approval": "human",
+        "approval": "human | auto_policy（项目授权 assisted 且硬条件+配额满足时自动生效）",
         "required": [
           "scenario"
         ],
@@ -6554,7 +6779,7 @@
             "scenario"
           ],
           "title": "new_scenario",
-          "description": "新建场景卡（七字段齐备才收）；审批要求：human"
+          "description": "新建场景卡（七字段齐备才收）；审批要求：human | auto_policy（项目授权 assisted 且硬条件+配额满足时自动生效）"
         },
         {
           "type": "object",
@@ -6847,7 +7072,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.11.1",
+      "version": "0.12.0",
       "contract_version": "1.0",
       "matrix": [
         {
@@ -7059,9 +7284,21 @@
           "cli": "enums",
           "http": "GET /api/enums",
           "mcp": "sf_enums"
+        },
+        {
+          "capability": "approval-policy",
+          "cli": "approval-policy",
+          "http": "GET /api/approval-policy",
+          "mcp": "sf_approval_policy"
+        },
+        {
+          "capability": "set-approval-policy",
+          "cli": "set-approval-policy",
+          "http": "POST /api/set-approval-policy",
+          "mcp": "sf_set_approval_policy"
         }
       ],
-      "count": 35,
+      "count": 37,
       "diff": {
         "cli_missing": [],
         "http_missing": [],
@@ -7143,7 +7380,8 @@
         "sf_pending",
         "sf_demands",
         "sf_reports",
-        "sf_rubrics"
+        "sf_rubrics",
+        "sf_approval_policy"
       ],
       "scenario_edit": [
         "sf_propose",
@@ -7171,7 +7409,8 @@
         "sf_approve",
         "sf_reject",
         "sf_delete_demand",
-        "sf_delete_persona"
+        "sf_delete_persona",
+        "sf_set_approval_policy"
       ]
     },
     "x-sf-human-only-tools": [
@@ -7179,7 +7418,8 @@
       "sf_delete_demand",
       "sf_delete_persona",
       "sf_delete_project",
-      "sf_reject"
+      "sf_reject",
+      "sf_set_approval_policy"
     ],
     "x-sf-role-presets": {
       "scene_manage": {

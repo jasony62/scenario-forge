@@ -801,6 +801,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*self._forge(pa + ["personas"]))
         if path == "/api/rubrics":
             return self._send(*self._forge(pa + ["rubrics"]))
+        if path == "/api/approval-policy":
+            return self._send(*self._forge(pa + ["approval-policy"]))
         if path == "/api/grid":
             return self._send(*self._forge(pa + ["grid"]))
         if path == "/api/suite-detail":
@@ -1112,6 +1114,11 @@ class Handler(BaseHTTPRequestHandler):
             if not pr:
                 return self._err("MISSING_FIELD", "缺少 pr_id", {"missing": ["pr_id"]})
             return self._send(*self._forge(pa + ["approve", "--pr", pr]))
+        if path == "/api/set-approval-policy":
+            # 人专属（HUMAN_ONLY 硬拦）：项目级授权 assisted；载荷原样交给 forge 校验
+            body = {k: v for k, v in payload.items() if k != "project"}
+            return self._send(*self._forge(pa + ["set-approval-policy", "--json",
+                                                 json.dumps(body, ensure_ascii=False)]))
         if path == "/api/reject":
             pr = payload.get("pr_id", "")
             reason = payload.get("reason", "")

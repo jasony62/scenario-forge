@@ -9,15 +9,16 @@
 - 任何行为定义先查 `forge.py` 对应子命令函数（`cmd_propose` / `cmd_approve` / `cmd_build_suite` …），不要在多处复制逻辑。
 
 ## 数据与权限红线
-- 不直接编辑 `projects/` 下的数据文件（活库、台账、待审、提案、注册表）。正常路径是「提案 → 人经 Web 控制台 approve/reject」；`ledger.jsonl` 追加写，不改历史。
-- `approve` / `reject` / `delete-project` / `delete-persona` / `delete-demand` 为人专属操作，任何令牌均返回 403 `HUMAN_ONLY`；`admin` 能力组永不对智能体开放。
+- 不直接编辑 `projects/` 下的数据文件（活库、台账、待审、提案、注册表）。正常路径是「提案 → 人经 Web 控制台 approve/reject」；项目在 `approval-policy.json` 中授权 `assisted` 后，仅 `new_scenario` 可在硬条件与配额内自动生效（`auto:policy-vN`），且与人工批准共用 `apply_proposal()` 同一落库/校验路径；`ledger.jsonl` 追加写，不改历史。
+- `approve` / `reject` / `delete-project` / `delete-persona` / `delete-demand` / `set-approval-policy` 为人专属操作，任何令牌均返回 403 `HUMAN_ONLY`；`admin` 能力组永不对智能体开放。
+- `policy.py` 的 `NEVER_AUTO_OPS`（delete / merge / deprecate / status_change）永不自动，写策略时即拒收；自动生效判定失败必须回 `deferred_reason`，不得静默挂起。
 - `_agents.json` 中令牌只存 sha256，禁止明文落盘。
 - 保持幂等语义（`propose` 与 `build-suite` 的 `client_ref`、`derive` 重复消费）与统一错误模型（HTTP / MCP / CLI 同一套码）。
 
 ## 变更同步与验证
 - 改动契约、端点、能力矩阵或 MCP 工具时，同步更新 `docs/api-schema.json` 与对应测试断言：`python3 scripts/forge.py contract --out docs/api-schema.json`。
 - 修改后依次验证：
-  - `python3 tests/run_tests.py`（136 用例，自动清理临时测试项目）
+  - `python3 tests/run_tests.py`（162 用例，自动清理临时测试项目）
   - `python3 scripts/smoke.py`（端到端全链，临时项目跑完即清理）
   - 涉及智能体接入面时加跑 `python3 scripts/acceptance.py --project default`
 - 详细契约、目录结构、数据流与角色纪律以根目录 `README.md` 为准。

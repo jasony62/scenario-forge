@@ -76,7 +76,11 @@ class TestServerAPI(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.terminate()
-        cls.proc.wait(timeout=5)
+        try:
+            cls.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            cls.proc.kill()
+            cls.proc.wait(timeout=5)
         forge("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
 
     # ---- 页面与静态
@@ -420,6 +424,39 @@ class TestServerAPI(unittest.TestCase):
         s, d = post("/api/report", {"project": TEST_PROJECT})
         self.assertEqual(s, 400)
         self.assertEqual(d["error"]["code"], "MISSING_FIELD")
+
+    def test_34_approval_policy_api(self):
+        """审批策略经 HTTP：默认人审 → 授权 assisted → 非法 op 拒收 → 关回人审。"""
+        s, d = get(f"/api/approval-policy?project={TEST_PROJECT}")
+        self.assertEqual(s, 200)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["policy"]["mode"], "human")
+        self.assertEqual(d["effective"]["auto_ops"], [])
+
+        s, d = post("/api/set-approval-policy", {
+            "project": TEST_PROJECT, "mode": "assisted", "note": "HTTP 单测",
+            "ops": {"new_scenario": {"enabled": True, "max_per_day": 2}}})
+        self.assertEqual(s, 200, d)
+        self.assertTrue(d["changed"])
+        self.assertEqual(d["policy"]["mode"], "assisted")
+        ver = d["policy"]["version"]
+        self.assertGreaterEqual(ver, 1)
+        self.assertEqual(d["effective"]["auto_ops"], ["new_scenario"])
+        self.assertTrue(str(d["ledger_event"]).startswith("LE-"))
+
+        s, d = get(f"/api/approval-policy?project={TEST_PROJECT}")
+        self.assertEqual(d["policy"]["version"], ver)
+        self.assertEqual(d["usage"]["auto_today"], 0)
+
+        s, d = post("/api/set-approval-policy",
+                    {"project": TEST_PROJECT, "ops": {"delete_scenario": {}}})
+        self.assertEqual(s, 400)
+        self.assertEqual(d["error"]["code"], "VALIDATION")
+        self.assertIn("never_auto", d["error"]["details"])
+
+        s, d = post("/api/set-approval-policy", {"project": TEST_PROJECT, "mode": "human"})
+        self.assertEqual(s, 200)
+        self.assertEqual(d["effective"]["auto_ops"], [])
 
     def test_32_scenario_detail_and_personas_names(self):
         s, d = get(f"/api/scenarios?project={TEST_PROJECT}")

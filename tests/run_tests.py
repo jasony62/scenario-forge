@@ -19,10 +19,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TEST_PROJECTS = ["unittest-tmp", "unittest-srv", "unittest-srv2", "unittest-srv3",
                  "unittest-srv4", "unittest-mcp", "unittest-empty", "unittest-ren",
-                 "unittest-ren2"]
+                 "unittest-ren2", "unittest-pol"]
 
 SUITES = ("test_forge", "test_server", "test_agents", "test_mcp_http",
-          "test_mcp", "test_contract")
+          "test_mcp", "test_contract", "test_policy")
 
 
 def run_suite(module, verbose=False):

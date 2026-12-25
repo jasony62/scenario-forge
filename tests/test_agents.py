@@ -168,7 +168,12 @@ class TestAgentsBase(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.terminate()
-        cls.proc.wait(timeout=5)
+        try:
+            cls.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # 某些环境会吞掉 SIGTERM（如受限沙箱），兜底强杀，避免占端口污染下一轮
+            cls.proc.kill()
+            cls.proc.wait(timeout=5)
         forge("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
         _cleanup_global_state()
 
@@ -241,6 +246,7 @@ class TestAgentsBase(unittest.TestCase):
             ("/api/reject", {"project": TEST_PROJECT, "pr_id": "PR-0001", "reason": "单测"}),
             ("/api/delete-demand", {"project": TEST_PROJECT, "demand_id": "DM-x"}),
             ("/api/delete-persona", {"project": TEST_PROJECT, "persona_id": "P-001"}),
+            ("/api/set-approval-policy", {"project": TEST_PROJECT, "mode": "assisted"}),
         ]:
             s, j = post(path, body, headers=bearer(tok))
             self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"), f"{path} 应被人专属硬拦")
@@ -357,10 +363,10 @@ class TestAgentsBase(unittest.TestCase):
         mcp = load_mcp({"SF_SERVER_URL": BASE, "SF_AGENT_TOKEN": "unused",
                         "SF_LEGACY_CLI": "1"}, "mcp_snap")
         names = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(names), 38, "工具总数 35+3")
+        self.assertEqual(len(names), 40, "工具总数 37+3")
         for t in C.AGENT_META_TOOLS:
             self.assertIn(t, names)
-        # 34 个业务工具全部有 HTTP 映射
+        # 37 个业务工具全部有 HTTP 映射
         business = {c[3] for c in C.CAPABILITIES}
         self.assertEqual(set(mcp.TOOL_HTTP), business, "TOOL_HTTP 应恰好覆盖全部业务工具")
         # 方法与路径和契约一致
@@ -441,7 +447,12 @@ class TestTokenMode(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.terminate()
-        cls.proc.wait(timeout=5)
+        try:
+            cls.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # 某些环境会吞掉 SIGTERM（如受限沙箱），兜底强杀，避免占端口污染下一轮
+            cls.proc.kill()
+            cls.proc.wait(timeout=5)
 
     def test_token_mode_flow(self):
         # 无凭据 → 401；免鉴权路径可用

@@ -121,7 +121,11 @@ class TestMcpHttp(unittest.TestCase):
         if getattr(cls, "agent_id", None):
             api("POST", "/api/agents/delete", {"agent_id": cls.agent_id})
         cls.proc.terminate()
-        cls.proc.wait(timeout=5)
+        try:
+            cls.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            cls.proc.kill()
+            cls.proc.wait(timeout=5)
 
     # ---------------------------------------------------------- ① 凭据
     def test_01_no_credential_401(self):

@@ -534,6 +534,41 @@ TOOLS = [
         "args": lambda kw: ["--project", kw.get("project") or "default", "rubrics"],
     },
     {
+        "name": "sf_approval_policy",
+        "description": "读本项目审批策略：mode（human/assisted）、版本、允许自动生效的 op、"
+                       "当前用量（auto_today / auto_unreviewed）、可用硬条件与永远人审的 op。"
+                       "接入时先读它：assisted 下 new_scenario 满足硬条件与配额会自动生效，"
+                       "否则返回 pending 并带 deferred_reason（按原因改写，不要反复重试同一条）。"
+                       "返回 {ok,project,policy,effective,usage,supported_ops,never_auto_ops}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+        }},
+        "annotate": "read",
+        "args": lambda kw: ["--project", kw.get("project") or "default", "approval-policy"],
+    },
+    {
+        "name": "sf_set_approval_policy",
+        "description": "【人专属·高影响】项目级授权：human ⇄ assisted（是否允许受控自动生效）。"
+                       "载荷 {mode?, ops?, note?}，ops 目前仅支持 new_scenario"
+                       "{enabled,max_per_day,max_unreviewed,similarity_threshold}；"
+                       "delete/merge/deprecate/status_change 永不自动，写策略时即拒收。"
+                       "每次变更升版本并全量记台账（policy_changed 带 before/after 快照）。"
+                       "智能体令牌会被服务端 403 HUMAN_ONLY，须人在控制台或本机 CLI 执行。"
+                       "返回 {ok,changed,policy,effective,usage,ledger_event}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名"),
+            "mode": _p("mode", "human | assisted（缺省沿用现值）"),
+            "ops": {"type": "object", "description":
+                    "自动生效配置，如 {\"new_scenario\":{\"enabled\":true,\"max_per_day\":3,\"max_unreviewed\":6,\"similarity_threshold\":0.6}}"},
+            "note": _p("note", "备注（记入策略文件）"),
+        }},
+        "annotate": "human",
+        "args": lambda kw: ["--project", kw.get("project") or "default", "set-approval-policy",
+                            "--json", json.dumps({k: v for k, v in kw.items()
+                                                   if k in ("mode", "ops", "note") and v is not None},
+                                                  ensure_ascii=False)],
+    },
+    {
         "name": "sf_update_persona",
         "description": "改画像：名称/锚点/负面属性任选其一。改名时自动迁移网格 persona_axis "
                        "与 cells 键（场景卡不受影响，锚定的是 P 编号）。"
@@ -690,6 +725,10 @@ TOOL_HTTP = {
         qbuilder=lambda kw: ({**({"demand": kw.get("demand_id")} if kw.get("demand_id") else {}),
                               **_pick(kw, limit="limit", offset="offset")}))),
     "sf_rubrics": ("GET", "/api/rubrics", _g("/api/rubrics")),
+    "sf_approval_policy": ("GET", "/api/approval-policy", _g("/api/approval-policy")),
+    "sf_set_approval_policy": ("POST", "/api/set-approval-policy",
+        _p_post("/api/set-approval-policy",
+                {"mode": "mode", "ops": "ops", "note": "note"})),
     "sf_propose": ("POST", "/api/propose", lambda kw: (
         None, {**kw.get("payload", {}), "project": _pj(kw),
                **({"client_ref": kw["client_ref"]} if kw.get("client_ref") and not kw.get("payload", {}).get("client_ref") else {})})),
@@ -934,9 +973,14 @@ def handle_request(req):
                     "error": {"code": -32602,
                                "message": f"未知提示词 {name}（可用：role:{',role:'.join(PR.ROLE_ORDER)}）"}}
         args = (req.get("params") or {}).get("arguments") or {}
-        res = http_call("GET", "/api/prompts",
-                        {"role": role, "project": args.get("project") or DEFAULT_PROJECT})
-        md = res.get("result", {}).get("md", "") if res.get("ok") else (res.get("error") or {}).get("message", "")
+        if USE_HTTP:
+            res = http_call("GET", "/api/prompts",
+                            {"role": role, "project": args.get("project") or DEFAULT_PROJECT})
+            md = res.get("result", {}).get("md", "") if res.get("ok") \
+                else (res.get("error") or {}).get("message", "")
+        else:
+            # 本机直连（legacy/无令牌）：直接读提示词库，不依赖服务端
+            md = PR.get_prompt(role, args.get("project") or DEFAULT_PROJECT)["md"]
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "description": f"role:{role} 提示词模板",
             "messages": [{"role": "user", "content": {"type": "text", "text": md}}]}}

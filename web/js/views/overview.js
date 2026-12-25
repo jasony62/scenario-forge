@@ -1,6 +1,9 @@
 // 总览面板：指标卡、健康度、初始化向导
 import { $, esc } from '../core/dom.js';
-import { api } from '../core/api.js';
+import { api, apiPost } from '../core/api.js';
+import { toast } from '../core/toast.js';
+import { modal } from '../core/modal.js';
+import { registerAction } from '../core/actions.js';
 import { fetchAllPaged } from '../core/pagination.js';
 import { STATUS_CN, relTime } from '../core/labels.js';
 
@@ -69,6 +72,30 @@ export async function loadOverview() {
     }
   } catch (_) { /* 智能体接口不可用不影响总览 */ }
 
+  // 审批策略卡（v0.12）：项目级授权「受控自动生效」，人可一键关闭
+  try {
+    const pol = await api('/api/approval-policy');
+    const p = pol.policy || {};
+    const eff = pol.effective || {};
+    const use = pol.usage || {};
+    const cfg = (p.ops || {}).new_scenario || {};
+    const autoOn = eff.mode === 'assisted' && (eff.auto_ops || []).includes('new_scenario');
+    const ap = s.approval_policy || {};
+    const share = ap.auto_share != null ? Math.round(ap.auto_share * 100) : 0;
+    const body = autoOn
+      ? `<div class="row"><b>当前模式</b><span class="badge auto_approved">受控自动 · 策略 v${esc(p.version)}</span> 仅「新建场景」可在硬条件与配额内自动生效</div>
+         <div class="row"><b>额度</b>今日 ${esc(use.auto_today ?? 0)} / ${esc(cfg.max_per_day ?? 0)} ｜ 未评估自动卡 ${esc(use.auto_unreviewed ?? 0)} / ${esc(cfg.max_unreviewed ?? 0)} ｜ 相似度阈值 ${esc(cfg.similarity_threshold ?? 0.6)}</div>
+         <div class="row"><b>观察指标</b>自动入活库 ${esc(ap.auto_created_total ?? 0)} 张（占比 ${esc(share)}%）｜首轮 F1/F2 ${esc(ap.auto_failed_first_eval ?? 0)} 张</div>
+         <div class="row" style="color:var(--sub)">删除 / 合并 / 淘汰 / 改状态永不自动；每次策略变更升版本并记台账（含前后快照）。</div>
+         <div class="row"><button class="btn" data-action="policy:disable">关闭自动生效（回到人审）</button></div>`
+      : `<div class="row"><b>当前模式</b><span class="badge pending">人审（默认）</span> 所有提案都等人批准</div>
+         <div class="row" style="color:var(--sub)">开启后只会自动「新建场景」：画像/任务轴/判据齐全、不与库内题目重复、未超配额（每日 3 张、未评估 6 张）才入活库；删除/合并/淘汰/改状态永不自动。</div>
+         <div class="row"><button class="btn" data-action="policy:enable">开启受控自动（new_scenario）</button></div>`;
+    $('#policy-card').innerHTML = `<div class="detail"><h3>🔐 审批策略（项目级授权）</h3>${body}</div>`;
+  } catch (_) {
+    $('#policy-card').innerHTML = '';
+  }
+
   // 初始化向导（空库/未就绪时显示步骤清单与完成态）
   const grid = await api('/api/grid');
   const axisReady = (grid.task_axis || []).length > 0;
@@ -95,3 +122,31 @@ export async function loadOverview() {
       </ol></div>`;
   }
 }
+
+// ---------------------------------------------------------------- 审批策略授权（人专属）
+registerAction('policy:enable', async () => {
+  const ok = await modal('开启受控自动生效',
+    `<div>授权本项目后，<b>仅「新建场景」</b>在以下硬条件全部满足时自动入活库，不再逐条等人批准：</div>
+     <ul style="margin:6px 0 0 18px;line-height:1.7">
+       <li>画像在库、任务轴在网格、acceptance_ref 判据可解析</li>
+       <li>与库内题目不重复（相似度 &lt; 0.6）</li>
+       <li>未超配额：每日 3 张、未评估自动卡 6 张</li>
+     </ul>
+     <div style="margin-top:8px;color:var(--sub)">删除 / 合并 / 淘汰 / 改状态永不自动；可随时关闭；每次变更记台账。</div>`,
+    { okText: '授权开启' });
+  if (!ok) return;
+  await apiPost('/api/set-approval-policy',
+    { mode: 'assisted', ops: { new_scenario: { enabled: true } }, note: '控制台授权' });
+  toast('已授权：new_scenario 受控自动生效');
+  await loadOverview();
+});
+
+registerAction('policy:disable', async () => {
+  const ok = await modal('关闭自动生效',
+    `<div>关闭后回到人审：所有提案（含正在自动生效的 new_scenario）立即恢复为待审。已入活库的场景不受影响。</div>`,
+    { okText: '关闭', okClass: 'no' });
+  if (!ok) return;
+  await apiPost('/api/set-approval-policy', { mode: 'human', note: '控制台关闭' });
+  toast('已回到人审模式');
+  await loadOverview();
+});

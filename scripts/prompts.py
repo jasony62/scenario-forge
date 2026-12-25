@@ -33,13 +33,15 @@ _SKELETON = """# Scenario Forge {role_name}
 ## 2. 可用工具与边界
 可用工具（{{{{allowed_tool_count}}}} 个）：{{{{allowed_tools}}}}
 
-禁止调用：sf_approve、sf_reject、sf_delete_project、sf_delete_persona、sf_delete_demand（人专属操作，遇到 403 HUMAN_ONLY 属正常）。
+禁止调用：sf_approve、sf_reject、sf_delete_project、sf_delete_persona、sf_delete_demand、sf_set_approval_policy（人专属操作，遇到 403 HUMAN_ONLY 属正常）。
 权限范围：{{{{scope_summary}}}}
 
 ## 3. 标准流程
 1. 首次接入先调用 sf_contract 与 sf_enums，不要凭记忆猜字段结构。
 2. 调用 sf_whoami 确认身份与权限。
-3. 读取现状（场景/需求卡/场景集），再写入。
+3. 调用 sf_approval_policy 确认本项目是否开启受控自动（assisted）：开启时 new_scenario 满足硬条件与配额会自动入活库；未开启则一律等人批准。
+4. 读取现状（场景/需求卡/场景集），再写入。
+5. 提案返回 deferred_reason 时按原因改写（重复题换题、额度满则等人批），不要原样反复重试。
 
 ## 4. 身份与留痕
 - 服务端会自动记录每次调用（身份、工具、目标、结果），不要伪造执行者。

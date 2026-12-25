@@ -51,7 +51,12 @@ class MCPClient:
 
     def close(self):
         self.proc.terminate()
-        self.proc.wait(timeout=5)
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # 环境吞 SIGTERM 时兜底强杀（否则子进程悬挂、验收拿不到退出码）
+            self.proc.kill()
+            self.proc.wait(timeout=5)
 
 
 class TestMCPProtocol(unittest.TestCase):

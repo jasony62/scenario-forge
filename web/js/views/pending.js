@@ -79,7 +79,9 @@ function renderAutoList(j, wrap, pageInfo) {
       return `<tr class="auto-row" data-action="pending:auto-expand" data-row="${esc(rowId)}">
         <td style="white-space:nowrap"><b>${esc(a.pr_id || '')}</b></td>
         <td style="white-space:nowrap" title="${esc(a.created_at || a.proposed_at || '')}">${esc(fmtTs(a.created_at || a.proposed_at))}</td>
-        <td style="white-space:nowrap"><span class="badge auto_approved" title="${esc(a.op || '')}">${esc(OP_PROPS_CN[a.op] || a.op || '')}</span><div style="font-size:11px;color:var(--sub)">${esc(a.op || '')}</div></td>
+        <td style="white-space:nowrap"><span class="badge auto_approved" title="${esc(a.op || '')}">${esc(OP_PROPS_CN[a.op] || a.op || '')}</span><div style="font-size:11px;color:var(--sub)">${esc(a.op || '')}</div>${a.approval
+          ? `<div style="font-size:11px;color:var(--sub)">${esc(a.approval === 'auto:rule' ? '规则自动' : '策略自动 · ' + String(a.approval).replace('auto:policy-', ''))}</div>`
+          : ''}</td>
         <td style="white-space:nowrap">${targetCell}</td>
         <td title="${esc(reason)}">${esc(truncTxt(reason, 70))}</td>
         <td title="${esc(clientRef)}" style="font-size:12px;color:var(--sub);white-space:nowrap">${clientRef ? esc(truncTxt(clientRef, 18)) : '—'}</td>
@@ -200,6 +202,9 @@ export async function loadPending(params) {
       <h3>${esc(p.pr_id)} <span class="badge pending" title="${esc(p.op)}">${esc(OP_PROPS_CN[p.op] || p.op)}</span>${history
         ? ` <span class="badge ${esc(p.status)}">${p.status === 'approved' ? '已通过' : '已驳回'}</span>` : ''}</h3>
       ${body}
+      ${!history && p.deferred_reason
+        ? `<div class="row"><b>未自动生效</b><span class="badge pending" title="项目已开启审批策略，但本条未满足硬条件或配额">${esc(p.deferred_reason)}</span> <span style="color:var(--sub)">按提示改写后再提交，不必重复重试</span></div>`
+        : ''}
       ${history
         ? `<div class="row"><b>审批结果</b><span class="badge ${esc(p.status)}">${p.status === 'approved' ? '已通过（已入活库）' : '已驳回（未入活库）'}</span> · ${esc(fmtTs(p.decided_at))}（${esc(relTime(p.decided_at))}） · 审批人 ${esc(p.decided_by === 'human' ? '人' : (p.decided_by || '人'))}</div>
       ${p.reject_reason ? `<div class="row"><b>驳回理由</b>${esc(p.reject_reason)}</div>` : ''}` : ''}
