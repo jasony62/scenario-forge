@@ -110,7 +110,7 @@ class TestMcpHttp(unittest.TestCase):
             if a.get("name") == TEST_AGENT_NAME:
                 api("POST", "/api/agents/delete", {"agent_id": a["agent_id"]})
         st, j, _ = api("POST", "/api/agents/create",
-                       {"name": TEST_AGENT_NAME, "role": "eval",
+                       {"name": TEST_AGENT_NAME, "role": "custom",
                         "scopes": {"default": ["read"]}})
         assert st == 200, f"创建测试智能体失败: {st} {j}"
         cls.agent_id = j["agent"]["agent_id"]

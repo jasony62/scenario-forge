@@ -27,6 +27,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract as C  # noqa: E402  角色预设（角色即权限契约）
 import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR）
 
 ROOT = paths.ROOT
@@ -73,9 +74,62 @@ def _save(data):
         _loaded["mtime"] = AGENTS_FILE.stat().st_mtime
 
 
+class RoleScopeError(ValueError):
+    """角色与能力组不匹配（非 custom 角色的组必须等于预设组）。"""
+
+    def __init__(self, role, expected, given):
+        self.role = role
+        self.expected = expected
+        self.given = given
+        super().__init__(
+            f"角色 {role} 的能力组固定为 {expected}，收到 {given}；"
+            f"需要自由组合请把角色改为 custom")
+
+
+def _check_role_scopes(role, scopes):
+    """校验「角色即权限契约」：非 custom 角色逐项目的组必须等于预设组。"""
+    if role not in C.ROLE_PRESETS:
+        raise ValueError(f"未知角色 {role}（可选：{list(C.ROLE_PRESETS)}）")
+    expected = C.role_groups(role)
+    if expected is None:            # custom：自由组合
+        return
+    exp = sorted(set(expected))
+    if not scopes:
+        raise RoleScopeError(role, exp, [])
+    for proj, groups in scopes.items():
+        got = sorted(set(groups or []))
+        if got != exp:
+            raise RoleScopeError(role, exp, got)
+
+
+def effective_role(agent):
+    """实际生效角色：非 custom 角色但能力组已偏离预设时，返回 custom（防止名实不符）。"""
+    role = (agent or {}).get("role") or ""
+    expected = C.role_groups(role)
+    if expected is None:
+        return "custom"
+    exp = sorted(set(expected))
+    scopes = agent.get("scopes") or {}
+    if not scopes:
+        return "custom"
+    for groups in scopes.values():
+        if sorted(set(groups or [])) != exp:
+            return "custom"
+    return role
+
+
 def _public(agent):
-    """脱敏视图：不含 token_hash；只留 token_prefix。"""
-    return {k: v for k, v in agent.items() if k != "token_hash"}
+    """脱敏视图：不含 token_hash；只留 token_prefix，并附角色生效情况。"""
+    view = {k: v for k, v in agent.items() if k != "token_hash"}
+    eff = effective_role(agent)
+    view["effective_role"] = eff
+    view["role_drift"] = bool((agent or {}).get("role") != eff)
+    return view
+
+
+def public_view(agent):
+    """对外调用的脱敏视图（server 与 CLI 共用）。"""
+    return _public(agent)
 
 
 def create_agent(name, role, scopes, expires_days=None, notes="", created_by="console",
@@ -84,6 +138,7 @@ def create_agent(name, role, scopes, expires_days=None, notes="", created_by="co
     data = _load()
     if any(a["name"] == name for a in data["agents"]):
         raise ValueError(f"智能体名称 {name} 已存在")
+    _check_role_scopes(role, scopes)
     agent_id = "agt-" + secrets.token_hex(3)
     rand = secrets.token_urlsafe(24)
     token = f"sfk_{env}_{agent_id[-4:]}_{rand}"
@@ -170,6 +225,9 @@ def update_agent(agent_id, patch):
         if a["agent_id"] == agent_id:
             allowed = ("name", "display_name", "role", "scopes",
                        "status", "expires_at", "notes")
+            if "role" in patch or "scopes" in patch:
+                _check_role_scopes(patch.get("role", a.get("role")),
+                                   patch.get("scopes", a.get("scopes") or {}))
             for k, v in patch.items():
                 if k not in allowed:
                     raise ValueError(f"不允许更新的字段：{k}")

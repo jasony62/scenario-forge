@@ -2436,6 +2436,7 @@
       ],
       "errors": [
         "VALIDATION",
+        "CONFLICT",
         "UNAUTHORIZED",
         "FORBIDDEN_SCOPE"
       ]
@@ -2463,6 +2464,7 @@
       ],
       "errors": [
         "VALIDATION",
+        "CONFLICT",
         "NOT_FOUND"
       ]
     },
@@ -5610,6 +5612,9 @@
             "403": {
               "description": "FORBIDDEN_SCOPE: FORBIDDEN_SCOPE"
             },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
             "default": {
               "description": "结构化错误：见 components.schemas.Error"
             }
@@ -5651,7 +5656,8 @@
                 }
               }
             }
-          }
+          },
+          "description": "角色即权限契约：role!=custom 时 scopes 必须逐项目等于该角色预设能力组，偏离返回 409 CONFLICT（details: role/expected/given）；自由组合请用 custom。agent 视图含 effective_role 与 role_drift。"
         }
       },
       "/api/agents/update": {
@@ -5681,6 +5687,9 @@
             "404": {
               "description": "NOT_FOUND: NOT_FOUND"
             },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
             "default": {
               "description": "结构化错误：见 components.schemas.Error"
             }
@@ -5709,7 +5718,8 @@
                 }
               }
             }
-          }
+          },
+          "description": "改 role 或 scopes 时按合并后的结果校验：非 custom 角色的能力组必须等于预设组，否则 409 CONFLICT（改角色须同时给该角色的组，或改用 custom）。"
         }
       },
       "/api/agents/rotate-token": {

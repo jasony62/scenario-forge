@@ -43,7 +43,7 @@ EVENTS_FILE = DATA_ROOT / "_agent_events.jsonl"
 PROMPTS_FILE = DATA_ROOT / "_agent_prompts.json"
 RUNS_FILE = DATA_ROOT / "_runs.json"
 
-EVENT_FIELDS = {"ts", "request_id", "agent_id", "agent_name", "project", "tool",
+EVENT_FIELDS = {"ts", "request_id", "agent_id", "agent_name", "role", "project", "tool",
                 "group", "target", "status", "error_code", "http_status",
                 "duration_ms", "run_id", "via", "client"}
 
@@ -203,6 +203,45 @@ class TestAgentsBase(unittest.TestCase):
         s, r = post("/api/agents/create", {"name": "unittest-agt-x", "role": "dev",
                                            "scopes": {TEST_PROJECT: ["admin"]}})
         self.assertEqual((s, r["error"]["code"]), (400, "VALIDATION"))
+
+    def test_03_role_is_scope_contract(self):
+        """角色即权限契约：非 custom 角色的组必须等于预设组，偏离 409；custom 放行。"""
+        # 角色 eval 只允许 read+eval，仅给 read → 409 CONFLICT 且 details 带 expected
+        s, r = post("/api/agents/create", {"name": "unittest-agt-role1", "role": "eval",
+                                           "scopes": {TEST_PROJECT: ["read"]}})
+        self.assertEqual((s, r["error"]["code"]), (409, "CONFLICT"))
+        self.assertEqual(r["error"]["details"]["role"], "eval")
+        self.assertEqual(r["error"]["details"]["expected"], ["eval", "read"])
+        self.assertIn("custom", r["error"]["message"])
+        # 角色 scene_manage 给错组同样拒收
+        s, r = post("/api/agents/create", {"name": "unittest-agt-role1", "role": "scene_manage",
+                                           "scopes": {TEST_PROJECT: ["read", "eval"]}})
+        self.assertEqual((s, r["error"]["code"]), (409, "CONFLICT"))
+        # 角色与组一致 → 成功，视图带 effective_role / role_drift=false
+        s, r = post("/api/agents/create", {"name": "unittest-agt-role1", "role": "eval",
+                                           "scopes": {TEST_PROJECT: ["read", "eval"]}})
+        self.assertEqual(s, 200, r)
+        self.assertEqual(r["agent"]["effective_role"], "eval")
+        self.assertFalse(r["agent"]["role_drift"])
+        aid = r["agent"]["agent_id"]
+        # 只改角色不给组 → 合并后偏离 → 409
+        s, r = post("/api/agents/update", {"agent_id": aid, "patch": {"role": "dev"}})
+        self.assertEqual((s, r["error"]["code"]), (409, "CONFLICT"))
+        self.assertEqual(r["error"]["details"]["given"], ["eval", "read"])
+        # 角色与组一起改 → 成功
+        s, r = post("/api/agents/update", {"agent_id": aid, "patch": {
+            "role": "dev", "scopes": {TEST_PROJECT: ["read", "demand"]}}})
+        self.assertEqual(s, 200, r)
+        self.assertEqual(r["agent"]["effective_role"], "dev")
+        # custom 自由组合放行
+        s, r = post("/api/agents/create", {"name": "unittest-agt-role2", "role": "custom",
+                                           "scopes": {TEST_PROJECT: ["read", "suite"]}})
+        self.assertEqual(s, 200, r)
+        self.assertFalse(r["agent"]["role_drift"])
+        # 列表也带 effective_role（不是只有创建/更新响应带）
+        s, j = get("/api/agents?limit=50")
+        row = [x for x in j["agents"] if x["agent_id"] == aid][0]
+        self.assertEqual((row["effective_role"], row["role_drift"]), ("dev", False))
 
     # ------------------------------------------------ ③ scope 矩阵
     def test_10_scope_matrix(self):
@@ -486,7 +525,7 @@ class TestTokenMode(unittest.TestCase):
         self.assertEqual(s, 200)
         # 智能体令牌在 --token 模式下仍按 scope 工作
         cr = req(TOKEN_BASE, "POST", "/api/agents/create",
-                 {"name": "unittest-agt-tk", "role": "dev",
+                 {"name": "unittest-agt-tk", "role": "custom",
                   "scopes": {TEST_PROJECT: ["read"]}},
                  headers={"X-SF-Token": ADMIN_TOKEN})
         self.assertEqual(cr[0], 200)

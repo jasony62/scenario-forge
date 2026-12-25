@@ -18,7 +18,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 67 + server 27 + agents 13 + mcp_http 20 + mcp 14 + contract 11 + policy 10 = 162）
+# 4. 全量单元测试（forge 67 + server 27 + agents 14 + mcp_http 20 + mcp 14 + contract 12 + policy 10 = 164）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -44,7 +44,7 @@ python3 scripts/acceptance.py --project default
 | 审批策略 | tests/test_policy.py | 默认人审、策略校验（不可自动 op / 未知 op / mode 非法）、assisted 自动生效与台账、相似度与配额 defer、kill switch、人批准仍可用 |
 | 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，25 项 |
 
-统一入口 `python3 tests/run_tests.py`（162 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（164 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -93,6 +93,12 @@ curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true
 「智能体」页签管理（权限与令牌 / 接入包 / 提示词 / 运行监控）。注意：本方案是
 **协作约束，不是多租户强隔离**——给不可信方部署须收权（--token、MCP 只走
 HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version`。
+
+**角色即权限契约**：非 `custom` 角色的能力组由 `ROLE_PRESETS` 固定，创建/更新时
+逐项目校验，偏离返回 409 `CONFLICT`（details 带 `role/expected/given`）；只有
+`custom` 允许自由组合。智能体视图附带 `effective_role` 与 `role_drift`（历史数据
+若能力组偏离预设，生效角色按 `custom` 处理并打标），控制台列表会显示「权限已偏离
+预设」。事件日志记 `role`，审计不必再回注册表反查。
 
 **长操作**：不提供异步任务接口——本地回环 + 单项目数据量小，同步超时 HTTP 30s / MCP 60s，超时返回 `TIMEOUT`，批量操作请拆分。
 
@@ -206,7 +212,7 @@ scenario-forge/
     mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
-  tests/                   # 162 用例：forge / server / agents / mcp_http / mcp / contract / policy
+  tests/                   # 164 用例：forge / server / agents / mcp_http / mcp / contract / policy
     _env.py                # 测试数据根隔离（SF_PROJECTS_DIR → .temp/test-projects/<suite>-<pid>）
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
@@ -253,6 +259,11 @@ subprocess 调 forge.py，不重复实现。想找任何行为定义，直接看
 | 评估智能体 | 按 rubric 打分、产出失败证据 | 与开发智能体同进程 |
 | 开发智能体 | 按需求卡实现 | 读写场景库 |
 | 人 | 仅经 Web 控制台浏览 + 批准/驳回；可在项目上授权「受控自动」 | 直接编辑数据文件 |
+
+上表四个角色在系统里是**权限契约**（角色 → 固定能力组，见 `ROLE_PRESETS`），
+不是提示词标签：给智能体选了「评估智能体」就拿不到 `scenario_edit`，想让它顺手
+改场景必须先改成 `custom` 并显式勾选——这一步会让它在列表里显示为自定义，
+不再顶着「评估」的名。
 
 提案自动化边界（三段式；规则与策略都落文件，不靠临场判断）：
 
@@ -403,6 +414,6 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
   `sf_approval_policy`（读）与 `sf_set_approval_policy`（人专属），控制台总览页
   审批策略卡（含一键关闭）、待审页自动来源徽标与 `deferred_reason`；数据根改为
   `scripts/paths.py` 单点解析并支持 `SF_PROJECTS_DIR`（测试/冒烟默认隔离到
-  `.temp/`，不再污染 `projects/_projects.jsonl`）；契约升 0.12.0，测试 162 用例全过
+  `.temp/`，不再污染 `projects/_projects.jsonl`）；契约升 0.12.0，测试 164 用例全过
 
 > AI生成

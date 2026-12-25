@@ -360,7 +360,8 @@ HUMAN_ONLY_TOOLS = {
 # 工具 → 能力组（反向索引）
 TOOL_TO_GROUP = {t: g for g, ts in TOOL_GROUPS.items() for t in ts}
 
-# 角色预设：创建智能体时的默认能力组模板
+# 角色预设：角色即权限契约——非 custom 角色的 scopes（逐项目）必须等于预设能力组，
+# 由 agents.py 在创建/更新时强制校验（偏离 409 CONFLICT）；custom 才允许自由组合。
 ROLE_PRESETS = {
     "scene_manage": {"name": "场景管理智能体",
                      "groups": ["read", "scenario_edit", "suite"],
@@ -378,6 +379,14 @@ ROLE_PRESETS = {
                "groups": [],
                "desc": "不绑定模板提示词，手工勾选能力组"},
 }
+
+def role_groups(role):
+    """角色 → 该角色唯一允许的能力组（custom / 未知角色返回 None＝自由组合）。"""
+    preset = ROLE_PRESETS.get(role)
+    if not preset or role == "custom":
+        return None
+    return list(preset["groups"])
+
 
 # 智能体自身元工具（不进能力组，任何有效令牌/本机均可调用）
 AGENT_META_TOOLS = {"sf_whoami", "sf_get_prompt", "sf_heartbeat"}
@@ -484,13 +493,18 @@ AGENT_ADMIN_ENDPOINTS = [
                          "scopes": {"type": "object", "required": True},
                          "expires_days": {"type": "integer", "required": False},
                          "notes": {"type": "string", "required": False}}},
-     "returns": ["agent", "token"], "errors": ["VALIDATION", "UNAUTHORIZED", "FORBIDDEN_SCOPE"]},
+     "returns": ["agent", "token"], "errors": ["VALIDATION", "CONFLICT", "UNAUTHORIZED", "FORBIDDEN_SCOPE"],
+     "note": "角色即权限契约：role!=custom 时 scopes 必须逐项目等于该角色预设能力组，"
+             "偏离返回 409 CONFLICT（details: role/expected/given）；自由组合请用 custom。"
+             "agent 视图含 effective_role 与 role_drift。"},
     {"id": "agents-update", "method": "POST", "path": "/api/agents/update",
      "capability": "agents-update",
      "summary": "更新智能体（改名/改 scope/启停/过期）",
      "params": {"body": {"agent_id": {"type": "string", "required": True},
                          "patch": {"type": "object", "required": True}}},
-     "returns": ["agent"], "errors": ["VALIDATION", "NOT_FOUND"]},
+     "returns": ["agent"], "errors": ["VALIDATION", "CONFLICT", "NOT_FOUND"],
+     "note": "改 role 或 scopes 时按合并后的结果校验：非 custom 角色的能力组必须等于预设组，"
+             "否则 409 CONFLICT（改角色须同时给该角色的组，或改用 custom）。"},
     {"id": "agents-rotate", "method": "POST", "path": "/api/agents/rotate-token",
      "capability": "agents-rotate",
      "summary": "轮换令牌（旧令牌立即失效）",

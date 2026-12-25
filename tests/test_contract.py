@@ -146,6 +146,21 @@ class TestContractConsistency(unittest.TestCase):
         branches = {b["properties"]["op"].get("const") for b in schema["oneOf"]}
         self.assertEqual(branches, set(C.PROPOSAL_OPS))
 
+    def test_role_presets_are_scope_contract(self):
+        """角色预设即权限契约：组必须存在于 GROUP_ORDER、不含 admin，custom 为空。"""
+        self.assertIn("custom", C.ROLE_PRESETS)
+        self.assertEqual(C.ROLE_PRESETS["custom"]["groups"], [])
+        for role, preset in C.ROLE_PRESETS.items():
+            self.assertIn("groups", preset, role)
+            if role == "custom":
+                continue
+            self.assertTrue(preset["groups"], f"{role} 至少给一组")
+            for g in preset["groups"]:
+                self.assertIn(g, C.GROUP_ORDER, f"{role} 的组 {g} 不在 GROUP_ORDER")
+                self.assertNotEqual(g, "admin", f"{role} 不得含 admin")
+            self.assertEqual(sorted(C.role_groups(role)), sorted(set(preset["groups"])))
+        self.assertIsNone(C.role_groups("custom"))
+
     def test_state_machines_complete(self):
         for name in ("scenario", "demand", "suite", "proposal"):
             self.assertIn(name, C.STATE_MACHINES)

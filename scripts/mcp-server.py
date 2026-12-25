@@ -606,7 +606,7 @@ TOOLS = [
     {
         "name": "sf_whoami",
         "description": "确认当前身份与权限：返回 {kind:agent|admin|anonymous, "
-                       "agent{agent_id,name,role,scopes}, projects, allowed_tools}。"
+                       "agent{agent_id,name,role,effective_role,role_drift,scopes}, projects, allowed_tools}。"
                        "接入第一步先调它（配合 sf_contract），不要凭记忆猜权限。只读。",
         "inputSchema": {"type": "object", "properties": {}},
         "annotate": "read",

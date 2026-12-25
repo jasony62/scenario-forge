@@ -680,7 +680,7 @@ class TestServerAPI(unittest.TestCase):
 
             # ---- agents / runs / run-detail / agent-activity
             s, ag = req_json("POST", "/api/agents/create", {
-                "name": "unittest-srv-page", "role": "dev",
+                "name": "unittest-srv-page", "role": "custom",
                 "scopes": {proj: ["read"]}})
             self.assertEqual(s, 200, ag)
             agent_id = ag["agent"]["agent_id"]

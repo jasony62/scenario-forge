@@ -15,12 +15,13 @@
 - `approve` / `reject` / `delete-project` / `delete-persona` / `delete-demand` / `set-approval-policy` 为人专属操作，任何令牌均返回 403 `HUMAN_ONLY`；`admin` 能力组永不对智能体开放。
 - `policy.py` 的 `NEVER_AUTO_OPS`（delete / merge / deprecate / status_change）永不自动，写策略时即拒收；自动生效判定失败必须回 `deferred_reason`，不得静默挂起。
 - `_agents.json` 中令牌只存 sha256，禁止明文落盘。
+- 角色即权限契约：非 `custom` 角色的 `scopes` 必须逐项目等于 `contract.ROLE_PRESETS[role]["groups"]`，由 `agents._check_role_scopes` 在创建/更新时强制校验（偏离 409 `CONFLICT`）。不要为图省事放宽这条，也不要在界面层绕过——`custom` 是唯一合法出口。
 - 保持幂等语义（`propose` 与 `build-suite` 的 `client_ref`、`derive` 重复消费）与统一错误模型（HTTP / MCP / CLI 同一套码）。
 
 ## 变更同步与验证
 - 改动契约、端点、能力矩阵或 MCP 工具时，同步更新 `docs/api-schema.json` 与对应测试断言：`python3 scripts/forge.py contract --out docs/api-schema.json`。
 - 修改后依次验证：
-  - `python3 tests/run_tests.py`（162 用例；各套件经 `tests/_env.py` 把 `SF_PROJECTS_DIR` 指到 `.temp/test-projects/<suite>-<pid>/`，跑完即删，仓库 `projects/` 不被写入）
+  - `python3 tests/run_tests.py`（164 用例；各套件经 `tests/_env.py` 把 `SF_PROJECTS_DIR` 指到 `.temp/test-projects/<suite>-<pid>/`，跑完即删，仓库 `projects/` 不被写入）
   - `python3 scripts/smoke.py`（端到端全链 66 项；同样跑在一次性临时数据根，跑完即删）
   - 涉及智能体接入面时加跑 `python3 scripts/acceptance.py --project default`
 - 详细契约、目录结构、数据流与角色纪律以根目录 `README.md` 为准。

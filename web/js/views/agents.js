@@ -24,6 +24,52 @@ async function showTokenOnce(title, token, agentName) {
 }
 
 // ---------------------------------------------------------------- 项目 × 能力组编辑器
+// 角色≠custom：能力组由角色固定，只勾「授权给哪些项目」（角色即权限契约）
+let scopeRole = 'custom';
+let roleGroupsCache = null;
+
+async function roleGroupsOf(role) {
+  const c = await ensureContract();
+  const p = c.rolePresets[role] || {};
+  const groups = p.groups || [];
+  roleGroupsCache = groups;
+  return { groups, desc: p.desc || '', name: p.name || role };
+}
+
+async function fixedScopeHtml(role, current = {}) {
+  const { groups, desc } = await roleGroupsOf(role);
+  const pj = await api('/api/projects');
+  const projects = pj.projects || [getProject()];
+  const cur = getProject();
+  const ordered = [cur, ...projects.filter(p => p !== cur)];
+  const label = groups.map(g => esc(GROUP_CN[g] || g)).join('、') || '（无）';
+  return `<div class="hint" style="margin:0 0 6px">角色「${esc(roleLabel(role))}」的能力组固定为：<b>${label}</b>。${esc(desc)}<br>
+      你只需选择授权给哪些项目；要自由组合能力组，请回上一步把角色改成「自定义」。</div>
+    <div id="m-ag-fixed">${ordered.map(p =>
+      `<label style="display:flex;gap:6px;align-items:center;font-size:13px;padding:3px 0">
+         <input type="checkbox" class="ag-proj" data-project="${esc(p)}"${(current[p] || []).length ? ' checked' : ''}>
+         项目 <b>${esc(p)}</b>${p === 'default' ? '（缺省项目）' : ''}</label>`).join('')}</div>
+    <div class="hint" id="m-ag-preview-line" style="margin-top:8px;padding:6px 10px;border:1px dashed var(--line);border-radius:6px"></div>`;
+}
+
+function collectFixedScopes() {
+  const scopes = {};
+  $$('#modal-body input.ag-proj:checked').forEach(x => {
+    scopes[x.dataset.project] = [...(roleGroupsCache || [])];
+  });
+  return scopes;
+}
+
+function roleLabel(role) {
+  return ROLE_CN[role] || role;
+}
+
+async function scopeBlockHtml(role, current = {}) {
+  scopeRole = role;
+  if (role === 'custom') return scopeEditorHtml(current);
+  return fixedScopeHtml(role, current);
+}
+
 // 所有项目一组能力组复选框（admin 置灰）+ 实时预览「可执行 N 项」
 async function scopeEditorHtml(current = {}) {
   const c = await ensureContract();
@@ -63,7 +109,7 @@ function collectScopesFromDom() {
 async function updateScopePreview() {
   const line = $('#m-ag-preview-line');
   if (!line) return;
-  const scopes = collectScopesFromDom();
+  const scopes = $('#m-ag-fixed') ? collectFixedScopes() : collectScopesFromDom();
   const total = Object.values(scopes).flat().length;
   const c = await ensureContract();
   const tools = await toolsPreview(Object.values(scopes).flat());
@@ -84,7 +130,7 @@ function accessRowHtml(a) {
     `<div style="font-size:12px">${esc(p)}：${gs.length ? gs.map(g => esc(GROUP_CN[g] || g)).join('、') : '<i style="color:var(--sub)">（无能力组）</i>'}</div>`).join('') || '<i style="color:var(--sub)">未授权任何项目</i>';
   const stat = a.stats_24h || { calls: 0, failed: 0, denied: 0 };
   return `<tr>
-      <td><b>${esc(a.display_name || a.name)}</b><div style="font-size:11.5px;color:var(--sub)">${esc(a.agent_id)} · ${esc(ROLE_CN[a.role] || a.role)}</div></td>
+      <td><b>${esc(a.display_name || a.name)}</b><div style="font-size:11.5px;color:var(--sub)">${esc(a.agent_id)} · ${esc(ROLE_CN[a.role] || a.role)}${a.role_drift ? ' · <b style="color:var(--warn,#e0a800)">权限已偏离预设</b>' : ''}</div></td>
       <td>${st ? '✅ 启用' : '⛔ 停用'}${a.expires_at ? `<div style="font-size:11.5px">到期 ${esc(a.expires_at.slice(0, 10))}</div>` : ''}</td>
       <td>${scopes}</td>
       <td style="white-space:nowrap">${stat.calls} 次<div style="font-size:11.5px;color:var(--sub)">失败 ${stat.failed} · 被拒 ${stat.denied}</div></td>
@@ -155,9 +201,10 @@ registerAction('agents:create', async () => {
       }),
       validate: f => f['m-ag-name'].trim() ? '' : '名称不能为空' });
   if (!basics) return;
-  // 第 2 步：项目与权限（预填角色默认组）
+  // 第 2 步：授权项目（能力组由角色固定；custom 才自由组合）
   const presetGroups = { [getProject()]: (c.rolePresets[basics.role] || {}).groups || [] };
-  const scopeHtml = await scopeEditorHtml(presetGroups);
+  const scopeHtml = await scopeBlockHtml(basics.role,
+    basics.role === 'custom' ? {} : presetGroups);
   const ok = await modal(`新建智能体 · 第 2 / 2 步 · 项目与权限（${esc(basics.name)}）`,
     `<div class="hint" style="margin:0">按「项目 × 能力组」授权；勾选即实时预览可执行范围。</div>${scopeHtml}`,
     { okText: '创建并签发令牌', wide: true,
@@ -167,9 +214,11 @@ registerAction('agents:create', async () => {
         return null;
       },
       onSubmit: async () => {
-        const scopes = collectScopesFromDom();
+        const scopes = $('#m-ag-fixed') ? collectFixedScopes() : collectScopesFromDom();
         if (!Object.values(scopes).some(gs => gs && gs.length)) {
-          throw new Error('至少给一个项目勾选一个能力组（纯只读也勾「只读查询」）');
+          throw new Error(scopeRole === 'custom'
+            ? '至少给一个项目勾选一个能力组（纯只读也勾「只读查询」）'
+            : '至少勾选一个授权项目');
         }
         const days = parseInt(basics.exp, 10);
         const j = await apiPost('/api/agents/create', {
@@ -194,13 +243,13 @@ registerAction('agents:edit', async d => {
   // 第 1 步：基本信息与状态
   const basics = await modal(`编辑 ${a.name} · 第 1 / 2 步 · 基本信息`,
     `<div style="display:grid;grid-template-columns:110px 1fr;gap:8px;align-items:center">
-       <label>角色预设</label><select id="m-ag-role">${Object.keys(c.rolePresets).map(r => `<option value="${esc(r)}"${r === a.role ? ' selected' : ''}>${esc(ROLE_CN[r] || r)}</option>`).join('')}</select>
+       <label>角色预设</label><select id="m-ag-role">${Object.keys(c.rolePresets).map(r => `<option value="${esc(r)}"${r === (a.effective_role || a.role) ? ' selected' : ''}>${esc(ROLE_CN[r] || r)}</option>`).join('')}</select>
        <label>状态</label><select id="m-ag-status"><option value="active"${a.status === 'active' ? ' selected' : ''}>启用</option><option value="inactive"${a.status === 'inactive' ? ' selected' : ''}>停用</option></select>
-     </div>`,
+     </div>${a.role_drift ? `<div class="hint" style="margin-top:6px;padding:6px 10px;border:1px solid var(--warn,#e0a800);border-radius:6px">⚠️ 该智能体的能力组与角色「${esc(ROLE_CN[a.role] || a.role)}」的预设不一致（历史数据）。已按「自定义」处理：保存即把角色落为自定义；想恢复角色约束，请选择对应角色并重新授权项目。</div>` : ''}`,
     { okText: '下一步', valueGetter: f => ({ role: f['m-ag-role'], status: f['m-ag-status'] }) });
   if (!basics) return;
-  // 第 2 步：项目与权限（预填现状）
-  const scopeHtml = await scopeEditorHtml(a.scopes || {});
+  // 第 2 步：项目与权限（非 custom 角色按预设组锁定，custom 预填现状）
+  const scopeHtml = await scopeBlockHtml(basics.role, a.scopes || {});
   await modal(`编辑 ${a.name} · 第 2 / 2 步 · 项目与权限`,
     `<div class="hint" style="margin:0">保存后立即生效；被移除权限的调用将被拒绝。</div>${scopeHtml}`,
     { okText: '保存修改', wide: true,
@@ -210,9 +259,11 @@ registerAction('agents:edit', async d => {
         return null;
       },
       onSubmit: async () => {
-        const scopes = collectScopesFromDom();
+        const scopes = $('#m-ag-fixed') ? collectFixedScopes() : collectScopesFromDom();
         if (!Object.values(scopes).some(gs => gs && gs.length)) {
-          throw new Error('至少给一个项目勾选一个能力组');
+          throw new Error(scopeRole === 'custom'
+            ? '至少给一个项目勾选一个能力组'
+            : '至少勾选一个授权项目');
         }
         await apiPost('/api/agents/update', {
           agent_id: a.agent_id, patch: { role: basics.role, status: basics.status, scopes },

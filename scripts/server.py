@@ -370,8 +370,8 @@ def _runs_view(project=None, agent_id=None, status=None):
 
 
 def _agent_view(agent):
-    """脱敏视图（仅去除 token_hash）。"""
-    return {k: v for k, v in agent.items() if k != "token_hash"}
+    """脱敏视图（去 token_hash；附 effective_role / role_drift）。"""
+    return AG.public_view(agent)
 
 
 def _allowed_tools(agent):
@@ -534,6 +534,7 @@ class Handler(BaseHTTPRequestHandler):
             "request_id": self.headers.get("X-Request-Id") or uuid.uuid4().hex[:12],
             "agent_id": aid,
             "agent_name": aname,
+            "role": (agent or {}).get("role"),
             "project": proj or "default",
             "tool": PATH_TO_TOOL.get(path) or path,
             "group": PATH_TO_GROUP.get(path),
@@ -1231,6 +1232,9 @@ class Handler(BaseHTTPRequestHandler):
                     name, role, scopes, expires_days=expires_days,
                     notes=payload.get("notes", ""),
                     created_by=(self._actor or {}).get("actor_name") or "console")
+            except AG.RoleScopeError as e:
+                return self._err("CONFLICT", str(e),
+                                 {"role": e.role, "expected": e.expected, "given": e.given})
             except ValueError as e:
                 return self._err("CONFLICT", str(e))
             return self._send(200, {"agent": _agent_view(agent), "token": token,
@@ -1254,6 +1258,9 @@ class Handler(BaseHTTPRequestHandler):
                                          {"group": "admin", "project": p})
             try:
                 agent = AG.update_agent(aid, patch)
+            except AG.RoleScopeError as e:
+                return self._err("CONFLICT", str(e),
+                                 {"role": e.role, "expected": e.expected, "given": e.given})
             except ValueError as e:
                 return self._err("VALIDATION", str(e))
             if not agent:
