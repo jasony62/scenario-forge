@@ -225,8 +225,13 @@ __marimo__/
 # 本地中间产物
 .temp/
 
-# 运行时事件轮转文件
+# 运行时产物：随使用生成，不入库（项目内容 projects/<项目>/** 照常入库）
+projects/_agent_events.jsonl
 projects/_agent_events.jsonl.[0-9]*
+projects/_runs.json
+projects/_agents.json
+projects/_projects.jsonl
+projects/_agent_prompts.json
 
 # macOS 目录元数据
 .DS_Store

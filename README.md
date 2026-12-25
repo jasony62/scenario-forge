@@ -172,13 +172,18 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 agents.py / prompts.py` 都经它取路径，不在别处硬编码目录。测试与冒烟默认落在
 一次性临时根（`.temp/`），跑完即删，不往仓库数据写任何登记。
 
+版本库里只保留代码、文档与**项目内容**（`projects/<项目>/` 的网格、画像、场景、
+场景集、需求卡、提案、台账）；数据根下的运行时产物（上面标注「不入库」的五个
+文件）随使用生成、含令牌 hash 与调用日志，已在 `.gitignore` 忽略。
+
 ```
 scenario-forge/
   projects/                # 数据根（多项目容器，每项目数据完全隔离）
-    _agents.json           # 智能体注册表（全局；token 只存 sha256）
-    _agent_events.jsonl    # 智能体调用日志（含被拒；2MB 轮转保留 1 份）
-    _agent_prompts.json    # 角色提示词（项目覆盖 + 版本历史）
-    _runs.json             # 运行轨迹（run_id 心跳，保留 200 条）
+    _agents.json           # 智能体注册表（全局；token 只存 sha256）——运行时产物，不入库
+    _agent_events.jsonl    # 智能体调用日志（含被拒；2MB 轮转）——运行时产物，不入库
+    _agent_prompts.json    # 角色提示词（项目覆盖 + 版本历史）——运行时产物，不入库
+    _runs.json             # 运行轨迹（run_id 心跳，保留 200 条）——运行时产物，不入库
+    _projects.jsonl        # 项目事件登记（删项目仍留痕）——运行时产物，不入库
     default/               # 默认项目 = scenario-forge 仓库自身（自举）
       grid.json            # 坐标网格：画像轴 × 任务轴，cells 记录每格场景
       suite-rules.json     # 组卷规则（配比/覆盖/失败优先/规模上限），改版须记版本

@@ -5,6 +5,7 @@
 ## 技术栈与边界
 - 仅用 Python 3 标准库，零第三方依赖；`web/` 为原生 ES 模块静态前端，由 `scripts/server.py` 托管。
 - 数据根（`projects/` 及其下项目、`_agents.json`、`_agent_events.jsonl`、`_runs.json`、`_agent_prompts.json`）只经 `scripts/paths.py` 解析：缺省仓库内 `projects/`，环境变量 `SF_PROJECTS_DIR` 可覆盖。禁止在别处硬编码 `ROOT / "projects"`。
+- 版本库只收代码、文档与项目内容（`projects/<项目>/**`）。运行时产物 `_agents.json`、`_agent_prompts.json`、`_agent_events.jsonl`(含轮转)、`_runs.json`、`_projects.jsonl` 已在 `.gitignore` 忽略，不要 `git add -f` 提交。
 - `scripts/contract.py` 是端点、枚举、错误码、状态机、能力矩阵、能力组、角色预设的单点定义。
 - `scripts/forge.py` 是业务逻辑与提案提交、活库写入的唯一入口；`server.py` 只做 subprocess 转接，不重复实现业务；`mcp-server.py` 与 `mcp_http.py` 复用同一工具表与 scope 规则。
 - 任何行为定义先查 `forge.py` 对应子命令函数（`cmd_propose` / `cmd_approve` / `cmd_build_suite` …），不要在多处复制逻辑。
