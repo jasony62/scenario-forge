@@ -7,7 +7,7 @@ import { registerAction } from '../core/actions.js';
 import { getProject } from '../core/project.js';
 import { PAGE_SIZE, paginate, fetchPage, fetchAllPaged } from '../core/pagination.js';
 import { ROLE_CN, GROUP_CN, state, ensureContract, toolsPreview } from '../features/agent-common.js';
-import { renderConnect } from '../features/agent-connect.js';
+import { renderConnect, bindConnect } from '../features/agent-connect.js';
 import { renderPrompts, bindPrompts } from '../features/agent-prompts.js';
 import { renderRuns } from '../features/agent-runs.js';
 
@@ -329,7 +329,7 @@ export async function render(sub) {
     if (state.sub === 'access') { body.innerHTML = await renderAccess(); await loadAccessTable(); }
     else if (state.sub === 'prompts') { body.innerHTML = await renderPrompts(); bindPrompts(); }
     else if (state.sub === 'runs') { await renderRuns(); }   // 运行监控自渲染（分页容器多层）
-    else body.innerHTML = await renderConnect();
+    else { body.innerHTML = await renderConnect(); bindConnect(); }
   } catch (e) {
     body.innerHTML = `<div class="empty-note">加载失败：${esc(e.message)}</div>`;
   }

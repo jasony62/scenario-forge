@@ -26,6 +26,7 @@ export const AGENT_ONLINE_MS = 5 * 60 * 1000;      // 在线判定窗口
 export const state = {
   sub: 'connect',            // 当前子页（默认接入配置，见设计文档 §7.1）
   kitRole: 'scene_manage',   // 接入配置页当前角色
+  kitAgent: '',              // 接入配置页「按具体智能体生成」（custom / 偏离预设必选）
   connectTab: 'generic',     // 客户端 Tab
   promptRole: 'demand_flow',         // 提示词页当前角色（作用项目一律取顶部全局项目）
   filterAgentId: '',         // 运行监控调用记录筛选：智能体（可由业务页「查看记录」带入）
@@ -54,24 +55,28 @@ export async function toolsPreview(groups) {
   return [...tools].sort();
 }
 
-export async function fetchKit(role, project) {
-  return rawGet('/api/agent-kit', { role, project: project || getProject() });
+export async function fetchKit(role, project, agentId) {
+  const query = { role, project: project || getProject() };
+  if (agentId) query.agent_id = agentId;
+  return rawGet('/api/agent-kit', query);
 }
 
 // 生成完整接入包 Markdown（设计文档 §8.3）
-export async function buildAgentKitMarkdown(role) {
+export async function buildAgentKitMarkdown(role, agentId) {
   const c = await ensureContract();
   const preset = c.rolePresets[role] || {};
-  const kit = await fetchKit(role);
+  const kit = await fetchKit(role, undefined, agentId);
   const health = await fetch('/health').then(r => r.json()).catch(() => ({}));
   const roleCn = ROLE_CN[role] || role;
+  const who = kit.agent ? `${kit.agent.name}（${roleCn}）` : roleCn;
   const lines = [
-    `# Scenario Forge 智能体接入包 · ${roleCn}`,
+    `# Scenario Forge 智能体接入包 · ${who}`,
     '',
     `> 生成时间：${new Date().toLocaleString('zh-CN')} · 服务版本：${health.version || ''} · 当前项目：${getProject()}`,
     '',
     '## 1. 角色与权限摘要',
     '',
+    ...(kit.agent ? [`- 发放对象：${kit.agent.name}（状态 ${kit.agent.status}${kit.agent.role_drift ? '；名义角色与能力组不一致，按实际权限生成' : ''}）`] : []),
     `- 角色预设：${roleCn}${preset.desc ? ' —— ' + preset.desc : ''}`,
     `- 会写什么数据：${ROLE_WRITES[role] || '—'}`,
     `- 授权范围：${kit.scope_summary || ''}`,

@@ -407,6 +407,31 @@ class TestAgentsBase(unittest.TestCase):
         self.assertEqual(rendered, "x {{not_a_var}}")
         self.assertTrue(any("not_a_var" in w for w in warns))
 
+    def test_51_kit_by_agent_for_custom(self):
+        """接入包可按具体智能体生成：custom 用到真实 scopes，而不是空预设。"""
+        r = make_agent("unittest-agt-custom", {TEST_PROJECT: [
+            "read", "scenario_edit", "suite", "demand", "eval"]}, role="custom")
+        aid = r["agent"]["agent_id"]
+        # 按角色预设：custom 预设无能力组 → 0 工具（这是「必须按智能体」的原因）
+        s, bare = get(f"/api/agent-kit?role=custom&project={TEST_PROJECT}")
+        self.assertEqual((s, len(bare["tool_list"]), bare["agent"]), (200, 0, None))
+        # 按智能体：工具/权限取自真实 scopes，提示词用它的生效角色
+        s, kit = get(f"/api/agent-kit?agent_id={aid}&project={TEST_PROJECT}")
+        self.assertEqual(s, 200)
+        self.assertEqual((kit["role"], kit["agent"]["name"]), ("custom", "unittest-agt-custom"))
+        self.assertGreater(len(kit["tool_list"]), 10, "应取到并集工具，而不是 0")
+        self.assertIn("demand", kit["scope_summary"])
+        self.assertIn("unittest-agt-custom", kit["rendered_prompt"])
+        self.assertNotIn("{{", kit["rendered_prompt"])
+        self.assertEqual(kit["warnings"], [])
+        # 未知智能体 → 404
+        s, j = get(f"/api/agent-kit?agent_id=agt-nope&project={TEST_PROJECT}")
+        self.assertEqual((s, j["error"]["code"]), (404, "NOT_FOUND"))
+        # 智能体令牌只能给自己生成
+        s, j = req(BASE, "GET", f"/api/agent-kit?agent_id=agt-nope",
+                   headers={"Authorization": "Bearer " + r["token"]})[:2]
+        self.assertEqual((s, j["error"]["code"]), (403, "FORBIDDEN_SCOPE"))
+
     # ------------------------------------------------ ⑧ MCP 映射快照与代理
     def test_60_mcp_mapping_snapshot(self):
         mcp = load_mcp({"SF_SERVER_URL": BASE, "SF_AGENT_TOKEN": "unused",

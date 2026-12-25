@@ -18,7 +18,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 67 + server 28 + agents 14 + mcp_http 21 + mcp 14 + contract 14 + policy 10 = 168）
+# 4. 全量单元测试（forge 67 + server 28 + agents 15 + mcp_http 21 + mcp 14 + contract 14 + policy 10 = 168）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -44,7 +44,7 @@ python3 scripts/acceptance.py --project default
 | 审批策略 | tests/test_policy.py | 默认人审、策略校验（不可自动 op / 未知 op / mode 非法）、assisted 自动生效与台账、相似度与配额 defer、kill switch、人批准仍可用 |
 | 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，25 项 |
 
-统一入口 `python3 tests/run_tests.py`（168 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（169 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -228,7 +228,7 @@ scenario-forge/
     mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
-  tests/                   # 168 用例：forge / server / agents / mcp_http / mcp / contract / policy
+  tests/                   # 169 用例：forge / server / agents / mcp_http / mcp / contract / policy
     _env.py                # 测试数据根隔离（SF_PROJECTS_DIR → .temp/test-projects/<suite>-<pid>）
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
@@ -377,6 +377,9 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 - 事件日志记 `role` 与 `via`（`mcp` / `mcp-http` / `http` / `cli`），审计不必回注册表反查；
 - 推荐配置是**一个角色一个令牌**：场景管理、需求与开发、评估各一；想一个令牌全链就用 `custom`
   勾 `read + scenario_edit + suite + demand + eval`，代价是失去角色契约与偏离告警。
+- **接入包按角色预设还是按令牌生成**：`GET /api/agent-kit?role=…` 是首次开通的默认口径；
+  `custom` 或已偏离预设的令牌必须用 `?agent_id=…`，否则拿到的是「0 工具 / 未授权」的错包。
+  控制台接入配置页的下拉「按具体智能体生成」就是这个参数。
 
 ## forge.py 子命令
 
@@ -457,10 +460,10 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
 
 ## 版本
 
-当前代码版本 **0.14.0**（契约 0.14.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前代码版本 **0.15.0**（契约 0.15.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
+- v0.15.0：接入包可按 `agent_id` 生成（custom / 偏离预设的令牌用真实 scopes，不再 0 工具）
 - v0.14.0：契约按粒度切片（默认核心语义 + 目录约 10 KB，`section`/`endpoint` 按需取），新增 `GET /api/contract`
 - v0.13.0：角色收敛，`dev` 合并进 `demand_flow`（含 `dev` 别名归一）
-- v0.12.0：审批策略（项目级「受控自动生效」）+ `SF_PROJECTS_DIR` 数据根隔离
 
 > AI生成

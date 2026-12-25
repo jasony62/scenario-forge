@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -441,12 +441,14 @@ AGENT_ENDPOINTS = [
      "params": {"query": {}}, "returns": ["kind", "agent", "allowed_tools"],
      "errors": ["UNAUTHORIZED"]},
     {"id": "agent-kit", "method": "GET", "path": "/api/agent-kit", "capability": "agent-kit",
-     "summary": "生成接入包：MCP 配置 JSON、渲染后提示词、权限摘要、工具清单",
-     "params": {"query": {"role": {"type": "string", "required": False, "desc": "角色 key，缺省 scene_manage"},
+     "summary": "生成接入包：MCP 配置 JSON、渲染后提示词、权限摘要、工具清单（可按角色预设或按具体智能体）",
+     "params": {"query": {"role": {"type": "string", "required": False, "desc": "角色 key，缺省 scene_manage；与 agent_id 同时传时以 agent_id 为准"},
+                          "agent_id": {"type": "string", "required": False,
+                                       "desc": "按该智能体的真实 scopes 生成（custom / 偏离预设时必须用它）"},
                           "project": {"type": "string", "required": False}}},
-     "returns": ["role", "mcp_config", "mcp_json", "prompt_md", "rendered_prompt",
+     "returns": ["role", "agent", "mcp_config", "mcp_json", "prompt_md", "rendered_prompt",
                  "scope_summary", "tool_list", "warnings"],
-     "errors": ["VALIDATION"]},
+     "errors": ["VALIDATION", "NOT_FOUND", "FORBIDDEN_SCOPE"]},
     {"id": "agent-activity", "method": "GET", "path": "/api/agent-activity",
      "capability": "agent-activity",
      "summary": "智能体调用日志（含越权被拒），支持项目/智能体/状态/时间过滤，筛选在分页前生效；"

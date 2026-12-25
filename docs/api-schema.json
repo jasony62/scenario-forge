@@ -1,5 +1,5 @@
 {
-  "version": "0.14.0",
+  "version": "0.15.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -518,7 +518,7 @@
     }
   },
   "capabilities": {
-    "version": "0.14.0",
+    "version": "0.15.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -2234,13 +2234,18 @@
       "method": "GET",
       "path": "/api/agent-kit",
       "capability": "agent-kit",
-      "summary": "生成接入包：MCP 配置 JSON、渲染后提示词、权限摘要、工具清单",
+      "summary": "生成接入包：MCP 配置 JSON、渲染后提示词、权限摘要、工具清单（可按角色预设或按具体智能体）",
       "params": {
         "query": {
           "role": {
             "type": "string",
             "required": false,
-            "desc": "角色 key，缺省 scene_manage"
+            "desc": "角色 key，缺省 scene_manage；与 agent_id 同时传时以 agent_id 为准"
+          },
+          "agent_id": {
+            "type": "string",
+            "required": false,
+            "desc": "按该智能体的真实 scopes 生成（custom / 偏离预设时必须用它）"
           },
           "project": {
             "type": "string",
@@ -2250,6 +2255,7 @@
       },
       "returns": [
         "role",
+        "agent",
         "mcp_config",
         "mcp_json",
         "prompt_md",
@@ -2259,7 +2265,9 @@
         "warnings"
       ],
       "errors": [
-        "VALIDATION"
+        "VALIDATION",
+        "NOT_FOUND",
+        "FORBIDDEN_SCOPE"
       ]
     },
     {
@@ -2733,7 +2741,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.14.0",
+      "version": "0.15.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -5293,7 +5301,7 @@
       "/api/agent-kit": {
         "get": {
           "operationId": "agent_kit",
-          "summary": "生成接入包：MCP 配置 JSON、渲染后提示词、权限摘要、工具清单",
+          "summary": "生成接入包：MCP 配置 JSON、渲染后提示词、权限摘要、工具清单（可按角色预设或按具体智能体）",
           "tags": [
             "agent-kit"
           ],
@@ -5306,6 +5314,7 @@
                     "type": "object",
                     "x-returns": [
                       "role",
+                      "agent",
                       "mcp_config",
                       "mcp_json",
                       "prompt_md",
@@ -5321,6 +5330,12 @@
             "400": {
               "description": "VALIDATION: VALIDATION"
             },
+            "403": {
+              "description": "FORBIDDEN_SCOPE: FORBIDDEN_SCOPE"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
             "default": {
               "description": "结构化错误：见 components.schemas.Error"
             }
@@ -5333,7 +5348,16 @@
               "schema": {
                 "type": "string"
               },
-              "description": "角色 key，缺省 scene_manage"
+              "description": "角色 key，缺省 scene_manage；与 agent_id 同时传时以 agent_id 为准"
+            },
+            {
+              "name": "agent_id",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "按该智能体的真实 scopes 生成（custom / 偏离预设时必须用它）"
             },
             {
               "name": "project",
@@ -6351,7 +6375,7 @@
         }
       }
     },
-    "x-sf-version": "0.14.0",
+    "x-sf-version": "0.15.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -7198,7 +7222,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.14.0",
+      "version": "0.15.0",
       "contract_version": "1.0",
       "matrix": [
         {

@@ -895,19 +895,35 @@ class Handler(BaseHTTPRequestHandler):
                                     "allowed_tools": all_tools,
                                     "server_version": C.VERSION})
         if path == "/api/agent-kit":
-            role = C.resolve_role(q.get("role", "scene_manage"))
+            # 两种口径：
+            # ① 按角色预设（role=…）——首次开通，假设令牌按预设授权；
+            # ② 按智能体（agent_id=…）——custom / 已偏离预设的令牌，必须用它真实的
+            #    scopes 算工具与权限，否则会给出 0 工具、错权限的接入包。
+            kind, cred_agent = self._cred
+            aid = q.get("agent_id", "")
+            target = None
+            if kind == "agent":
+                target = cred_agent
+                if aid and aid != cred_agent.get("agent_id"):
+                    return self._err("FORBIDDEN_SCOPE", "智能体令牌只能生成自己的接入包")
+            elif aid:
+                target = AG.find_by_id(aid)
+                if not target:
+                    return self._err("NOT_FOUND", f"智能体 {aid} 不存在")
+            if target:
+                role = AG.effective_role(target)
+                project = proj or (sorted(target.get("scopes") or {}) or ["default"])[0]
+                groups = list((target.get("scopes") or {}).get(project, []))
+                agent_name = target.get("name")
+            else:
+                role = C.resolve_role(q.get("role", "scene_manage"))
+                project = proj or "default"
+                groups = list(C.ROLE_PRESETS[role]["groups"])
+                agent_name = C.ROLE_PRESETS[role]["name"]
             preset = C.ROLE_PRESETS.get(role)
             if not preset:
                 return self._err("VALIDATION", f"未知角色 {role}",
                                  {"allowed": list(C.ROLE_PRESETS)})
-            project = proj or "default"
-            kind, agent = self._cred
-            if kind == "agent":
-                groups = list(agent.get("scopes", {}).get(project, []))
-                agent_name = agent.get("name")
-            else:
-                groups = list(preset["groups"])
-                agent_name = preset["name"]
             tools = set()
             for g in groups:
                 tools.update(C.TOOL_GROUPS.get(g, []))
@@ -933,8 +949,16 @@ class Handler(BaseHTTPRequestHandler):
                    "allowed_tool_count": len(tools), "scope_summary": scope_summary}
             raw = PR.get_prompt(role, project)
             rendered, warnings = PR.render(raw["md"], ctx)
+            if target and not groups:
+                warnings = list(warnings) + [
+                    f"该智能体在项目 {project} 没有任何能力组，接入后只能调用元工具"]
             return self._send(200, {
                 "role": role, "defaults": preset,
+                "agent": ({"agent_id": target.get("agent_id"), "name": agent_name,
+                           "role": C.resolve_role(target.get("role") or ""),
+                           "effective_role": role,
+                           "role_drift": C.resolve_role(target.get("role") or "") != role,
+                           "status": target.get("status")} if target else None),
                 "mcp_config": mcp_config,
                 "mcp_json": json.dumps(mcp_config, ensure_ascii=False, indent=2),
                 "mcp_http_config": mcp_http_config,

@@ -28,8 +28,11 @@ export async function renderConnect() {
   const [agents, kit] = await Promise.all([
     fetchAllPaged((limit, offset) => api(`/api/agents?limit=${limit}&offset=${offset}`),
       j => j.agents || [], 500),
-    fetchKit(state.kitRole),
+    fetchKit(state.kitRole, undefined, state.kitAgent),
   ]);
+  // 指定智能体后，以服务端算出的生效角色为准回填（custom / 偏离预设时角色名不同）
+  if (kit.agent) state.kitRole = kit.role;
+  if (!kit.agent) state.kitAgent = '';
   latestAgents = agents;
   const roles = Object.keys(c.rolePresets);
   const hasAgents = latestAgents.length > 0;
@@ -46,6 +49,20 @@ export async function renderConnect() {
       <span class="rc-prompt-link" data-action="agents:goto-prompt" data-role="${esc(r)}" title="编辑该角色提示词">编辑提示词 →</span>
     </label>`;
   }).join('');
+
+  // ①b 按具体智能体生成：custom 角色没有预设能力组，必须选到令牌本人才有正确的工具清单
+  const kitAgentOptions = latestAgents.map(a =>
+    `<option value="${esc(a.agent_id)}"${state.kitAgent === a.agent_id ? ' selected' : ''}>${esc(a.display_name || a.name)}（${esc(ROLE_CN[a.effective_role || a.role] || a.role)}${a.role_drift ? ' · 实际 custom' : ''}${a.status !== 'active' ? ' · 已停用' : ''}）</option>`).join('');
+  const agentPicker = hasAgents
+    ? `<div class="toolbar" style="margin-top:8px;gap:6px">
+         <span class="hint" style="margin:0">按具体智能体生成：</span>
+         <select id="connect-kit-agent" style="max-width:300px">
+           <option value=""${state.kitAgent ? '' : ' selected'}>按角色预设（不绑定令牌）</option>
+           ${kitAgentOptions}
+         </select>
+         <span class="hint" style="margin:0">${state.kitRole === 'custom' && !state.kitAgent ? '<b>custom 没有预设能力组，不选具体智能体会得到 0 工具的接入包。</b>' : '选到具体智能体时，工具清单与权限摘要取自它的真实 scopes。'}</span>
+       </div>`
+    : '';
 
   // ② 客户端 Tab + 配置块
   const tabs = CLIENT_TABS.map(t =>
@@ -78,6 +95,7 @@ export async function renderConnect() {
     <div class="step">
       <div class="step-title">① 确定角色</div>
       <div class="role-cards">${cards}</div>
+      ${agentPicker}
     </div>
     <div class="step">
       <div class="step-title">② 复制配置</div>
@@ -113,7 +131,16 @@ registerAction('agents:goto-prompt', d => {
 });
 
 // 切换角色卡 / 客户端 Tab
-registerAction('agents:kit-role', d => { state.kitRole = d.role; return rerender(); });
+registerAction('agents:kit-role', d => { state.kitRole = d.role; state.kitAgent = ''; return rerender(); });
+// 具体智能体下拉：select 用 change 事件（click 委托读不到新值）
+export function bindConnect() {
+  const sel = document.getElementById('connect-kit-agent');
+  if (!sel) return;
+  sel.addEventListener('change', () => {
+    state.kitAgent = sel.value;
+    rerender().catch(err => console.error('[agents] kit agent', err));
+  });
+}
 registerAction('agents:client-tab', d => { state.connectTab = d.tab; return rerender(); });
 
 async function rerender() {
@@ -170,7 +197,7 @@ function failHtml(code, hint) {
 // 生成完整接入包（§7.2 页尾 + §8.3）
 registerAction('agents:kit-full', async () => {
   toast('接入包生成中…');
-  const md = await buildAgentKitMarkdown(state.kitRole);
+  const md = await buildAgentKitMarkdown(state.kitRole, state.kitAgent);
   const roleCn = ROLE_CN[state.kitRole] || state.kitRole;
   await modal(`完整接入包 · ${roleCn}`,
     `<div class="toolbar" style="margin:0 0 6px;gap:6px">
