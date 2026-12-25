@@ -1,0 +1,30 @@
+{
+  "pr_id": "PR-0041",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-24T23:37:19+08:00",
+  "proposed_by": "doubao-01",
+  "scenario": {
+    "id": "SC-020",
+    "persona_anchor": "P-003",
+    "task_axis": "T1",
+    "status": "active",
+    "task": "手上有一条被驳回的提案，只能看驳回理由与原提案，10 分钟内改出一版重新提交，且只改被驳回的部分。",
+    "expected_outcome": "一次通过字段校验并入待审区；改动范围与驳回理由一致，未改动无关字段；同一提案不产生重复记录。",
+    "failure_modes": [
+      "找不到驳回历史与理由",
+      "改了 task 却忘记同步 expected_outcome",
+      "重复提交被幂等返回旧提案，误以为已提交新版本",
+      "把驳回当成系统故障，另开新提案绕过"
+    ],
+    "acceptance_ref": "rubric-v1#D2"
+  },
+  "status": "approved",
+  "reason": "补空格子 赶时间的开发者×T1。EV-20261224-03：历史 39 条提案中驳回 6 条（15.4%），驳回理由是现成的纠偏信号，但库里没有考「按驳回理由改一版」的任务。",
+  "client_ref": "doubao-20261224-02",
+  "actor_type": "agent",
+  "actor_id": "agt-4e8003",
+  "actor_name": "doubao-01",
+  "via": "mcp-http",
+  "approved_at": "2026-12-24T23:38:59+08:00",
+  "approved_by": "human"
+}

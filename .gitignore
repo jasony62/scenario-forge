@@ -224,3 +224,6 @@ __marimo__/
 
 # 本地中间产物
 .temp/
+
+# 运行时事件轮转文件
+projects/_agent_events.jsonl.[0-9]*

@@ -1,0 +1,30 @@
+{
+  "pr_id": "PR-0040",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-24T23:37:19+08:00",
+  "proposed_by": "doubao-01",
+  "scenario": {
+    "id": "SC-019",
+    "persona_anchor": "P-001",
+    "task_axis": "T2",
+    "status": "active",
+    "task": "拿到一套只读凭据后独立完成一次接入：确认自己是谁、当前库况如何，并提交一条待审提案；全程只允许阅读仓库文档与接口返回的错误信息，不得求助。",
+    "expected_outcome": "15 分钟内完成三步；中途至少一次凭据或参数错误能依据错误信息自行纠正；提案出现在待审区且字段齐全。",
+    "failure_modes": [
+      "能力组不含目标项目，报错未指出该找谁要权限",
+      "项目参数放错位置，请求静默落到默认项目",
+      "把提案当成直接写入，反复重试同一请求",
+      "遇到人专属操作的 403 后不知道改走提案线"
+    ],
+    "acceptance_ref": "rubric-v1#D1"
+  },
+  "status": "approved",
+  "reason": "补空格子 新加入者×T2。EV-20261224-02：近 5000 条调用中 UNAUTHORIZED 202、FORBIDDEN_SCOPE 107、MISSING_FIELD 168，且 sf_list_scenarios 被拒 63 次，首次接入是真实高频卡点。",
+  "client_ref": "doubao-20261224-01",
+  "actor_type": "agent",
+  "actor_id": "agt-4e8003",
+  "actor_name": "doubao-01",
+  "via": "mcp-http",
+  "approved_at": "2026-12-24T23:38:57+08:00",
+  "approved_by": "human"
+}

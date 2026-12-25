@@ -1,0 +1,30 @@
+{
+  "pr_id": "PR-0042",
+  "op": "new_scenario",
+  "proposed_at": "2026-12-24T23:37:19+08:00",
+  "proposed_by": "doubao-01",
+  "scenario": {
+    "id": "SC-021",
+    "persona_anchor": "P-005",
+    "task_axis": "T2",
+    "status": "active",
+    "task": "接手一个已运行多轮的项目，只凭台账与待审区，20 分钟内说清最近一次淘汰决定的原因、决定人，以及哪些动作不可逆。",
+    "expected_outcome": "能指出对应事件编号、决定人与依据；能明确列出不可逆动作；无需翻代码或询问原作者。",
+    "failure_modes": [
+      "台账窗口截断，早期事件查不到",
+      "删除后只剩快照，原始上下文缺失",
+      "op 名称无法还原业务语义",
+      "跨轮引用断链，追不到源提案"
+    ],
+    "acceptance_ref": "rubric-v1#D4"
+  },
+  "status": "approved",
+  "reason": "角色交接类场景缺失。EV-20261224-04：台账 275 条、默认窗口 200 条、已发生 39 次删除，删后只剩快照，接手者能否还原决定链无人验证。",
+  "client_ref": "doubao-20261224-03",
+  "actor_type": "agent",
+  "actor_id": "agt-4e8003",
+  "actor_name": "doubao-01",
+  "via": "mcp-http",
+  "approved_at": "2026-12-24T23:39:01+08:00",
+  "approved_by": "human"
+}

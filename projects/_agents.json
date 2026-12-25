@@ -22,6 +22,37 @@
       "rotated_at": null,
       "last_seen_at": "2026-12-24T22:20:56+08:00",
       "notes": "测试"
+    },
+    {
+      "agent_id": "agt-4e8003",
+      "name": "doubao-01",
+      "display_name": "doubao-01",
+      "role": "scene_manage",
+      "token_prefix": "sfk_live_8003_OR…",
+      "token_hash": "sha256:4054bae688a9b5bf8fbd9d93ea60fafdfd00b217cb773c081a61e13ed015fc5a",
+      "scopes": {
+        "default": [
+          "read",
+          "scenario_edit",
+          "suite",
+          "demand",
+          "eval"
+        ],
+        "ontology_agent": [
+          "read",
+          "scenario_edit",
+          "suite",
+          "demand",
+          "eval"
+        ]
+      },
+      "status": "active",
+      "expires_at": null,
+      "created_at": "2026-12-24T23:35:44+08:00",
+      "created_by": "console",
+      "rotated_at": null,
+      "last_seen_at": "2026-12-25T00:14:00+08:00",
+      "notes": "日常使用"
     }
   ]
 }
