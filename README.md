@@ -18,7 +18,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 67 + server 27 + agents 14 + mcp_http 20 + mcp 14 + contract 12 + policy 10 = 164）
+# 4. 全量单元测试（forge 67 + server 28 + agents 14 + mcp_http 21 + mcp 14 + contract 14 + policy 10 = 168）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -44,7 +44,7 @@ python3 scripts/acceptance.py --project default
 | 审批策略 | tests/test_policy.py | 默认人审、策略校验（不可自动 op / 未知 op / mode 非法）、assisted 自动生效与台账、相似度与配额 defer、kill switch、人批准仍可用 |
 | 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，25 项 |
 
-统一入口 `python3 tests/run_tests.py`（164 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（168 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -228,10 +228,12 @@ scenario-forge/
     mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
-  tests/                   # 164 用例：forge / server / agents / mcp_http / mcp / contract / policy
+  tests/                   # 168 用例：forge / server / agents / mcp_http / mcp / contract / policy
     _env.py                # 测试数据根隔离（SF_PROJECTS_DIR → .temp/test-projects/<suite>-<pid>）
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
+    approval-policy.md     # 审批策略操作手册（何时开/看哪些指标/defer 原因/怎么回滚）
+  CHANGELOG.md             # 版本历史（README「版本」只留当前版本与最近三条）
   web/
     console.html           # Web 控制台外壳（静态结构与挂载点，原生 ES 模块入口）
     styles/                # 样式分层：tokens 设计令牌 / base 布局 / components 组件 / views 视图
@@ -327,6 +329,9 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 治理与留痕：`set-approval-policy` 是人专属（智能体令牌一律 403 HUMAN_ONLY）；
 每次变更升版本并写台账 `policy_changed`（附 before/after 全量快照）；
 `stats.approval_policy` 给自动生效占比、未评估自动卡、首轮 F1/F2 数。
+
+操作层面（何时该开、看哪三个指标、`deferred_reason` 怎么读、如何回滚）见
+[docs/approval-policy.md](docs/approval-policy.md)。
 
 ## 角色与令牌（智能体能做什么）
 
@@ -452,54 +457,10 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
 
 ## 版本
 
-- v0.1（8dd4dc1）：MVP——forge.py 全子命令 + 薄服务 + 控制台
-- v0.2（f143129）：多项目支持
-- v0.3（68025d8）：default 项目建库（15 场景 100% 覆盖），修复组卷画像保底被 cap 截断
-- v0.7：智能体接入友好性整改——契约单点（contract.py + OpenAPI + docs/api-schema.json）、
-  三端能力对齐（HTTP 补 check/demand-status/close-suite；MCP 补 6 读/管理 + 2 自省）、
-  结构化错误码、幂等键、分页、写响应回传台账事件 id、健康/能力自省端点、token/CORS 边界
-- v0.9：前端 ES 模块化拆分（core/views/features）；静态资源由服务托管；自选场景清单人工特卷（custom-suite 三端联动）
-- v0.10.0：智能体接入与运行监控——控制台新增「智能体」页签（权限与令牌/接入包/提示词/运行监控四子页）；
-  统一鉴权中间件（管理员头/会话 Cookie/智能体令牌 sfk_…，项目×能力组 scope，人专属硬拦 403 HUMAN_ONLY）；
-  MCP HTTP 网关化（SF_AGENT_TOKEN，38 工具 + prompts/* 标准）；台账/提案/报告/流转注入执行者上下文（SF_ACTOR_JSON）；
-  调用日志与运行轨迹（events.jsonl / runs.json）；角色提示词版本化（内置默认 + 项目覆盖 + 历史十版）
-- v0.11.0：MCP 远程接入——新增 Streamable HTTP 传输（`POST /mcp`，协议 2025-06-18/2025-03-26/2024-11-05，
-  Mcp-Session-Id 会话与 `?stateless=1` 无状态模式，DELETE 结束会话）；工具表与 scope/事件日志复用既有单点
-  （tools/call 回环调用 /api/*，`via=mcp-http`）；控制台「接入配置」新增「HTTP 远程」Tab 与接入包 2.2 节；
-  未开 `--token` 时 /mcp 仅本机可连；契约升 0.11.0（`x-sf-mcp-http` 随 OpenAPI 下发），测试 132 用例全过
-- v0.11.1：待审变更页支持全部历史——`/api/pending?status=`（pending/auto_approved/approved/rejected/all），
-  已通过/已驳回记录带全量内容 + 审批人/审批时间/驳回理由，四类计数随响应下发；
-  MCP `sf_pending` 同步 `status` 参数；顺手修两处：POST 也认查询串 `project`（否则 `?project=` 静默落默认项目）、
-  `_g()` 的 qfields 映射从「写死字段名」改为「取参数值」；测试 136 用例全过
-- v0.12.0（本次）：审批策略（项目级授权「受控自动生效」）——新增 `policy.py` 与
-  `approval-policy.json`（human/assisted，默认 human）；`new_scenario` 在画像/任务轴/
-  判据齐全、不与库内题目重复、未超「每日 N 张 / 未评估 M 张」配额时自动入活库
-  （`auto:policy-vN`），delete/merge/deprecate/status_change 永不自动；抽出
-  `apply_proposal()` 让人工批准与自动生效共用一条落库与校验路径；新增
-  `sf_approval_policy`（读）与 `sf_set_approval_policy`（人专属），控制台总览页
-  审批策略卡（含一键关闭）、待审页自动来源徽标与 `deferred_reason`；数据根改为
-  `scripts/paths.py` 单点解析并支持 `SF_PROJECTS_DIR`（测试/冒烟默认隔离到
-  `.temp/`，不再污染 `projects/_projects.jsonl`）；契约升 0.12.0，测试 164 用例全过
+当前代码版本 **0.14.0**（契约 0.14.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
-- v0.13.0（本次）：角色收敛——`demand_flow`（需求发生）与 `dev`（开发）合并为
-  「需求与开发智能体」（能力组不变：`read + demand`，原两角色权限本就相同，差别只在
-  提示词），角色预设从 4 个降为 3 个（另加自由的 `custom`）；新增
-  `contract.ROLE_ALIASES` / `resolve_role()`，旧名 `dev` 在创建、更新、提示词、
-  接入包、MCP 各处一律归一化为 `demand_flow`，历史注册表零迁移；提示词合并为
-  「派生 → 实现 → 交付」一段，控制台角色下拉与能力组文案同步，测试补别名兼容断言；
-  契约升 0.13.0，测试 164 用例 + 冒烟 66 全过
-
-- v0.14.0（本次）：契约按粒度切片——原 `sf_contract` 一次吐 40 KB（HTTP 走 `/openapi.json` 更是 76 KB）；
-  改为默认只给核心语义（枚举/四套状态机/提案七种 op/错误码/口径）与分区目录（约 10 KB），
-  `section=<分区>` 取单片、`section=endpoints` 只给索引（8.5 KB，不含 `params/returns`）、
-  `endpoint=<id>` 取单端点全量（`propose` 约 0.6 KB）、`section=all` 保留旧全量；
-  新增 `GET /api/contract` 端点（HTTP/MCP/CLI 三端同口径，MCP 不再回退到 `/openapi.json`），
-  `forge.py contract --section/--endpoint` 同步，`--out` 仍写全量 `api-schema.json`；
-  提示词、接入包与 `initialize.instructions` 改为「先看目录、端点按需单取」；
-  契约升 0.14.0（端点 57→58），测试 167 用例 + 冒烟 67 全过
-
-- v0.14.1（文档）：README 新增「契约粒度」与「角色与令牌」两节——前者固定默认/索引/单端点/全量的
-  体量对照与三端调用方式，后者给能力组、预设角色、凭据形态与 `role_drift` 处置的对照表，
-  避免新接入方从代码和提交信息里反推
+- v0.14.0：契约按粒度切片（默认核心语义 + 目录约 10 KB，`section`/`endpoint` 按需取），新增 `GET /api/contract`
+- v0.13.0：角色收敛，`dev` 合并进 `demand_flow`（含 `dev` 别名归一）
+- v0.12.0：审批策略（项目级「受控自动生效」）+ `SF_PROJECTS_DIR` 数据根隔离
 
 > AI生成

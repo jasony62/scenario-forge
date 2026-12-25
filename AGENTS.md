@@ -22,11 +22,13 @@
 ## 变更同步与验证
 - 改动契约、端点、能力矩阵或 MCP 工具时，同步更新 `docs/api-schema.json` 与对应测试断言：`python3 scripts/forge.py contract --out docs/api-schema.json`。
 - 修改后依次验证：
-  - `python3 tests/run_tests.py`（164 用例；各套件经 `tests/_env.py` 把 `SF_PROJECTS_DIR` 指到 `.temp/test-projects/<suite>-<pid>/`，跑完即删，仓库 `projects/` 不被写入）
-  - `python3 scripts/smoke.py`（端到端全链 66 项；同样跑在一次性临时数据根，跑完即删）
+  - `python3 tests/run_tests.py`（168 用例；各套件经 `tests/_env.py` 把 `SF_PROJECTS_DIR` 指到 `.temp/test-projects/<suite>-<pid>/`，跑完即删，仓库 `projects/` 不被写入）
+  - `python3 scripts/smoke.py`（端到端全链 67 项；同样跑在一次性临时数据根，跑完即删）
   - 涉及智能体接入面时加跑 `python3 scripts/acceptance.py --project default`
 - `sf_contract` 分级取用：默认（`describe()`）只给核心语义 + 分区目录，`section=<分区>` 取单片，
   `section=endpoints` 是索引（无 `params/returns`），`endpoint=<id>` 才是单端点全量，`section=all` 才是旧全量。
   新增端点/字段时不要让它回到默认返回里——智能体默认上下文预算按 10 KB 控制，`section=all` 约 40 KB。
 - 角色/能力组/凭据形态的对照以 README「角色与令牌」为准；契约粒度以 README「契约粒度」为准，改这两块时同步改文档。
+- 版本历史只写 `CHANGELOG.md`，README「版本」节只留当前版本 + 最近三条，不要把长条目再堆回 README。
+- 审批策略的行为变了（硬条件、额度、defer 原因、指标口径），同步改 `docs/approval-policy.md` 第 5/7 节；只改接口参数时改 README 即可。
 - 详细契约、目录结构、数据流与角色纪律以根目录 `README.md` 为准。
