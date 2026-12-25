@@ -160,6 +160,33 @@ TOOLS = [
         "annotate": "human",
         "args": lambda kw: ["delete-project", "--name", kw["name"], "--confirm", kw["confirm"]],
     },
+    {
+        "name": "sf_export_project",
+        "description": "【管理】导出项目包 .sfproj.json：默认 scope=content（grid/规则/审批策略/"
+                       "画像/场景/判据/场景集），scope=full 另含待审/需求卡/报告/台账。"
+                       "返回包对象（format/format_version/counts/files）；文件正文在 files[].content。"
+                       "用于备份、迁移、做示例。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名，缺省 default"),
+            "scope": _p("scope", "content（默认）或 full"),
+        }},
+        "annotate": "read",
+        "args": lambda kw: (["--project", _pj(kw), "export-project"]
+                            + (["--scope", kw["scope"]] if kw.get("scope") else [])),
+    },
+    {
+        "name": "sf_import_project",
+        "description": "【管理】导入项目包为新项目：不覆盖已有项目；先写临时目录、校验通过再整体改名。"
+                       "bundle 传 sf_export_project 返回的整个对象。返回 {ok,project,scope,imported}。",
+        "inputSchema": {"type": "object", "properties": {
+            "name": _p("name", "导入后的项目名"),
+            "bundle": {"type": "object", "description": "项目包对象",
+                       "additionalProperties": True},
+        }, "required": ["name", "bundle"]},
+        "annotate": "write",
+        "args": lambda kw: ["import-project", "--name", kw["name"],
+                            "--json", json.dumps(kw["bundle"], ensure_ascii=False)],
+    },
     # ---------- 只读查询
     {
         "name": "sf_stats",
@@ -710,6 +737,11 @@ TOOL_HTTP = {
     "sf_new_project": ("POST", "/api/new-project", _p_post("/api/new-project", {"name": "name"})),
     "sf_rename_project": ("POST", "/api/rename-project", _p_post("/api/rename-project", {"old": "old", "new": "new"})),
     "sf_delete_project": ("POST", "/api/delete-project", _p_post("/api/delete-project", {"name": "name", "confirm": "confirm"})),
+    "sf_export_project": ("GET", "/api/projects/export",
+                          _g("/api/projects/export", qbuilder=lambda kw: _pick(kw, scope="scope"))),
+    "sf_import_project": ("POST", "/api/projects/import",
+                          lambda kw: (None, {"project": _pj(kw), "name": kw["name"],
+                                             "bundle": kw["bundle"]})),
     "sf_stats": ("GET", "/api/stats", _g("/api/stats")),
     "sf_check": ("GET", "/api/check", _g("/api/check")),
     "sf_list_scenarios": ("GET", "/api/scenarios", _g("/api/scenarios",

@@ -1,0 +1,249 @@
+{
+  "format": "scenario-forge/project",
+  "format_version": 1,
+  "exported_at": "2026-12-25T22:49:45+08:00",
+  "server_version": "0.15.0",
+  "source_project": "default",
+  "scope": "content",
+  "counts": {
+    "files": 38,
+    "bytes": 37474,
+    "personas": 5,
+    "scenarios": 22,
+    "rubrics": 1,
+    "suites": 7,
+    "tasks": 0,
+    "reports": 0,
+    "pending": 0
+  },
+  "files": [
+    {
+      "path": "grid.json",
+      "bytes": 1456,
+      "sha256": "sha256:e241742d81f93e05a57025e4da9be8293fe38b0561506a4a742b8d2f0f9c419f",
+      "content": "{\n  \"version\": \"1.1\",\n  \"description\": \"Scenario Forge 坐标网格：画像轴 × 任务轴。对象=代码仓库。空格子是场景管理智能体的派生任务清单。\",\n  \"persona_axis\": [\n    \"新加入者\",\n    \"熟手开发者\",\n    \"赶时间的开发者\",\n    \"被审查者\",\n    \"维护者/管理者\"\n  ],\n  \"task_axis\": [\n    {\n      \"id\": \"T1\",\n      \"name\": \"核心开发任务\",\n      \"weight\": 5\n    },\n    {\n      \"id\": \"T2\",\n      \"name\": \"周边协作任务\",\n      \"weight\": 3\n    },\n    {\n      \"id\": \"T3\",\n      \"name\": \"边缘治理任务\",\n      \"weight\": 2\n    }\n  ],\n  \"cells\": {\n    \"新加入者|T1\": [\n      \"SC-001\"\n    ],\n    \"新加入者|T2\": [\n      \"SC-019\"\n    ],\n    \"新加入者|T3\": [\n      \"SC-003\"\n    ],\n    \"熟手开发者|T1\": [\n      \"SC-004\"\n    ],\n    \"熟手开发者|T2\": [\n      \"SC-005\",\n      \"SC-024\"\n    ],\n    \"熟手开发者|T3\": [\n      \"SC-006\"\n    ],\n    \"赶时间的开发者|T1\": [\n      \"SC-020\"\n    ],\n    \"赶时间的开发者|T2\": [\n      \"SC-008\"\n    ],\n    \"赶时间的开发者|T3\": [\n      \"SC-009\"\n    ],\n    \"被审查者|T1\": [\n      \"SC-010\",\n      \"SC-022\"\n    ],\n    \"被审查者|T2\": [\n      \"SC-011\"\n    ],\n    \"被审查者|T3\": [\n      \"SC-012\"\n    ],\n    \"维护者/管理者|T1\": [\n      \"SC-013\"\n    ],\n    \"维护者/管理者|T2\": [\n      \"SC-014\",\n      \"SC-021\"\n    ],\n    \"维护者/管理者|T3\": [\n      \"SC-015\",\n      \"SC-023\",\n      \"SC-025\"\n    ]\n  }\n}\n"
+    },
+    {
+      "path": "suite-rules.json",
+      "bytes": 486,
+      "sha256": "sha256:b40ef0c5a7d4a019e0d046d58280124f1ff3364585d2c9c8100233d7ce9d9ee2",
+      "content": "{\n  \"version\": \"1.0\",\n  \"description\": \"组卷规则：场景管理智能体按此规则从活库抽取场景集，作为一次迭代的冻结输入。规则变更须记版本。\",\n  \"task_axis_ratio\": {\"T1\": 5, \"T2\": 3, \"T3\": 2},\n  \"persona_min_per_persona\": 2,\n  \"failure_priority_rounds\": 2,\n  \"difficulty_ramp\": true,\n  \"max_suite_size\": 12,\n  \"auto_approve_low_impact\": [\"append_failure_mode\"],\n  \"human_approval_required\": [\"new_scenario\", \"status_change\", \"merge\", \"deprecate\"]\n}"
+    },
+    {
+      "path": "approval-policy.json",
+      "bytes": 292,
+      "sha256": "sha256:e739ab77e3a02dddc5b9108139ebeee32b4d7a6a241442af515de1bf8914a0aa",
+      "content": "{\n  \"mode\": \"assisted\",\n  \"ops\": {\n    \"new_scenario\": {\n      \"enabled\": true,\n      \"max_per_day\": 3,\n      \"max_unreviewed\": 6,\n      \"similarity_threshold\": 0.6\n    }\n  },\n  \"note\": \"控制台授权\",\n  \"version\": 1,\n  \"updated_at\": \"2026-12-25T21:29:17+08:00\",\n  \"updated_by\": \"human\"\n}\n"
+    },
+    {
+      "path": "personas/P-001.md",
+      "bytes": 342,
+      "sha256": "sha256:880d82d05b180684e15433e1677859eee38a679c7efd68ce63e6ba0de304d86b",
+      "content": "# P-001 新加入者\n\n- 画像锚点：第一次接触这个代码仓库的开发者\n- 负面属性：不熟悉目录结构、不懂项目术语、怕改坏东西、环境配不好就卡住\n- 典型动机：被指派了第一个任务，被迫来看懂代码\n- 出题约束：任务描述只给目标与约束，不出现功能名\n\n> AI生成"
+    },
+    {
+      "path": "personas/P-002.md",
+      "bytes": 348,
+      "sha256": "sha256:42c74de44da45f28e2d2210a7a799d1e44965ceb310c4a6f4ac073c7db2f1cfb",
+      "content": "# P-002 熟手开发者\n\n- 画像锚点：熟悉仓库、能快速定位代码的开发者\n- 负面属性：讨厌重复劳动、不耐烦看文档、习惯走捷径、容易忽略边界情况\n- 典型动机：想把例行任务做快做对，不想被流程拖累\n- 出题约束：任务描述只给目标与约束，不出现功能名\n\n> AI生成"
+    },
+    {
+      "path": "personas/P-003.md",
+      "bytes": 333,
+      "sha256": "sha256:4738e254bab3c574d940e3a93fd5c4ffdcf8e1fbacc978fcb79d01f7e6f39ee3",
+      "content": "# P-003 赶时间的开发者\n\n- 画像锚点：被截止日期压着、只想尽快出结果的开发者\n- 负面属性：耐心有限、只想看结果、不愿读长文档、容易跳过测试\n- 典型动机：任务多时间少，想一步到位\n- 出题约束：任务描述只给目标与约束，不出现功能名\n\n> AI生成"
+    },
+    {
+      "path": "personas/P-004.md",
+      "bytes": 329,
+      "sha256": "sha256:d0c97b0fb44cce2e5c7050a3fdc62c4f5c2b13a73af3fffe5f8ec252de746f5d",
+      "content": "# P-004 被审查者\n\n- 画像锚点：产出要交给别人审查（code review）的开发者\n- 负面属性：怕被挑刺、倾向小步提交、不确定审查标准、容易过度解释\n- 典型动机：想让审查顺利通过，少返工\n- 出题约束：任务描述只给目标与约束，不出现功能名\n\n> AI生成"
+    },
+    {
+      "path": "personas/P-005.md",
+      "bytes": 353,
+      "sha256": "sha256:e96342bb2a60a3046fcc84c0fed4c938b80fe413b0e12b48feee392712d28b68",
+      "content": "# P-005 维护者/管理者\n\n- 画像锚点：负责仓库整体健康、做合并与治理决定的人\n- 负面属性：信息过载时只看重点、不愿逐条翻记录、关注趋势而非细节\n- 典型动机：一眼看清仓库状态，做出合并/淘汰决定\n- 出题约束：任务描述只给目标与约束，不出现功能名\n\n> AI生成"
+    },
+    {
+      "path": "scenarios/SC-001.json",
+      "bytes": 677,
+      "sha256": "sha256:c63db6499a437198870ef0e37d9d10ce54366dc13297393bf08650fe076f5944",
+      "content": "{\n  \"id\": \"SC-001\",\n  \"persona_anchor\": \"P-001\",\n  \"task\": \"在仓库里定位决定「哪些提案需人批准、哪些可自动生效」的那处逻辑，并说清它的判断依据与配置来源。\",\n  \"expected_outcome\": \"20 分钟内定位到唯一实现处并复述判断链路：代码在哪、规则从哪个配置读、改动会影响哪些路径；不依赖口头提示。\",\n  \"failure_modes\": [\n    \"规则散落在代码与配置文件两处，只找到一半\",\n    \"同名判断在多处重复实现，误判为唯一实现\",\n    \"注释缺失导致把调用方当成实现处\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D1\",\n  \"status\": \"active\",\n  \"task_axis\": \"T1\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-002.json",
+      "bytes": 619,
+      "sha256": "sha256:9ee901bfa9e4341d4e7347cf12a93dc8f04861fcc6af47f0f509e09729aec674",
+      "content": "{\n  \"id\": \"SC-002\",\n  \"persona_anchor\": \"P-001\",\n  \"task\": \"把仓库跑起来并确认自己能复现一个已知问题\",\n  \"expected_outcome\": \"按仓库说明完成环境准备并复现问题，全过程不卡死\",\n  \"failure_modes\": [\n    \"依赖装不上\",\n    \"说明与实际不符\",\n    \"步骤顺序有歧义\",\n    \"多场景联评发现的恢复路径缺失\",\n    \"判分口径模糊：expected_outcome 未指定要复现的『已知问题』是哪一个，执行者需自行挑选，导致 D1/D4 判分口径不一致\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D3\",\n  \"status\": \"deprecated\",\n  \"task_axis\": \"T2\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-003.json",
+      "bytes": 360,
+      "sha256": "sha256:4fe8915266b073012c9fe29b69441b931b5859f4e2038a893c9e77b1902e01ad",
+      "content": "{\n  \"id\": \"SC-003\",\n  \"persona_anchor\": \"P-001\",\n  \"task\": \"弄清楚某段代码改了会牵连哪些地方\",\n  \"expected_outcome\": \"能列出改动影响面清单，知道去哪验证\",\n  \"failure_modes\": [\n    \"没有依赖关系说明\",\n    \"改坏后不知如何回退\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\",\n  \"status\": \"active\",\n  \"task_axis\": \"T3\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-004.json",
+      "bytes": 375,
+      "sha256": "sha256:923276f98b54f1cc30fdaf58e9ebee4d88128ed54a719dcbfb20ce2633e913eb",
+      "content": "{\n  \"id\": \"SC-004\",\n  \"persona_anchor\": \"P-002\",\n  \"task\": \"在仓库里新增一个功能并保证不破坏已有行为\",\n  \"expected_outcome\": \"功能按目标实现且已有行为不回归，自查通过\",\n  \"failure_modes\": [\n    \"边界情况漏测\",\n    \"改动波及面判断失误\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D1\",\n  \"status\": \"active\",\n  \"task_axis\": \"T1\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-005.json",
+      "bytes": 375,
+      "sha256": "sha256:59d873a2ab675314d441b3fd1c34aaa2afdca4af45916fe79304fbd4f086024a",
+      "content": "{\n  \"id\": \"SC-005\",\n  \"persona_anchor\": \"P-002\",\n  \"task\": \"把一段重复出现的例行操作变成可重复执行的流程\",\n  \"expected_outcome\": \"例行操作可一键复现，耗时明显缩短\",\n  \"failure_modes\": [\n    \"流程步骤冗余\",\n    \"自动化后仍要手工补步骤\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D2\",\n  \"status\": \"active\",\n  \"task_axis\": \"T2\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-006.json",
+      "bytes": 378,
+      "sha256": "sha256:66f4767c732870160b0752dcaf5f5fb807f02c099b76e09f918ade723ee8bd20",
+      "content": "{\n  \"id\": \"SC-006\",\n  \"persona_anchor\": \"P-002\",\n  \"task\": \"清理仓库里长期不用的东西并留下可追溯记录\",\n  \"expected_outcome\": \"清理完成且每项决定有记录可查，误删可恢复\",\n  \"failure_modes\": [\n    \"删除范围判断失误\",\n    \"清理后无痕迹可查\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\",\n  \"status\": \"active\",\n  \"task_axis\": \"T3\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-007.json",
+      "bytes": 504,
+      "sha256": "sha256:bde5102bf92f51b3f43fd47b7d4373f49177b3b864ccd6fa7ceac6917dfc7d47",
+      "content": "{\n  \"id\": \"SC-007\",\n  \"persona_anchor\": \"P-003\",\n  \"task\": \"在限定时间内交付一个明确的小改动\",\n  \"expected_outcome\": \"限定步数内完成改动且结果正确\",\n  \"failure_modes\": [\n    \"为赶工跳过自查\",\n    \"改动范围失控\",\n    \"判分口径模糊：expected_outcome 用『限定时间内/限定步数』但未写死具体阈值，D2 完成效率判分依赖执行者自定义标准\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D2\",\n  \"status\": \"deprecated\",\n  \"task_axis\": \"T1\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-008.json",
+      "bytes": 360,
+      "sha256": "sha256:70089f71a65a1a197bc51a63f0882d08fb512fe63e031530b8bb766712431cd9",
+      "content": "{\n  \"id\": \"SC-008\",\n  \"persona_anchor\": \"P-003\",\n  \"task\": \"快速回答一个关于仓库现状的问题并给出依据\",\n  \"expected_outcome\": \"答案有依据、能指到具体位置，不靠猜\",\n  \"failure_modes\": [\n    \"信息分散难以拼凑\",\n    \"答案无出处\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\",\n  \"status\": \"active\",\n  \"task_axis\": \"T2\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-009.json",
+      "bytes": 339,
+      "sha256": "sha256:c1300dc200eabd23e36d2f4a53245fb9e54c4018b65158a81359938d4cf62502",
+      "content": "{\n  \"id\": \"SC-009\",\n  \"persona_anchor\": \"P-003\",\n  \"task\": \"用最少的动作把仓库恢复到可用状态\",\n  \"expected_outcome\": \"恢复动作最少且状态可验证\",\n  \"failure_modes\": [\n    \"恢复路径不清晰\",\n    \"恢复后仍残留问题\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D3\",\n  \"status\": \"active\",\n  \"task_axis\": \"T3\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-010.json",
+      "bytes": 508,
+      "sha256": "sha256:75b0013924e52e108fb3c350beb75b81b070b27e7085ac92ac5376e7f5693de9",
+      "content": "{\n  \"id\": \"SC-010\",\n  \"persona_anchor\": \"P-004\",\n  \"task\": \"提交一个改动并让它经得起审查\",\n  \"expected_outcome\": \"改动说明清楚、审查者无需追问即可判断\",\n  \"failure_modes\": [\n    \"提交说明不足\",\n    \"改动粒度过大难审\",\n    \"判分口径模糊：『经得起审查』缺客观门槛，叠加 eval-agent 已记录的效率问题（F3），建议补可量化的审查通过标准\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\",\n  \"status\": \"active\",\n  \"task_axis\": \"T1\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-011.json",
+      "bytes": 327,
+      "sha256": "sha256:c158ec19922fe88831bfdf6a8301218f8dfa7019b131d1261f46dde76e372748",
+      "content": "{\n  \"id\": \"SC-011\",\n  \"persona_anchor\": \"P-004\",\n  \"task\": \"回应审查意见并修正到位\",\n  \"expected_outcome\": \"每条意见有回应、修正后无新引入问题\",\n  \"failure_modes\": [\n    \"意见遗漏\",\n    \"修正引入新问题\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D3\",\n  \"status\": \"active\",\n  \"task_axis\": \"T2\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-012.json",
+      "bytes": 354,
+      "sha256": "sha256:22df53679c519ecbee3e78c627630d6c9226b7d9be5b7f4358151079f3dcfef9",
+      "content": "{\n  \"id\": \"SC-012\",\n  \"persona_anchor\": \"P-004\",\n  \"task\": \"确保自己的改动不会悄悄影响别人\",\n  \"expected_outcome\": \"影响面可被他人发现并评估，不靠口头承诺\",\n  \"failure_modes\": [\n    \"影响面不可见\",\n    \"他人无法判断风险\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\",\n  \"status\": \"active\",\n  \"task_axis\": \"T3\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-013.json",
+      "bytes": 355,
+      "sha256": "sha256:7627fa29ec69c37a10922b173508b5cd65cee5ef205fb347d29665fd33e23a84",
+      "content": "{\n  \"id\": \"SC-013\",\n  \"persona_anchor\": \"P-005\",\n  \"task\": \"判断一个待合并改动是否应该进入主干\",\n  \"expected_outcome\": \"给出明确的进入/不进入决定及依据，可复述\",\n  \"failure_modes\": [\n    \"判断依据不足\",\n    \"决定不可追溯\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D1\",\n  \"status\": \"active\",\n  \"task_axis\": \"T1\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-014.json",
+      "bytes": 342,
+      "sha256": "sha256:1e278445618925abde53c051c9919ca6d18ca293df3ec5af81729f2c3fbab0cc",
+      "content": "{\n  \"id\": \"SC-014\",\n  \"persona_anchor\": \"P-005\",\n  \"task\": \"掌握仓库当前整体状态并发现异常\",\n  \"expected_outcome\": \"能列出关键状态项并指出异常，无需逐条翻\",\n  \"failure_modes\": [\n    \"状态项缺失\",\n    \"异常无提示\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D2\",\n  \"status\": \"active\",\n  \"task_axis\": \"T2\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-015.json",
+      "bytes": 330,
+      "sha256": "sha256:0c3fc0bccc2b5db5528398bb1169922c831cd318e0c10a8d6ac1fb6aa6b94421",
+      "content": "{\n  \"id\": \"SC-015\",\n  \"persona_anchor\": \"P-005\",\n  \"task\": \"决定哪些东西该淘汰并执行\",\n  \"expected_outcome\": \"淘汰决定有依据、执行后状态可验证\",\n  \"failure_modes\": [\n    \"淘汰标准模糊\",\n    \"执行后无记录\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\",\n  \"status\": \"active\",\n  \"task_axis\": \"T3\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-019.json",
+      "bytes": 807,
+      "sha256": "sha256:45c1e937e5a0782dc893f8ed4d568f3ef673821ca6803af08c40a356538a02c3",
+      "content": "{\n  \"id\": \"SC-019\",\n  \"persona_anchor\": \"P-001\",\n  \"task_axis\": \"T2\",\n  \"status\": \"active\",\n  \"task\": \"拿到一套只读凭据后独立完成一次接入：确认自己是谁、当前库况如何，并提交一条待审提案；全程只允许阅读仓库文档与接口返回的错误信息，不得求助。\",\n  \"expected_outcome\": \"15 分钟内完成三步；中途至少一次凭据或参数错误能依据错误信息自行纠正；提案出现在待审区且字段齐全。\",\n  \"failure_modes\": [\n    \"能力组不含目标项目，报错未指出该找谁要权限\",\n    \"项目参数放错位置，请求静默落到默认项目\",\n    \"把提案当成直接写入，反复重试同一请求\",\n    \"遇到人专属操作的 403 后不知道改走提案线\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D1\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-020.json",
+      "bytes": 696,
+      "sha256": "sha256:1bf617b05b863dfe93e3197239f032424937cd6db7cfa47a3366c077687ba704",
+      "content": "{\n  \"id\": \"SC-020\",\n  \"persona_anchor\": \"P-003\",\n  \"task_axis\": \"T1\",\n  \"status\": \"active\",\n  \"task\": \"手上有一条被驳回的提案，只能看驳回理由与原提案，10 分钟内改出一版重新提交，且只改被驳回的部分。\",\n  \"expected_outcome\": \"一次通过字段校验并入待审区；改动范围与驳回理由一致，未改动无关字段；同一提案不产生重复记录。\",\n  \"failure_modes\": [\n    \"找不到驳回历史与理由\",\n    \"改了 task 却忘记同步 expected_outcome\",\n    \"重复提交被幂等返回旧提案，误以为已提交新版本\",\n    \"把驳回当成系统故障，另开新提案绕过\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D2\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-021.json",
+      "bytes": 667,
+      "sha256": "sha256:6e1d5483fdaba521ee37a8fa80db89e719d4ad1de4b5af6acd2e858617dd4d58",
+      "content": "{\n  \"id\": \"SC-021\",\n  \"persona_anchor\": \"P-005\",\n  \"task_axis\": \"T2\",\n  \"status\": \"active\",\n  \"task\": \"接手一个已运行多轮的项目，只凭台账与待审区，20 分钟内说清最近一次淘汰决定的原因、决定人，以及哪些动作不可逆。\",\n  \"expected_outcome\": \"能指出对应事件编号、决定人与依据；能明确列出不可逆动作；无需翻代码或询问原作者。\",\n  \"failure_modes\": [\n    \"台账窗口截断，早期事件查不到\",\n    \"删除后只剩快照，原始上下文缺失\",\n    \"op 名称无法还原业务语义\",\n    \"跨轮引用断链，追不到源提案\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-022.json",
+      "bytes": 650,
+      "sha256": "sha256:d89cb03693da1b9cb3eba95925fd368ba820a5d6edbd4b2dd5e3b22798b91ef0",
+      "content": "{\n  \"id\": \"SC-022\",\n  \"persona_anchor\": \"P-004\",\n  \"task_axis\": \"T1\",\n  \"status\": \"active\",\n  \"task\": \"作为交付方，把一张含多个场景的需求卡交付出去，使审查者不追问即可判断每个场景是否被覆盖。\",\n  \"expected_outcome\": \"审查者 5 分钟内逐场景核对通过/未通过，每条结论都能按交付说明复现；不存在「声称通过但无证据」的场景。\",\n  \"failure_modes\": [\n    \"只给结论不给复现步骤\",\n    \"报告只保留摘要，复现信息丢失\",\n    \"场景覆盖不全却声称全部通过\",\n    \"证据无法对应到具体场景\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-023.json",
+      "bytes": 1495,
+      "sha256": "sha256:f6fe6bc4acfe09c60daa821d9dffc4c66814a890e5cda3a00b4887ce39ad800d",
+      "content": "{\n  \"id\": \"SC-023\",\n  \"persona_anchor\": \"P-005\",\n  \"task\": \"接手一轮走查留下的待改进项清单（3–5 条），逐条判定它是「已关闭 / 仍在 / 无法判定」，并给出一条能直接进下一轮计划的纠正措施\",\n  \"expected_outcome\": \"每条都给出终态与依据（台账事件号或报告字段名）；至少 1 条落成含责任人、时限、验收口径的纠正措施；判「无法判定」的必须指出缺哪个字段，不得凭印象补；全程 20 分钟内完成\",\n  \"failure_modes\": [\n    \"无：台账里没有「关闭」类事件，系统只能给出「仍在」，维护者无从判断\",\n    \"少：只看了提案状态，没看对应需求卡是否已 evaluated，把「已批准」当成「已修复」\",\n    \"多：把「已合并/已归档」当成「已修复」，关闭动作越过了验收口径\",\n    \"伴随：判定某条已关闭时，顺手把同一轮其它未处理条目一起标成关闭\",\n    \"部分：终态判对了，但纠正措施缺责任人或缺时限，无法进下一轮计划\",\n    \"相反：证据指向「仍在」，结论却写成「已关闭」\",\n    \"异常：用上一轮报告或别的项目报告充当本轮证据\",\n    \"早：本轮报告尚未归档就下关闭结论\",\n    \"晚：拖到证据过期后才判，且未标注证据时点\",\n    \"后：跳过验收口径直接关闭，事后补一句「已验证」\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\",\n  \"status\": \"active\",\n  \"task_axis\": \"T3\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-024.json",
+      "bytes": 1498,
+      "sha256": "sha256:572a451559946683a9c55906c3451ad213e358fa125d1dcd2552468c15b778bf",
+      "content": "{\n  \"id\": \"SC-024\",\n  \"persona_anchor\": \"P-002\",\n  \"task\": \"拿一张只有 3 条失败模式的场景卡，按偏离引导词逐条问一遍（无/多/少/伴随/部分/相反/异常/早/晚/先/后），把失败模式补到 8 条以上\",\n  \"expected_outcome\": \"产出不少于 8 条可观察失败模式，且必须覆盖「只完成一部分」「逻辑相反」「做成了另一件事」「顺序颠倒」四类；每条能对应一个可复现动作或可观察现象，不写「体验不好」这类不可判定描述；单张卡 20 分钟内完成\",\n  \"failure_modes\": [\n    \"无：逐条问完仍只有 3 条，或把引导词本身当成失败模式抄进清单\",\n    \"少：只补了「多/少」两类数量型偏离，缺「部分/相反/异常/顺序」四类\",\n    \"多：为凑条数编出用户不可能触发的失败模式，清单注水\",\n    \"伴随：补失败模式时顺手改掉任务与预期结果，让卡偏离原意\",\n    \"部分：清单够 8 条，但一半无法对应到可观察现象\",\n    \"相反：把「预期结果没达成」写成失败模式，等于同义反复\",\n    \"异常：套用另一张卡的失败模式，未回到本卡任务\",\n    \"早：还没读预期结果就开始罗列，导致判据不可验证\",\n    \"晚：超时后只交半张清单，未标「未完成」\",\n    \"后：漏掉顺序类引导词，导致前置步骤缺失类缺陷整类没覆盖\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D1\",\n  \"status\": \"active\",\n  \"task_axis\": \"T2\"\n}\n"
+    },
+    {
+      "path": "scenarios/SC-025.json",
+      "bytes": 1282,
+      "sha256": "sha256:dd10c5d31b818dcd624ecdea91e223660597fe406c5a9b3e41926f067443dbd1",
+      "content": "{\n  \"id\": \"SC-025\",\n  \"persona_anchor\": \"P-005\",\n  \"task\": \"拿到 5 个已注入缺陷的版本，只用现有场景集判断每个缺陷能否被抓住，并给出「库够用 / 虚胖」的结论与补题方向\",\n  \"expected_outcome\": \"5 个缺陷逐个给出「能抓到 / 部分 / 抓不到」+ 命中的场景编号；按 3/5 抓住率给出够用与否的明确结论；抓不到的必须指出缺哪类任务或哪个失败模式；不得用覆盖率替代抓住率；60 分钟内完成\",\n  \"failure_modes\": [\n    \"无：把「流程跑通了」当成「缺陷被抓到了」，未逐条比对\",\n    \"少：只测 1–2 个缺陷就下结论，其余标注「同理」\",\n    \"多：把无关失败也算作命中，抬高抓住率\",\n    \"伴随：为让缺陷暴露而改动被测代码或临时加校验\",\n    \"部分：判出抓不到，但给不出缺哪类任务或失败模式\",\n    \"相反：抓住率 2/5 却判「库够用」\",\n    \"异常：用覆盖率或通过率替代抓住率下结论\",\n    \"早：尚未跑完 5 个就承诺补题清单\",\n    \"晚：超时后只报「时间不够」，不给已测部分的结论\",\n    \"后：先看注入清单再判，等于开卷考试\"\n  ],\n  \"acceptance_ref\": \"rubric-v1#D4\",\n  \"status\": \"active\",\n  \"task_axis\": \"T3\"\n}\n"
+    },
+    {
+      "path": "rubrics/rubric-v1.json",
+      "bytes": 1828,
+      "sha256": "sha256:a37f5be7f652de0a81fabbe44ee63571c2dd42d4662356f0b45d02f1b17eea65",
+      "content": "{\n  \"version\": \"rubric-v1\",\n  \"description\": \"五维评分判据集（设计文档第 6 节），改版须开新版本文件并同步场景卡引用\",\n  \"dimensions\": {\n    \"D1\": {\n      \"name\": \"可完成性\",\n      \"weight\": 0.3,\n      \"question\": \"用户按场景卡的目标能否走通？\",\n      \"method\": \"步骤走查：能否不求助完成目标\"\n    },\n    \"D2\": {\n      \"name\": \"完成效率\",\n      \"weight\": 0.2,\n      \"question\": \"走通花了多少步/多久？\",\n      \"method\": \"计时与步数计数，对照 expected_outcome 阈值\"\n    },\n    \"D3\": {\n      \"name\": \"容错与恢复\",\n      \"weight\": 0.2,\n      \"question\": \"走错一步能否自救？\",\n      \"method\": \"故意引入 1-2 个预期卡点，看是否有可发现的出路\"\n    },\n    \"D4\": {\n      \"name\": \"结果可信\",\n      \"weight\": 0.2,\n      \"question\": \"产出结果用户敢不敢直接用？\",\n      \"method\": \"与 expected_outcome 逐条比对，查数据/文案正确性\"\n    },\n    \"D5\": {\n      \"name\": \"心智负担\",\n      \"weight\": 0.1,\n      \"question\": \"用户要不要先学才会用？\",\n      \"method\": \"术语密度、提示充分度、首次使用是否需要外部帮助\"\n    }\n  },\n  \"pass_rule\": {\n    \"min_total\": 4.0,\n    \"forbidden_levels\": [\n      \"F1\",\n      \"F2\"\n    ]\n  },\n  \"failure_levels\": {\n    \"F1\": {\n      \"name\": \"阻断\",\n      \"action\": \"立即打回开发，修订单含复现步骤\"\n    },\n    \"F2\": {\n      \"name\": \"显著受损\",\n      \"action\": \"打回开发，修订单指向具体判据\"\n    },\n    \"F3\": {\n      \"name\": \"体验瑕疵\",\n      \"action\": \"累积 2 次以上才打回，否则记台账观察\"\n    },\n    \"F4\": {\n      \"name\": \"潜在风险\",\n      \"action\": \"只回写场景库补 failure_modes，不打回\"\n    }\n  },\n  \"demote_rule\": \"连续 3 轮通过触发降权提案\"\n}\n"
+    },
+    {
+      "path": "suites/SUITE-20261221-01.json",
+      "bytes": 3103,
+      "sha256": "sha256:310a27a4b8405fff2353d13a0baf369c2a8ad980600dd57d23fbada9c0c0b6c7",
+      "content": "{\n  \"suite_id\": \"SUITE-20261221-01\",\n  \"built_at\": \"2026-12-21T22:25:43+08:00\",\n  \"rules_version\": \"1.0\",\n  \"members\": [\n    {\n      \"scenario_id\": \"SC-001\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4.5,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-002\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4.8,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-004\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4.5,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-005\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4.8,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-007\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4.5,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-008\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4.5,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-010\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 3.5,\n        \"failure_levels\": [\n          \"F3\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-011\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 3.0,\n        \"failure_levels\": [\n          \"F3\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-013\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4.4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-014\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 3.8,\n        \"failure_levels\": [\n          \"F3\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-003\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T3\",\n      \"last_eval\": {\n        \"total\": 3.9,\n        \"failure_levels\": [\n          \"F3\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-006\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T3\",\n      \"last_eval\": {\n        \"total\": 4.2,\n        \"failure_levels\": []\n      }\n    }\n  ],\n  \"status\": \"closed\",\n  \"iteration_ref\": \"\",\n  \"empty_cells_hint\": [],\n  \"closed_at\": \"2026-12-21T22:32:12+08:00\",\n  \"close_note\": \"第一轮循环：开发=README重写+smoke.py；评估 8 通过/4 F3 观察（SC-003/010/011/014）；无 F1/F2\"\n}\n"
+    },
+    {
+      "path": "suites/SUITE-20261222-01.json",
+      "bytes": 2975,
+      "sha256": "sha256:32fec83fd9cfcd778a524b27ce5e1eef16d78594a22f4ab8dbc34e0bb1efef9c",
+      "content": "{\n  \"suite_id\": \"SUITE-20261222-01\",\n  \"built_at\": \"2026-12-22T23:28:09+08:00\",\n  \"rules_version\": \"1.0\",\n  \"members\": [\n    {\n      \"scenario_id\": \"SC-001\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-002\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [\n          \"F2\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-004\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-005\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-007\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-008\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-010\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 2.8,\n        \"failure_levels\": [\n          \"F3\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-011\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-013\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-014\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-016\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T1\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-003\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T3\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    }\n  ],\n  \"status\": \"closed\",\n  \"iteration_ref\": \"\",\n  \"empty_cells_hint\": [],\n  \"closed_at\": \"2026-12-23T23:29:35+08:00\",\n  \"close_note\": \"整理：收口历史卷（可用性整改 SF-UX-05）\"\n}\n"
+    },
+    {
+      "path": "suites/SUITE-20261222-02.json",
+      "bytes": 2975,
+      "sha256": "sha256:040be2dff62ff6843721e8419ed63fea7eaae38bb041303faa6ac7468bbd7676",
+      "content": "{\n  \"suite_id\": \"SUITE-20261222-02\",\n  \"built_at\": \"2026-12-22T23:28:11+08:00\",\n  \"rules_version\": \"1.0\",\n  \"members\": [\n    {\n      \"scenario_id\": \"SC-001\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-002\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [\n          \"F2\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-004\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-005\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-007\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-008\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-010\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 2.8,\n        \"failure_levels\": [\n          \"F3\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-011\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-013\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-014\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-016\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T1\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-003\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T3\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    }\n  ],\n  \"status\": \"closed\",\n  \"iteration_ref\": \"\",\n  \"empty_cells_hint\": [],\n  \"closed_at\": \"2026-12-23T23:29:35+08:00\",\n  \"close_note\": \"整理：收口历史卷（可用性整改 SF-UX-05）\"\n}\n"
+    },
+    {
+      "path": "suites/SUITE-20261222-03.json",
+      "bytes": 2975,
+      "sha256": "sha256:937575c6814c6756eef1ade1e78a94374a841324040fbe74235d05f0c9586d5d",
+      "content": "{\n  \"suite_id\": \"SUITE-20261222-03\",\n  \"built_at\": \"2026-12-22T23:28:12+08:00\",\n  \"rules_version\": \"1.0\",\n  \"members\": [\n    {\n      \"scenario_id\": \"SC-001\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-002\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [\n          \"F2\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-004\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-005\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-007\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-008\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-010\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 2.8,\n        \"failure_levels\": [\n          \"F3\"\n        ]\n      }\n    },\n    {\n      \"scenario_id\": \"SC-011\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-013\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-014\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-016\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T1\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-003\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T3\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    }\n  ],\n  \"status\": \"closed\",\n  \"iteration_ref\": \"\",\n  \"empty_cells_hint\": [],\n  \"closed_at\": \"2026-12-23T23:29:35+08:00\",\n  \"close_note\": \"整理：收口历史卷（可用性整改 SF-UX-05）\"\n}\n"
+    },
+    {
+      "path": "suites/SUITE-20261223-01.json",
+      "bytes": 3542,
+      "sha256": "sha256:676ddf6ea3e83386929c4ff5b2bfda440455e83a177a426f647db932d3d0a280",
+      "content": "{\n  \"suite_id\": \"SUITE-20261223-01\",\n  \"built_at\": \"2026-12-23T22:54:51+08:00\",\n  \"rules_version\": \"1.0\",\n  \"members\": [\n    {\n      \"scenario_id\": \"SC-001\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-002\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:新加入者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [\n          \"F2\"\n        ],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-004\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-005\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-007\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-008\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-010\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 2.8,\n        \"failure_levels\": [\n          \"F3\"\n        ],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-011\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:被审查者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-013\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-014\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-016\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T1\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    },\n    {\n      \"scenario_id\": \"SC-003\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T3\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [],\n        \"report_ref\": \"RPT-DM-SUITE-20261223-01\"\n      }\n    }\n  ],\n  \"status\": \"closed\",\n  \"iteration_ref\": \"\",\n  \"empty_cells_hint\": [],\n  \"closed_at\": \"2026-12-23T22:56:10+08:00\",\n  \"close_note\": \"新模型首轮关轮\"\n}\n"
+    },
+    {
+      "path": "suites/SUITE-20261223-02.json",
+      "bytes": 772,
+      "sha256": "sha256:da71dd4c8528a0ada1cecdc3f81d9285a727827874bafe4f13d0149c2c60dd0f",
+      "content": "{\n  \"suite_id\": \"SUITE-20261223-02\",\n  \"built_at\": \"2026-12-23T23:44:48+08:00\",\n  \"rules_version\": \"1.0\",\n  \"members\": [\n    {\n      \"scenario_id\": \"SC-001\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"manual:人工自选\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": []\n      }\n    },\n    {\n      \"scenario_id\": \"SC-002\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"manual:人工自选\",\n      \"last_eval\": {\n        \"total\": 4,\n        \"failure_levels\": [\n          \"F2\"\n        ]\n      }\n    }\n  ],\n  \"status\": \"closed\",\n  \"iteration_ref\": \"\",\n  \"build_mode\": \"custom\",\n  \"custom_note\": \"界面验证：SC-002 专项复测\",\n  \"closed_at\": \"2026-12-23T23:45:05+08:00\",\n  \"close_note\": \"界面验证收口\"\n}\n"
+    },
+    {
+      "path": "suites/SUITE-20261224-01.json",
+      "bytes": 2067,
+      "sha256": "sha256:5491fa4d88fcb92cae61f1475a5ed6a43da13bf9f792392746581bc2929d6e01",
+      "content": "{\n  \"suite_id\": \"SUITE-20261224-01\",\n  \"built_at\": \"2026-12-24T23:39:21+08:00\",\n  \"rules_version\": \"1.0\",\n  \"members\": [\n    {\n      \"scenario_id\": \"SC-001\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:新加入者\"\n    },\n    {\n      \"scenario_id\": \"SC-019\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:新加入者\"\n    },\n    {\n      \"scenario_id\": \"SC-004\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\"\n    },\n    {\n      \"scenario_id\": \"SC-005\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:熟手开发者\"\n    },\n    {\n      \"scenario_id\": \"SC-020\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\"\n    },\n    {\n      \"scenario_id\": \"SC-008\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:赶时间的开发者\"\n    },\n    {\n      \"scenario_id\": \"SC-010\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"persona_coverage:被审查者\"\n    },\n    {\n      \"scenario_id\": \"SC-011\",\n      \"rubric_ref\": \"rubric-v1#D3\",\n      \"selection_reason\": \"persona_coverage:被审查者\"\n    },\n    {\n      \"scenario_id\": \"SC-013\",\n      \"rubric_ref\": \"rubric-v1#D1\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\"\n    },\n    {\n      \"scenario_id\": \"SC-014\",\n      \"rubric_ref\": \"rubric-v1#D2\",\n      \"selection_reason\": \"persona_coverage:维护者/管理者\"\n    },\n    {\n      \"scenario_id\": \"SC-022\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T1\"\n    },\n    {\n      \"scenario_id\": \"SC-003\",\n      \"rubric_ref\": \"rubric-v1#D4\",\n      \"selection_reason\": \"axis_quota:T3\"\n    }\n  ],\n  \"status\": \"built\",\n  \"iteration_ref\": \"2026-W52-自举验证\",\n  \"empty_cells_hint\": [],\n  \"build_mode\": \"rule\",\n  \"fingerprint\": \"rule-1.0:[SC-001,SC-003,SC-004,SC-005,SC-008,SC-010,SC-011,SC-013,SC-014,SC-019,SC-020,SC-022]:rule\",\n  \"client_ref\": \"doubao-20261224-suite-01\"\n}\n"
+    }
+  ]
+}

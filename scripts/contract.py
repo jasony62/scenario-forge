@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -316,6 +316,8 @@ CAPABILITIES = [
     ("init-rubric", "init-rubric", "POST /api/init-rubric", "sf_init_rubric"),
     ("rubrics", "rubrics", "GET /api/rubrics", "sf_rubrics"),
     ("new-project", "new-project", "POST /api/new-project", "sf_new_project"),
+    ("export-project", "export-project", "GET /api/projects/export", "sf_export_project"),
+    ("import-project", "import-project", "POST /api/projects/import", "sf_import_project"),
     ("rename-project", "rename-project", "POST /api/rename-project", "sf_rename_project"),
     ("delete-project", "delete-project", "POST /api/delete-project", "sf_delete_project"),
     ("contract", "contract", "GET /api/contract", "sf_contract"),
@@ -345,6 +347,7 @@ TOOL_GROUPS = {
     # admin 组永不对智能体开放（人专属；含 sf_delete_demand/sf_delete_persona 删库类）
     "admin": [
         "sf_new_project", "sf_rename_project", "sf_delete_project",
+        "sf_export_project", "sf_import_project",
         "sf_approve", "sf_reject", "sf_delete_demand", "sf_delete_persona",
         "sf_set_approval_policy",
     ],
@@ -719,6 +722,22 @@ ENDPOINTS = [
      "capability": "new-project", "summary": "新建项目骨架",
      "params": {"body": {"name": {"type": "string", "required": True}}},
      "returns": ["ok", "project", "created"], "errors": ["MISSING_FIELD", "CONFLICT"]},
+    {"id": "export-project", "method": "GET", "path": "/api/projects/export",
+     "capability": "export-project",
+     "summary": "导出项目包 .sfproj.json（默认 content；full 含待审/需求卡/报告/台账）",
+     "params": {"query": {"scope": {"type": "string", "required": False,
+                                     "desc": "content（默认，可复用内容）或 full（完整快照）"}}},
+     "returns": ["format", "format_version", "exported_at", "server_version",
+                 "source_project", "scope", "counts", "files"],
+     "errors": ["VALIDATION", "NOT_FOUND"]},
+    {"id": "import-project", "method": "POST", "path": "/api/projects/import",
+     "capability": "import-project",
+     "summary": "导入项目包为新项目（不覆盖已有项目；先写临时目录再整体改名）",
+     "params": {"body": {"name": {"type": "string", "required": True},
+                         "bundle": {"type": "object", "required": True,
+                                    "desc": "导出的项目包对象"}}},
+     "returns": ["ok", "project", "source_project", "scope", "imported"],
+     "errors": ["MISSING_FIELD", "VALIDATION", "CONFLICT"]},
     {"id": "rename-project", "method": "POST", "path": "/api/rename-project",
      "capability": "rename-project", "summary": "重命名项目（default 不可改名）",
      "params": {"body": {"old": {"type": "string", "required": True},

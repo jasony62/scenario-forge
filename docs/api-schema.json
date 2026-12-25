@@ -1,5 +1,5 @@
 {
-  "version": "0.15.0",
+  "version": "0.16.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -518,7 +518,7 @@
     }
   },
   "capabilities": {
-    "version": "0.15.0",
+    "version": "0.16.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -708,6 +708,18 @@
         "mcp": "sf_new_project"
       },
       {
+        "capability": "export-project",
+        "cli": "export-project",
+        "http": "GET /api/projects/export",
+        "mcp": "sf_export_project"
+      },
+      {
+        "capability": "import-project",
+        "cli": "import-project",
+        "http": "POST /api/projects/import",
+        "mcp": "sf_import_project"
+      },
+      {
         "capability": "rename-project",
         "cli": "rename-project",
         "http": "POST /api/rename-project",
@@ -744,7 +756,7 @@
         "mcp": "sf_set_approval_policy"
       }
     ],
-    "count": 37,
+    "count": 39,
     "diff": {
       "cli_missing": [],
       "http_missing": [],
@@ -1499,6 +1511,68 @@
       ],
       "errors": [
         "MISSING_FIELD",
+        "CONFLICT"
+      ]
+    },
+    {
+      "id": "export-project",
+      "method": "GET",
+      "path": "/api/projects/export",
+      "capability": "export-project",
+      "summary": "导出项目包 .sfproj.json（默认 content；full 含待审/需求卡/报告/台账）",
+      "params": {
+        "query": {
+          "scope": {
+            "type": "string",
+            "required": false,
+            "desc": "content（默认，可复用内容）或 full（完整快照）"
+          }
+        }
+      },
+      "returns": [
+        "format",
+        "format_version",
+        "exported_at",
+        "server_version",
+        "source_project",
+        "scope",
+        "counts",
+        "files"
+      ],
+      "errors": [
+        "VALIDATION",
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "import-project",
+      "method": "POST",
+      "path": "/api/projects/import",
+      "capability": "import-project",
+      "summary": "导入项目包为新项目（不覆盖已有项目；先写临时目录再整体改名）",
+      "params": {
+        "body": {
+          "name": {
+            "type": "string",
+            "required": true
+          },
+          "bundle": {
+            "type": "object",
+            "required": true,
+            "desc": "导出的项目包对象"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "project",
+        "source_project",
+        "scope",
+        "imported"
+      ],
+      "errors": [
+        "MISSING_FIELD",
+        "VALIDATION",
         "CONFLICT"
       ]
     },
@@ -2741,7 +2815,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.15.0",
+      "version": "0.16.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -4005,6 +4079,119 @@
                   "additionalProperties": false,
                   "required": [
                     "name"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/projects/export": {
+        "get": {
+          "operationId": "export_project",
+          "summary": "导出项目包 .sfproj.json（默认 content；full 含待审/需求卡/报告/台账）",
+          "tags": [
+            "export-project"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "format",
+                      "format_version",
+                      "exported_at",
+                      "server_version",
+                      "source_project",
+                      "scope",
+                      "counts",
+                      "files"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "scope",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "content（默认，可复用内容）或 full（完整快照）"
+            }
+          ]
+        }
+      },
+      "/api/projects/import": {
+        "post": {
+          "operationId": "import_project",
+          "summary": "导入项目包为新项目（不覆盖已有项目；先写临时目录再整体改名）",
+          "tags": [
+            "import-project"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "project",
+                      "source_project",
+                      "scope",
+                      "imported"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: MISSING_FIELD/VALIDATION"
+            },
+            "409": {
+              "description": "CONFLICT: CONFLICT"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": ""
+                    },
+                    "bundle": {
+                      "type": "object",
+                      "description": "导出的项目包对象"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "bundle"
                   ]
                 }
               }
@@ -6375,7 +6562,7 @@
         }
       }
     },
-    "x-sf-version": "0.15.0",
+    "x-sf-version": "0.16.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -7222,7 +7409,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.15.0",
+      "version": "0.16.0",
       "contract_version": "1.0",
       "matrix": [
         {
@@ -7412,6 +7599,18 @@
           "mcp": "sf_new_project"
         },
         {
+          "capability": "export-project",
+          "cli": "export-project",
+          "http": "GET /api/projects/export",
+          "mcp": "sf_export_project"
+        },
+        {
+          "capability": "import-project",
+          "cli": "import-project",
+          "http": "POST /api/projects/import",
+          "mcp": "sf_import_project"
+        },
+        {
           "capability": "rename-project",
           "cli": "rename-project",
           "http": "POST /api/rename-project",
@@ -7448,7 +7647,7 @@
           "mcp": "sf_set_approval_policy"
         }
       ],
-      "count": 37,
+      "count": 39,
       "diff": {
         "cli_missing": [],
         "http_missing": [],
@@ -7555,6 +7754,8 @@
         "sf_new_project",
         "sf_rename_project",
         "sf_delete_project",
+        "sf_export_project",
+        "sf_import_project",
         "sf_approve",
         "sf_reject",
         "sf_delete_demand",

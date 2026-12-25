@@ -783,6 +783,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/projects":
             return self._send(*self._forge(["projects"]))
+        if path == "/api/projects/export":
+            scope = q.get("scope") or "content"
+            if scope not in ("content", "full"):
+                return self._err("VALIDATION", f"未知导出范围 {scope!r}",
+                                 {"allowed": ["content", "full"]})
+            return self._send(*self._forge(pa + ["export-project", "--scope", scope]))
         if path == "/api/stats":
             return self._send(*self._forge(pa + ["stats"]))
         if path == "/api/check":
@@ -1084,6 +1090,16 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 return self._err("MISSING_FIELD", "缺少 name", {"missing": ["name"]})
             return self._send(*self._forge(["new-project", "--name", name]))
+        if path == "/api/projects/import":
+            name = payload.get("name", "")
+            data = payload.get("bundle")
+            if not name or not isinstance(data, dict):
+                return self._err("MISSING_FIELD", "缺少 name 或 bundle（项目包对象）",
+                                 {"missing": [k for k in ("name", "bundle")
+                                              if not payload.get(k)]})
+            return self._send(*self._forge(
+                ["import-project", "--name", name],
+                stdin_text=json.dumps(data, ensure_ascii=False)))
         if path == "/api/delete-project":
             name = payload.get("name", "")
             confirm = payload.get("confirm", "")

@@ -276,6 +276,33 @@ class TestServerAPI(unittest.TestCase):
         s, d = post("/api/delete-project", {"name": "unittest-srv4", "confirm": "unittest-srv4"})
         self.assertEqual(s, 200)
 
+    def test_22b_project_bundle_export_import_via_api(self):
+        """项目包：导出当前项目 → 导入成新项目 → 数据可用 → 不覆盖已有项目。"""
+        name = "unittest-srv-import"
+        s, bundle = get(f"/api/projects/export?project={TEST_PROJECT}&scope=content")
+        self.assertEqual(s, 200)
+        self.assertEqual(bundle["format"], "scenario-forge/project")
+        self.assertGreaterEqual(bundle["counts"]["scenarios"], 1)
+        self.assertTrue(any(f["path"] == "grid.json" for f in bundle["files"]))
+        # 导入成新项目
+        s, j = post("/api/projects/import", {"name": name, "bundle": bundle})
+        self.assertEqual(s, 200, j)
+        self.assertEqual(j["project"], name)
+        s, st = get(f"/api/stats?project={name}")
+        self.assertEqual(s, 200)
+        self.assertGreaterEqual(sum(st["status_distribution"].values()), 1)
+        # 同包同项目名 → 冲突，不覆盖
+        s, j = post("/api/projects/import", {"name": name, "bundle": bundle})
+        self.assertEqual((s, j["error"]["code"]), (409, "CONFLICT"))
+        # 越界路径的包被拒
+        bad = json.loads(json.dumps(bundle))
+        bad["files"].append({"path": "../escape.json", "content": "{}"})
+        s, j = post("/api/projects/import", {"name": name + "-x", "bundle": bad})
+        self.assertEqual((s, j["error"]["code"]), (400, "VALIDATION"))
+        s, j = post("/api/delete-project", {"name": name, "confirm": name})
+        self.assertEqual(s, 200)
+        self.assertFalse((DATA_ROOT / name).exists())
+
     def test_23_add_persona_set_grid_init_rubric_via_api(self):
         s, d = post("/api/add-persona", {"project": TEST_PROJECT, "name": "API画像",
                                          "anchor": "api", "negative": "急"})

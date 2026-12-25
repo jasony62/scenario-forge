@@ -111,18 +111,28 @@ async function authorizedAgentsLine(PROJECT) {
   } catch (_) { return ''; }
 }
 
+// 项目包入口：导出当前项目 / 从 .sfproj.json 导入为新项目
+function projectBundleFooter() {
+  return `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line);font-size:12.5px">
+    <div style="color:var(--sub);margin-bottom:4px">项目包（.sfproj.json）：可用于备份、迁移或新建示例项目</div>
+    <button class="btn" style="padding:1px 10px" data-action="project:export">导出当前项目</button>
+    <button class="btn" style="padding:1px 10px" data-action="project:import">导入项目…</button>
+  </div>`;
+}
+
 async function openProjectSettings() {
   const PROJECT = getProject();
   if (PROJECT === 'default') {
     await modal('项目设置',
       `<div>当前是 <b>default</b>（缺省项目，不可改名/删除）。</div>
-       ${await authorizedAgentsLine(PROJECT)}`, { okText: '知道了', noCancel: true });
+       ${await authorizedAgentsLine(PROJECT)}${projectBundleFooter()}`,
+      { okText: '知道了', noCancel: true });
     return;
   }
   // 改名弹窗：留空点「执行改名」＝确认不改名（不提交空值）；删除是下方独立入口
   const act = await modal(`管理项目 ${PROJECT}`,
     `<div>改名：输入新名后点「执行改名」；删除请使用下方独立入口。</div>
-     <div style="margin-top:8px">新名字（可选）：</div><input type="text" id="m-pr-new" placeholder="留空则保持原名不变">${await authorizedAgentsLine(PROJECT)}
+     <div style="margin-top:8px">新名字（可选）：</div><input type="text" id="m-pr-new" placeholder="留空则保持原名不变">${await authorizedAgentsLine(PROJECT)}${projectBundleFooter()}
      <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line);display:flex;justify-content:flex-end">
        <button class="btn no" style="border:none;background:none;text-decoration:underline;padding:0" data-action="project:delete-from-settings">删除此项目…</button>
      </div>`,
@@ -190,6 +200,83 @@ async function openNewProject() {
     }
   } catch (e) { toast('新建失败：' + e.message); }
 }
+
+// ---------------------------------------------------------------- 项目包导入导出
+function downloadJson(name, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${name}.sfproj.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+
+let pendingBundle = null;   // 导入弹窗里选中的项目包对象
+
+registerAction('project:export', async () => {
+  const PROJECT = getProject();
+  try {
+    const bundle = await api('/api/projects/export?scope=content');
+    downloadJson(PROJECT, bundle);
+    toast(`已导出 ${PROJECT}（${bundle.counts?.files || 0} 个文件）`);
+  } catch (e) { toast('导出失败：' + e.message); }
+});
+
+registerAction('project:import', async () => {
+  closeModal();
+  pendingBundle = null;
+  const name = await modal('导入项目包',
+    `<div>选择导出的 <code>.sfproj.json</code>，再给新项目起个名字（不会覆盖已有项目）。</div>
+     <div style="margin-top:8px;display:flex;align-items:center;gap:8px">
+       <button class="btn" style="padding:1px 10px" data-action="project:pick-bundle">选择文件…</button>
+       <span id="bundle-file-name" class="hint" style="margin:0">未选择</span>
+     </div>
+     <div style="margin-top:8px">项目名（字母/数字/下划线/连字符/中文）：</div>
+     <input type="text" id="import-name" placeholder="如 demo" maxlength="40">`,
+    { okText: '导入', validate: f => {
+        if (!pendingBundle) return '还没有选择项目包文件';
+        const v = f['import-name'].trim();
+        if (!v) return '项目名不能为空';
+        if (!/^[A-Za-z0-9_\-\u4e00-\u9fff]+$/.test(v))
+          return '项目名只能含字母/数字/下划线/连字符/中文';
+        return '';
+      },
+      valueGetter: f => f['import-name'].trim() });
+  if (!name || !pendingBundle) return;
+  try {
+    const r = await apiPost('/api/projects/import', { name, bundle: pendingBundle });
+    toast(`已导入 ${name}（${r.imported?.scenarios || 0} 个场景）`);
+    setProject(name);
+    resetMeta();
+    resetPages();
+    await loadProjects();
+    $('#proj-select').value = getProject();
+    await reloadCurrentPanel();
+  } catch (e) { toast('导入失败：' + e.message); }
+});
+
+registerAction('project:pick-bundle', () => {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  input.style.display = 'none';
+  document.body.appendChild(input);
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) { input.remove(); return; }
+    try {
+      pendingBundle = JSON.parse(await file.text());
+      const label = document.getElementById('bundle-file-name');
+      if (label) label.textContent = `${file.name}（${(file.size / 1024).toFixed(0)} KB）`;
+    } catch (_) {
+      pendingBundle = null;
+      toast('文件不是合法 JSON');
+    } finally {
+      input.remove();
+    }
+  };
+  input.click();
+});
 
 registerAction('glossary:open', openGlossary);
 registerAction('project:new', openNewProject);

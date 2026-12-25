@@ -437,10 +437,10 @@ class TestAgentsBase(unittest.TestCase):
         mcp = load_mcp({"SF_SERVER_URL": BASE, "SF_AGENT_TOKEN": "unused",
                         "SF_LEGACY_CLI": "1"}, "mcp_snap")
         names = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(names), 40, "工具总数 37+3")
+        self.assertEqual(len(names), 42, "工具总数 39+3")
         for t in C.AGENT_META_TOOLS:
             self.assertIn(t, names)
-        # 37 个业务工具全部有 HTTP 映射
+        # 39 个业务工具全部有 HTTP 映射
         business = {c[3] for c in C.CAPABILITIES}
         self.assertEqual(set(mcp.TOOL_HTTP), business, "TOOL_HTTP 应恰好覆盖全部业务工具")
         # 方法与路径和契约一致

@@ -129,6 +129,30 @@ class TestProjectLifecycle(ForgeTestBase):
         reg = (DATA_ROOT / "_projects.jsonl").read_text(encoding="utf-8")
         self.assertIn("project_deleted", reg)
 
+    def test_project_bundle_cli_roundtrip(self):
+        """export-project → import-project：包体可复用，导入后数据可查。"""
+        import shutil as _sh
+        import tempfile
+        name = "unittest-tmp-copy"
+        _sh.rmtree(DATA_ROOT / name, ignore_errors=True)
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "tmp.sfproj.json"
+            rc, j, err = run("--project", TEST_PROJECT, "export-project", "--out", str(out))
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(j["scope"], "content")
+            self.assertTrue(out.exists() and out.stat().st_size > 0)
+            rc, j2, err = run("import-project", "--name", name, "--file", str(out))
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(j2["source_project"], TEST_PROJECT)
+            self.assertGreaterEqual(j2["imported"]["personas"], 2)
+            self.assertEqual(j2["imported"]["personas"], j["counts"]["personas"])
+            self.assertEqual(j2["imported"]["scenarios"], j["counts"]["scenarios"])
+            # 重名导入 → 冲突（不覆盖）
+            rc, _, err = run("import-project", "--name", name, "--file", str(out))
+            self.assertNotEqual(rc, 0)
+            self.assertIn("CONFLICT", err)
+        _sh.rmtree(DATA_ROOT / name, ignore_errors=True)
+
     def test_default_project_immutable(self):
         rc, _, _ = run("delete-project", "--name", "default", "--confirm", "default")
         self.assertNotEqual(rc, 0)

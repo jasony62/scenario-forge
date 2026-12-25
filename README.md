@@ -9,6 +9,9 @@ Scenario Forge（场景锻造炉）：无人需求自驱开发循环中的「需
 ## 快速开始
 
 ```bash
+# 0. 首次使用：从示例包导入一个项目（projects/ 是运行时目录，随用随生，不入库）
+python3 scripts/forge.py import-project --name default --file examples/default.sfproj.json
+
 # 1. 看库况（项目、覆盖率、待审数、场景集状态）
 python3 scripts/forge.py --project default stats
 
@@ -18,7 +21,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 67 + server 28 + agents 15 + mcp_http 21 + mcp 14 + contract 14 + policy 10 = 168）
+# 4. 全量单元测试（forge 68 + server 29 + agents 15 + mcp_http 21 + mcp 14 + contract 14 + policy 10 + bundle 6 = 177）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -34,17 +37,18 @@ python3 scripts/acceptance.py --project default
 
 | 层 | 文件 | 覆盖 |
 |---|---|---|
-| 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（66 项），验证「能跑通」 |
+| 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（67 项），验证「能跑通」 |
 | CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op、组卷规则、需求卡状态机、评估回写、stats/check、结构化错误码、幂等/分页、错误分支 |
 | HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、台账分页 |
-| MCP 协议 | tests/test_mcp.py | 握手/ping、40 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
+| MCP 协议 | tests/test_mcp.py | 握手/ping、42 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
 | 智能体接入 | tests/test_agents.py | 令牌签发/落盘无明文、HUMAN_ONLY 硬拦（含手改注册表）、scope 矩阵、过期/停用/轮换、--token 会话配对、事件日志与轮转、提示词版本、MCP 映射快照 |
 | MCP 远程接入 | tests/test_mcp_http.py | POST /mcp 握手与协议协商、Mcp-Session-Id 会话（缺/未知/结束/无状态）、scope 过滤与人专属剔除、越权与令牌错误、GET/DELETE 边界、审计 via=mcp-http |
 | 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具（元工具单独对账）、落盘 api-schema.json 与代码同源（防漂移） |
 | 审批策略 | tests/test_policy.py | 默认人审、策略校验（不可自动 op / 未知 op / mode 非法）、assisted 自动生效与台账、相似度与配额 defer、kill switch、人批准仍可用 |
-| 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，25 项 |
+| 项目包 | tests/test_bundle.py | 导出范围/计数、导入往返、路径越界与必需文件校验、重名冲突、不覆盖已有项目 |
+| 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，26 项 |
 
-统一入口 `python3 tests/run_tests.py`（169 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（177 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -194,13 +198,16 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 agents.py / prompts.py` 都经它取路径，不在别处硬编码目录。测试与冒烟默认落在
 一次性临时根（`.temp/`），跑完即删，不往仓库数据写任何登记。
 
-版本库里只保留代码、文档与**项目内容**（`projects/<项目>/` 的网格、画像、场景、
-场景集、需求卡、提案、台账）；数据根下的运行时产物（上面标注「不入库」的五个
-文件）随使用生成、含令牌 hash 与调用日志，已在 `.gitignore` 忽略。
+`projects/` 整体是**运行时数据根**，已在 `.gitignore` 忽略：项目和它的全部内容
+（网格、画像、场景、场景集、需求卡、提案、台账）以及注册表、令牌 hash、调用
+日志都随使用生成，不进版本库。要分发或留档的项目，导出成项目包
+`examples/*.sfproj.json`；仓库自带 `examples/default.sfproj.json` 作为示例，
+首次使用用 `import-project` 导入即可（见「项目包」一节）。
 
 ```
 scenario-forge/
-  projects/                # 数据根（多项目容器，每项目数据完全隔离）
+  projects/                # 运行时数据根（多项目容器，每项目数据完全隔离）——不入库
+
     _agents.json           # 智能体注册表（全局；token 只存 sha256）——运行时产物，不入库
     _agent_events.jsonl    # 智能体调用日志（含被拒；2MB 轮转）——运行时产物，不入库
     _agent_prompts.json    # 角色提示词（项目覆盖 + 版本历史）——运行时产物，不入库
@@ -224,11 +231,14 @@ scenario-forge/
     agents.py              # 智能体注册表与令牌管理（签发/轮换/停用/统计）
     prompts.py             # 角色提示词模板（内置默认 + 项目覆盖 + 版本历史）
     server.py              # 本地薄服务：托管控制台 + JSON API + 鉴权中间件/事件日志/运行监控
-    mcp-server.py          # MCP stdio 服务（40 工具；HTTP 网关或本机 CLI 双模式）
+    bundle.py              # 项目包导出/导入与校验（.sfproj.json）
+    mcp-server.py          # MCP stdio 服务（42 工具；HTTP 网关或本机 CLI 双模式）
     mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
-  tests/                   # 169 用例：forge / server / agents / mcp_http / mcp / contract / policy
+  examples/
+    default.sfproj.json    # 示例项目包（default 的内容范围：画像/场景/评分表/场景集）
+  tests/                   # 177 用例：forge / server / agents / mcp_http / mcp / contract / policy / bundle
     _env.py                # 测试数据根隔离（SF_PROJECTS_DIR → .temp/test-projects/<suite>-<pid>）
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
@@ -440,11 +450,29 @@ covered / deprecated）。缺任一字段，propose 直接拒收。
 D3 容错 20% / D4 结果可信 20% / D5 心智负担 10%），总分 ≥ 4.0 且无
 F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F4 潜在风险。
 
-## 多项目
+## 多项目与项目包
 
 每个循环作用对象一个项目：`projects/<项目名>/` 一套完整数据。新建项目先
 `new-project --name X`（得到空骨架），再补 `grid.json` 画像轴/任务轴取值与
 `personas/` 画像库，之后才能接收场景提案（persona_anchor 校验以画像库为准）。
+
+项目可以打包成单文件 `.sfproj.json` 迁移、备份或作为示例分发。包内只含文本
+数据（`.json/.jsonl/.md`），带逐文件 sha256；导入先写暂存目录再整体改名，
+同名项目直接 409 `CONFLICT`，不覆盖已有数据。
+
+```bash
+# 导出（content：网格/规则/审批策略/画像/场景/评分表/场景集；full 另含需求卡/报告/台账）
+python3 scripts/forge.py --project default export-project --out examples/default.sfproj.json
+python3 scripts/forge.py --project default export-project --scope full --out /tmp/default-full.sfproj.json
+
+# 导入（--file 或 stdin；名字必填，不能与现有项目重名）
+python3 scripts/forge.py import-project --name demo --file examples/default.sfproj.json
+```
+
+三端同源：`GET /api/projects/export?project=X&scope=content`、
+`POST /api/projects/import`（body `{name, bundle}`）；MCP 工具
+`sf_export_project` / `sf_import_project`（admin 组，智能体不可用）。控制台在
+「项目设置」弹窗底部提供「导出当前项目」与「导入项目…」。
 
 ## 恢复与排障
 
@@ -460,8 +488,9 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
 
 ## 版本
 
-当前代码版本 **0.15.0**（契约 0.15.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前代码版本 **0.16.0**（契约 0.16.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
+- v0.16.0：`projects/` 改为纯运行时数据不入库；新增项目包导入/导出（CLI/HTTP/MCP/控制台），default 转为 `examples/default.sfproj.json` 示例
 - v0.15.0：接入包可按 `agent_id` 生成（custom / 偏离预设的令牌用真实 scopes，不再 0 工具）
 - v0.14.0：契约按粒度切片（默认核心语义 + 目录约 10 KB，`section`/`endpoint` 按需取），新增 `GET /api/contract`
 - v0.13.0：角色收敛，`dev` 合并进 `demand_flow`（含 `dev` 别名归一）

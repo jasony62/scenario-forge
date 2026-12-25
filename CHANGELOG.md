@@ -3,6 +3,22 @@
 代码版本以 `scripts/contract.py` 的 `VERSION` 为准（`/health`、响应头 `X-SF-Version` 同源）。
 标「文档」的条目只改说明，代码版本不变。
 
+## v0.16.0
+
+- **数据边界重构**：`projects/` 改为纯运行时数据根并整体加入 `.gitignore`，
+  项目内容、注册表、令牌 hash 与调用日志都不再进版本库。仓库自带的 default
+  项目导出为 `examples/default.sfproj.json` 作为示例，首次使用 `import-project`
+  导入安装。
+- **项目包导入/导出**：新增 `scripts/bundle.py`，单文件 `.sfproj.json`
+  （`format_version=1`），含逐文件 sha256 与 `content` / `full` 两种范围；
+  导入做路径白名单、必需文件、JSON 可解析与体积上限校验，暂存目录整体改名，
+  同名项目 409 `CONFLICT` 不覆盖。
+- CLI 增 `export-project` / `import-project`；HTTP 增
+  `GET /api/projects/export`、`POST /api/projects/import`；MCP 增
+  `sf_export_project` / `sf_import_project`（admin 组，智能体不可用）；
+  控制台「项目设置」提供导出与导入入口。
+- 契约升 0.16.0（端点 60、MCP 工具 42），测试 177 用例 + 冒烟 67 全过。
+
 ## v0.15.0
 
 - **接入包按智能体生成**：`GET /api/agent-kit` 新增 `agent_id`，按该令牌真实 `scopes`

@@ -76,9 +76,12 @@ def main():
         check("工具面列举（≥27）", n_tools >= 27, f"actual={n_tools}")
 
         contract = c.sc(c.call("sf_contract"))["result"]
-        check("契约：端点清单可读", len(contract["endpoints"]) >= 30)
+        check("契约：默认返回核心语义", "sections" in contract and "proposal_ops" in contract)
+        eps = c.sc(c.call("sf_contract", {"section": "endpoints"}))["result"]["endpoints"]
+        check("契约：端点索引可取", len(eps) >= 30, f"actual={len(eps)}")
         check("契约：proposal 七种 op", len(contract["proposal_ops"]) == 7)
-        check("契约：三端能力无差集", contract["capabilities"]["aligned"] is True)
+        caps = c.sc(c.call("sf_contract", {"section": "capabilities"}))["result"]["capabilities"]
+        check("契约：三端能力无差集", caps["aligned"] is True)
 
         stats = c.sc(c.call("sf_stats", {"project": proj}))
         check(f"库况可读（{proj}）", stats["ok"] and stats["result"]["project"] == proj)

@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402  单点契约（枚举/错误码/状态机/能力矩阵）
 import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR，测试隔离用）
 import policy as P  # noqa: E402  项目级审批策略（assisted 模式的自动生效判定）
+import bundle as B  # noqa: E402  项目包导入导出（.sfproj.json）
 
 ROOT = paths.ROOT
 PROJECTS_DIR = paths.projects_dir()
@@ -2115,6 +2116,51 @@ def cmd_new_project(args):
     ensure_project(args.name)
 
 
+# ---------------------------------------------------------------- 项目导入导出
+
+def cmd_export_project(proj, args):
+    """导出项目包：默认 content（可复用内容），--scope full 连历史一起。"""
+    try:
+        data = B.export_project(proj.root, proj.name, args.scope, C.VERSION)
+    except B.BundleError as e:
+        die(e.message, e.code, e.details)
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    if args.out:
+        out = Path(args.out).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n", encoding="utf-8")
+        print(json.dumps({"ok": True, "project": proj.name, "scope": args.scope,
+                          "out": str(out), "counts": data["counts"]},
+                         ensure_ascii=False))
+    else:
+        print(text)
+
+
+def cmd_import_project(args):
+    """导入项目包为 --name；不覆盖已有项目。"""
+    _safe_project_name(args.name)
+    if getattr(args, "json", ""):
+        text = args.json
+    elif args.file and args.file != "-":
+        try:
+            text = Path(args.file).expanduser().read_text(encoding="utf-8")
+        except OSError as e:
+            die(f"读不到项目包：{args.file}（{e}）", "NOT_FOUND", {"file": args.file})
+    else:
+        text = sys.stdin.read()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        die(f"项目包不是合法 JSON：{e}", "VALIDATION")
+    try:
+        out = B.import_project(data, PROJECTS_DIR, args.name)
+    except B.BundleError as e:
+        die(e.message, e.code, e.details)
+    append_project_event("project_imported", args.name,
+                         f"from={out.get('source_project') or '?'} scope={out.get('scope')}")
+    print(json.dumps(out, ensure_ascii=False))
+
+
 def _safe_project_name(name):
     if not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff]+", name):
         die(f"项目名只能含字母/数字/下划线/连字符/中文：{name}", "VALIDATION")
@@ -2563,10 +2609,24 @@ def main():
     p.add_argument("--by", default="human", help="授权人（记入策略版本与台账）")
     p.set_defaults(func=cmd_set_approval_policy)
 
+    p = sub.add_parser("export-project",
+                       help="导出项目包 .sfproj.json（默认 content，--scope full 连历史）")
+    p.add_argument("--out", default="", help="输出文件；省略则打印到 stdout")
+    p.add_argument("--scope", default="content", choices=sorted(B.SCOPES),
+                   help="content=可复用内容（默认）；full=含 pending/tasks/reports/ledger")
+    p.set_defaults(func=cmd_export_project)
+
+    p = sub.add_parser("import-project",
+                       help="导入项目包为新项目（不覆盖已有项目；--file 省略读 stdin）")
+    p.add_argument("--name", required=True, help="导入后的项目名")
+    p.add_argument("--file", default="", help="项目包路径；- 或省略则读 stdin")
+    p.add_argument("--json", default="", help="直接给项目包 JSON 文本（MCP/HTTP 通道用）")
+    p.set_defaults(func=cmd_import_project)
+
     args = ap.parse_args()
     # 全局命令（不针对单个项目）不需要项目存在
     if args.cmd in ("projects", "new-project", "delete-project", "rename-project",
-                    "contract", "enums"):
+                    "import-project", "contract", "enums"):
         args.func(args)
         return
     proj = get_project(args.project)
