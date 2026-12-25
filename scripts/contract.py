@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -318,7 +318,7 @@ CAPABILITIES = [
     ("new-project", "new-project", "POST /api/new-project", "sf_new_project"),
     ("rename-project", "rename-project", "POST /api/rename-project", "sf_rename_project"),
     ("delete-project", "delete-project", "POST /api/delete-project", "sf_delete_project"),
-    ("contract", "contract", "GET /openapi.json", "sf_contract"),
+    ("contract", "contract", "GET /api/contract", "sf_contract"),
     ("enums", "enums", "GET /api/enums", "sf_enums"),
     ("approval-policy", "approval-policy", "GET /api/approval-policy", "sf_approval_policy"),
     ("set-approval-policy", "set-approval-policy", "POST /api/set-approval-policy",
@@ -571,6 +571,19 @@ ENDPOINTS = [
      "params": {}, "returns": ["openapi", "info", "paths", "components", "x-sf-enums",
                               "x-sf-error-codes", "x-sf-state-machines", "x-sf-capabilities"],
      "errors": []},
+    {"id": "contract", "method": "GET", "path": "/api/contract", "capability": "contract",
+     "summary": "接入契约（默认＝核心语义 + 分区目录；section 取单个分区、"
+                "endpoint 取单个端点、section=all 取全量）",
+     "params": {"query": {"section": {"type": "string", "required": False,
+                                      "enum": ["endpoints", "enums", "state_machines",
+                                               "proposal_ops", "error_codes", "capabilities",
+                                               "mcp_http", "notes", "all"],
+                                      "desc": "分区名；缺省返回核心语义与分区目录"},
+                          "endpoint": {"type": "string", "required": False,
+                                       "desc": "端点 id（如 propose）；给了就只返回该端点全量，section 被忽略"}}},
+     "returns": ["version", "contract_version", "protocol", "error_codes", "enums",
+                 "state_machines", "proposal_ops", "notes", "sections", "hint"],
+     "errors": ["VALIDATION"]},
     {"id": "capabilities", "method": "GET", "path": "/api/capabilities",
      "capability": "contract",
      "summary": "三端能力矩阵与差集（差集为空表示三端对齐）",
@@ -1036,9 +1049,46 @@ def openapi(server_base="http://127.0.0.1:8765"):
     }
 
 
-def describe():
-    """完整契约（不含 openapi 全量 paths，便于智能体一次读完）。"""
-    return {
+def _endpoint_index():
+    """端点索引：只给 id/method/path/summary/capability，用于「找端点」。"""
+    return [{k: ep[k] for k in ("id", "method", "path", "capability", "summary")
+             if k in ep} for ep in ENDPOINTS]
+
+
+def _endpoint_detail(eid):
+    for ep in ENDPOINTS:
+        if ep["id"] == eid:
+            return {k: ep[k] for k in ("id", "method", "path", "capability", "summary")
+                    if k in ep} | {"params": ep.get("params", {}),
+                                   "returns": ep.get("returns", []),
+                                   "errors": ep.get("errors", [])}
+    raise KeyError(eid)
+
+
+CONTRACT_SECTIONS = ["endpoints", "enums", "state_machines", "proposal_ops",
+                     "error_codes", "capabilities", "mcp_http", "notes"]
+CONTRACT_CORE = ["enums", "state_machines", "proposal_ops", "error_codes", "notes"]
+
+
+def describe(section=None, endpoint=None):
+    """接入契约，按粒度切片。
+
+    - 无参：核心语义（枚举/状态机/提案 op/错误码/口径）+ 分区目录，约 8 KB；
+    - section=<分区>：只给该分区；section="endpoints" 给索引（不含 params/returns）；
+    - endpoint=<id>：单个端点全量，section 被忽略；
+    - section="all"：全量（含全部端点明细，约 40 KB），兼容旧调用。
+    """
+    if endpoint:
+        try:
+            detail = _endpoint_detail(endpoint)
+        except KeyError:
+            raise ValueError(f"未知端点 {endpoint}；可用 id 见 section='endpoints'")
+        return {"version": VERSION, "contract_version": CONTRACT_VERSION,
+                "endpoint": detail}
+    if section and section not in CONTRACT_SECTIONS + ["all"]:
+        raise ValueError(f"未知分区 {section}；可用：{CONTRACT_SECTIONS + ['all']}")
+
+    full = {
         "version": VERSION,
         "contract_version": CONTRACT_VERSION,
         "protocol": PROTOCOL,
@@ -1073,3 +1123,26 @@ def describe():
                              "Streamable HTTP（POST /mcp，远程/容器/多机）；两者工具表与 scope 口径相同",
         },
     }
+
+    if section in (None, ""):
+        out = {k: full[k] for k in ("version", "contract_version", "protocol")}
+        out.update({k: full[k] for k in CONTRACT_CORE})
+        out["sections"] = {
+            "endpoints": {"count": len(full["endpoints"]),
+                          "get": "section=endpoints 取索引（id/method/path/summary），"
+                                 "endpoint=<id> 取单端点全量"},
+            "capabilities": {"count": len(full["capabilities"]["matrix"]),
+                             "get": "section=capabilities"},
+            "mcp_http": {"count": len(full["mcp_http"]), "get": "section=mcp_http"},
+            "notes": {"count": len(full["notes"]), "get": "section=notes"},
+        }
+        out["hint"] = ("默认只给语义与目录；端点用 endpoint=<id>，端点清单用 section=endpoints，"
+                       "全量用 section=all（约 40 KB，不建议智能体默认读）")
+        return out
+    if section == "all":
+        return full
+    if section == "endpoints":
+        return {"version": VERSION, "contract_version": CONTRACT_VERSION,
+                "count": len(ENDPOINTS), "endpoints": _endpoint_index(),
+                "hint": "这是索引；单个端点全量用 endpoint=<id>"}
+    return {"version": VERSION, "contract_version": CONTRACT_VERSION, section: full[section]}

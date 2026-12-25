@@ -258,7 +258,8 @@ def _instructions(ctx, kind, agent):
     return (
         f"Scenario Forge 场景库（v{C.VERSION}）。当前凭据：{scope}。"
         f"接入步骤：① tools/list 看可用工具（{len(ctx.get('allowed_tools') or [])} 个）；"
-        "② 先调 sf_contract 读契约（端点/枚举/状态机/错误码）、sf_whoami 自检身份；"
+        "② 先调 sf_contract（默认＝枚举/状态机/错误码与目录）、sf_whoami 自检身份；"
+        "端点按需：section=endpoints 看索引、endpoint=<id> 取单个，别一次读全量；"
         "③ 写操作走 sf_propose 提交提案，approve/reject/delete-* 属人专属（403 HUMAN_ONLY），"
         "不要尝试；④ 长任务用 sf_heartbeat 报 run 状态，控制台可在「智能体 → 运行监控」看到。"
         f"本端点：{ctx.get('url') or '/mcp'}。"

@@ -200,6 +200,26 @@ class TestServerAPI(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertIn("demand", d["state_machines"])
 
+    def test_17b_contract_slicing(self):
+        s, d = get("/api/contract")
+        self.assertEqual(s, 200)
+        self.assertEqual(d["contract_version"], "1.0")
+        self.assertNotIn("endpoints", d)
+        self.assertGreaterEqual(d["sections"]["endpoints"]["count"], 30)
+        s, d = get("/api/contract?section=endpoints")
+        self.assertEqual(s, 200)
+        self.assertFalse(d["endpoints"][0].get("params"))
+        s, d = get("/api/contract?endpoint=propose")
+        self.assertEqual(s, 200)
+        self.assertEqual(d["endpoint"]["id"], "propose")
+        self.assertIn("body", d["endpoint"]["params"])
+        s, d = get("/api/contract?section=all")
+        self.assertEqual(s, 200)
+        self.assertIn("endpoints", d)
+        s, d = get("/api/contract?section=nope")
+        self.assertEqual(s, 400)
+        self.assertEqual(d["error"]["code"], "VALIDATION")
+
     def test_18_structured_errors(self):
         # 不存在项目 → 404 NOT_FOUND
         s, d = get("/api/stats?project=unittest-none")

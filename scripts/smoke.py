@@ -272,9 +272,14 @@ def main():
 
     # 6c) 智能体接入面（接入友好性整改验收：契约/枚举/错误码/分页/幂等/并置名称）
     r = run("contract")
-    check("contract 契约可导出（端点≥30）", len(r.get("endpoints", [])) >= 30)
-    check("contract 三端能力对齐", r.get("capabilities", {}).get("aligned") is True)
+    check("contract 默认只给语义与目录（不含端点明细）",
+          "endpoints" not in r and r.get("sections", {}).get("endpoints", {}).get("count", 0) >= 30)
     check("contract 含 proposal 七种 op 变体", len(r.get("proposal_ops", {})) == 7)
+    r = run("contract", "--section", "capabilities")
+    check("contract 三端能力对齐", r.get("capabilities", {}).get("aligned") is True)
+    r = run("contract", "--endpoint", "propose")
+    check("contract 单端点可取", r.get("endpoint", {}).get("id") == "propose"
+          and "body" in r["endpoint"].get("params", {}))
     r = run("enums")
     check("enums 枚举字典齐备", all(k in r.get("enums", {}) for k in
           ("scenario_status", "proposal_op", "demand_status", "failure_level", "error_code")))

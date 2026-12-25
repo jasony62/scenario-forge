@@ -10,6 +10,7 @@
 """
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -753,11 +754,32 @@ class TestAgentAccess(ForgeTestBase):
         return out
 
     def test_contract_and_enums_commands(self):
+        # 默认：核心语义 + 分区目录（不含端点明细，也不含 openapi）
         rc, out, err = run("contract")
         self.assertEqual(rc, 0, err)
+        self.assertNotIn("endpoints", out)
+        self.assertGreaterEqual(out["sections"]["endpoints"]["count"], 30)
+        rc, caps, err = run("contract", "--section", "capabilities")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(caps["capabilities"]["aligned"])
+        # 端点索引
+        rc, out, err = run("contract", "--section", "endpoints")
+        self.assertEqual(rc, 0, err)
         self.assertGreaterEqual(len(out["endpoints"]), 30)
-        self.assertIn("openapi", out)
-        self.assertTrue(out["capabilities"]["aligned"])
+        self.assertFalse(out["endpoints"][0].get("params"), "索引不应带 params")
+        # 单端点全量
+        rc, out, err = run("contract", "--endpoint", "propose")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["endpoint"]["id"], "propose")
+        self.assertIn("body", out["endpoint"]["params"])
+        # --out 写全量 schema（含 endpoints 与 openapi）
+        tmp = ROOT / ".temp" / f"contract-{os.getpid()}.json"
+        rc, out, err = run("contract", "--out", str(tmp))
+        self.assertEqual(rc, 0, err)
+        full = json.loads(tmp.read_text(encoding="utf-8"))
+        self.assertIn("openapi", full)
+        self.assertGreaterEqual(len(full["endpoints"]), 30)
+        tmp.unlink(missing_ok=True)
         rc, out, err = run("enums")
         self.assertEqual(rc, 0, err)
         self.assertIn("proposal_ops", out)

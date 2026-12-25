@@ -107,7 +107,7 @@ export async function buildAgentKitMarkdown(role) {
     '',
     '1. 在 MCP 客户端配置上面的 JSON（本机选 2.1，远程选 2.2；替换令牌）并重启客户端；',
     '2. 把第 3 节提示词设为该智能体的系统提示词；',
-    '3. 让智能体调用 `sf_whoami` 自检身份与工具，再开始干活（首次先 `sf_contract` 读契约）。',
+    '3. 让智能体调用 `sf_whoami` 自检身份与工具，再开始干活（首次先 `sf_contract` 读语义与目录；要具体端点用 `endpoint=<id>` 单取，别一次读全量）。',
     '',
     '## 5. 常见问题',
     '',

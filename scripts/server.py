@@ -763,6 +763,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/openapi.json":
             base = f"http://127.0.0.1:{self.server.server_address[1]}"
             return self._send(200, C.openapi(base))
+        if path == "/api/contract":
+            try:
+                data = C.describe(section=q.get("section") or None,
+                                  endpoint=q.get("endpoint") or None)
+            except ValueError as e:
+                return self._err("VALIDATION", str(e),
+                                 {"sections": C.CONTRACT_SECTIONS + ["all"]})
+            return self._send(200, data)
         if path == "/api/capabilities":
             return self._send(200, C.capabilities())
         if path == "/api/enums":

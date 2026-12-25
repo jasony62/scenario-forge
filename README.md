@@ -53,7 +53,7 @@ python3 scripts/acceptance.py --project default
 **获取契约**：
 
 ```bash
-python3 scripts/forge.py contract            # 完整契约 JSON（端点/参数/返回/错误码/op 变体）
+python3 scripts/forge.py contract            # 契约默认：核心语义 + 分区目录（--section/--endpoint 按需切片）
 python3 scripts/forge.py enums               # 仅枚举与状态机
 curl localhost:8765/openapi.json             # OpenAPI 3.1
 curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true 表示无差集）
@@ -158,7 +158,7 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 
 | 分组 | 工具 |
 |---|---|
-| 自省（接入第一步） | sf_contract（完整契约）/ sf_enums（枚举+状态机） |
+| 自省（接入第一步） | sf_contract（默认核心语义+目录；`section`/`endpoint` 按需切片）/ sf_enums（枚举+状态机） |
 | 只读（read 组，17） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_demand_detail / sf_personas / sf_grid / sf_suite_detail / sf_suites（含 status）/ sf_ledger / sf_pending（含 status）/ sf_demands / sf_reports / sf_rubrics … |
 | 初始化写入（scenario_edit 组） | sf_add_persona / sf_update_persona / sf_set_grid / sf_init_rubric / sf_propose |
 | 组卷关卷（suite 组） | sf_build_suite / sf_custom_suite / sf_close_suite |
@@ -427,5 +427,14 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
   接入包、MCP 各处一律归一化为 `demand_flow`，历史注册表零迁移；提示词合并为
   「派生 → 实现 → 交付」一段，控制台角色下拉与能力组文案同步，测试补别名兼容断言；
   契约升 0.13.0，测试 164 用例 + 冒烟 66 全过
+
+- v0.14.0（本次）：契约按粒度切片——原 `sf_contract` 一次吐 40 KB（HTTP 走 `/openapi.json` 更是 76 KB）；
+  改为默认只给核心语义（枚举/四套状态机/提案七种 op/错误码/口径）与分区目录（约 10 KB），
+  `section=<分区>` 取单片、`section=endpoints` 只给索引（8.5 KB，不含 `params/returns`）、
+  `endpoint=<id>` 取单端点全量（`propose` 约 0.6 KB）、`section=all` 保留旧全量；
+  新增 `GET /api/contract` 端点（HTTP/MCP/CLI 三端同口径，MCP 不再回退到 `/openapi.json`），
+  `forge.py contract --section/--endpoint` 同步，`--out` 仍写全量 `api-schema.json`；
+  提示词、接入包与 `initialize.instructions` 改为「先看目录、端点按需单取」；
+  契约升 0.14.0（端点 57→58），测试 167 用例 + 冒烟 67 全过
 
 > AI生成

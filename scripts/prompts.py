@@ -47,7 +47,8 @@ _SKELETON = """# Scenario Forge {role_name}
 权限范围：{{{{scope_summary}}}}
 
 ## 3. 标准流程
-1. 首次接入先调用 sf_contract 与 sf_enums，不要凭记忆猜字段结构。
+1. 首次接入先调用 sf_contract（默认给枚举/状态机/错误码与目录，别一次读全量）
+   与 sf_enums，不要凭记忆猜字段结构；需要具体端点时用 endpoint=<id> 单取。
 2. 调用 sf_whoami 确认身份与权限。
 3. 调用 sf_approval_policy 确认本项目是否开启受控自动（assisted）：开启时 new_scenario 满足硬条件与配额会自动入活库；未开启则一律等人批准。
 4. 读取现状（场景/需求卡/场景集），再写入。

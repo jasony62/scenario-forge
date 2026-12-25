@@ -234,6 +234,24 @@ class TestMcpHttp(unittest.TestCase):
         self.assertEqual(last["agent_id"], self.agent_id)
         self.assertEqual(last["status"], "ok")
 
+    def test_11b_contract_tool_slices(self):
+        st, hd, _b = init(token=self.token)
+        sid = hd["Mcp-Session-Id"]
+        st, _hd, body = mcp({"jsonrpc": "2.0", "id": 71, "method": "tools/call",
+                             "params": {"name": "sf_contract",
+                                        "arguments": {"endpoint": "propose"}}},
+                            token=self.token, sid=sid)
+        self.assertEqual(st, 200)
+        sc = body["result"]["structuredContent"]
+        self.assertTrue(sc["ok"])
+        self.assertEqual(sc["result"]["endpoint"]["id"], "propose")
+        st, _hd, body = mcp({"jsonrpc": "2.0", "id": 72, "method": "tools/call",
+                             "params": {"name": "sf_contract", "arguments": {}}},
+                            token=self.token, sid=sid)
+        sc = body["result"]["structuredContent"]
+        self.assertTrue(sc["ok"])
+        self.assertNotIn("endpoints", sc["result"])
+
     def test_12_human_only_is_error(self):
         st, hd, _b = init(token=self.token)
         sid = hd["Mcp-Session-Id"]

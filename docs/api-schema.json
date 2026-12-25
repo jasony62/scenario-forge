@@ -1,5 +1,5 @@
 {
-  "version": "0.13.0",
+  "version": "0.14.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -518,7 +518,7 @@
     }
   },
   "capabilities": {
-    "version": "0.13.0",
+    "version": "0.14.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -722,7 +722,7 @@
       {
         "capability": "contract",
         "cli": "contract",
-        "http": "GET /openapi.json",
+        "http": "GET /api/contract",
         "mcp": "sf_contract"
       },
       {
@@ -821,6 +821,53 @@
         "x-sf-capabilities"
       ],
       "errors": []
+    },
+    {
+      "id": "contract",
+      "method": "GET",
+      "path": "/api/contract",
+      "capability": "contract",
+      "summary": "接入契约（默认＝核心语义 + 分区目录；section 取单个分区、endpoint 取单个端点、section=all 取全量）",
+      "params": {
+        "query": {
+          "section": {
+            "type": "string",
+            "required": false,
+            "enum": [
+              "endpoints",
+              "enums",
+              "state_machines",
+              "proposal_ops",
+              "error_codes",
+              "capabilities",
+              "mcp_http",
+              "notes",
+              "all"
+            ],
+            "desc": "分区名；缺省返回核心语义与分区目录"
+          },
+          "endpoint": {
+            "type": "string",
+            "required": false,
+            "desc": "端点 id（如 propose）；给了就只返回该端点全量，section 被忽略"
+          }
+        }
+      },
+      "returns": [
+        "version",
+        "contract_version",
+        "protocol",
+        "error_codes",
+        "enums",
+        "state_machines",
+        "proposal_ops",
+        "notes",
+        "sections",
+        "hint"
+      ],
+      "errors": [
+        "VALIDATION"
+      ]
     },
     {
       "id": "capabilities",
@@ -2686,7 +2733,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.13.0",
+      "version": "0.14.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -2761,6 +2808,76 @@
               "description": "结构化错误：见 components.schemas.Error"
             }
           }
+        }
+      },
+      "/api/contract": {
+        "get": {
+          "operationId": "contract",
+          "summary": "接入契约（默认＝核心语义 + 分区目录；section 取单个分区、endpoint 取单个端点、section=all 取全量）",
+          "tags": [
+            "contract"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "version",
+                      "contract_version",
+                      "protocol",
+                      "error_codes",
+                      "enums",
+                      "state_machines",
+                      "proposal_ops",
+                      "notes",
+                      "sections",
+                      "hint"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "section",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "endpoints",
+                  "enums",
+                  "state_machines",
+                  "proposal_ops",
+                  "error_codes",
+                  "capabilities",
+                  "mcp_http",
+                  "notes",
+                  "all"
+                ]
+              },
+              "description": "分区名；缺省返回核心语义与分区目录"
+            },
+            {
+              "name": "endpoint",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "端点 id（如 propose）；给了就只返回该端点全量，section 被忽略"
+            }
+          ]
         }
       },
       "/api/capabilities": {
@@ -6234,7 +6351,7 @@
         }
       }
     },
-    "x-sf-version": "0.13.0",
+    "x-sf-version": "0.14.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -7081,7 +7198,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.13.0",
+      "version": "0.14.0",
       "contract_version": "1.0",
       "matrix": [
         {
@@ -7285,7 +7402,7 @@
         {
           "capability": "contract",
           "cli": "contract",
-          "http": "GET /openapi.json",
+          "http": "GET /api/contract",
           "mcp": "sf_contract"
         },
         {

@@ -174,6 +174,31 @@ class TestContractConsistency(unittest.TestCase):
             self.assertTrue(md.strip(), r)
             self.assertNotIn("需求发生智能体", md, f"{r} 模板仍含旧角色名")
 
+    def test_describe_granularity(self):
+        """契约按粒度切片：默认不含端点明细、索引不含 params、单端点全量、all 兼容。"""
+        default = C.describe()
+        self.assertNotIn("endpoints", default)
+        self.assertIn("sections", default)
+        self.assertEqual(default["sections"]["endpoints"]["count"], len(C.ENDPOINTS))
+        for k in C.CONTRACT_CORE:
+            self.assertIn(k, default, k)
+        # 默认体量应远小于全量（防止又退回一次吐 40 KB）
+        import json as _json
+        self.assertLess(len(_json.dumps(default, ensure_ascii=False)), 16000)
+        idx = C.describe("endpoints")
+        self.assertEqual(idx["count"], len(C.ENDPOINTS))
+        self.assertFalse(idx["endpoints"][0].get("params"))
+        one = C.describe(endpoint="propose")
+        self.assertEqual(one["endpoint"]["id"], "propose")
+        self.assertIn("body", one["endpoint"]["params"])
+        full = C.describe("all")
+        self.assertIn("endpoints", full)
+        self.assertTrue(all("params" in e for e in full["endpoints"]))
+        with self.assertRaises(ValueError):
+            C.describe("nope")
+        with self.assertRaises(ValueError):
+            C.describe(endpoint="nope")
+
     def test_state_machines_complete(self):
         for name in ("scenario", "demand", "suite", "proposal"):
             self.assertIn(name, C.STATE_MACHINES)
@@ -257,7 +282,7 @@ class TestContractConsistency(unittest.TestCase):
         if not p.exists():
             self.fail("docs/api-schema.json 不存在：先 python3 scripts/forge.py contract --out docs/api-schema.json")
         on_disk = json.loads(p.read_text(encoding="utf-8"))
-        expected = C.describe()
+        expected = C.describe(section="all")
         expected["openapi"] = C.openapi()
         self.assertEqual(on_disk, expected,
                          "落盘契约与代码生成不一致：重新导出 docs/api-schema.json")

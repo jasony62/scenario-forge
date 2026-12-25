@@ -98,12 +98,22 @@ TOOLS = [
     # ---------- 自省（智能体接入第一步）
     {
         "name": "sf_contract",
-        "description": "获取本服务完整接入契约：全部端点/参数/返回/错误码、枚举字典、"
-                       "四套状态机、proposal 七种 op 的必填字段与示例、三端能力矩阵。"
-                       "接入前先看这个，不必读源码。" + RETOPTS,
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "接入契约，按粒度取：无参＝核心语义（枚举/四套状态机/提案七种 op/"
+                       "错误码/口径）+ 分区目录（约 10 KB）；section=<分区> 取单个分区；"
+                       "section=endpoints 只给端点索引；endpoint=<id> 取单个端点全量；"
+                       "section=all 才是全量（约 40 KB，不建议默认读）。" + RETOPTS,
+        "inputSchema": {"type": "object", "properties": {
+            "section": {"type": "string",
+                        "enum": ["endpoints", "enums", "state_machines", "proposal_ops",
+                                 "error_codes", "capabilities", "mcp_http", "notes", "all"],
+                        "description": "分区名；缺省＝核心语义 + 分区目录"},
+            "endpoint": {"type": "string",
+                         "description": "端点 id（如 propose / report / pending）；给了就只回该端点全量"},
+        }},
         "annotate": "read",
-        "args": lambda kw: ["contract"],
+        "args": lambda kw: ["contract"]
+        + (["--section", kw["section"]] if kw.get("section") else [])
+        + (["--endpoint", kw["endpoint"]] if kw.get("endpoint") else []),
     },
     {
         "name": "sf_enums",
@@ -692,7 +702,9 @@ def _p_post(path, bfields):
 
 
 TOOL_HTTP = {
-    "sf_contract": ("GET", "/openapi.json", lambda kw: (None, None)),
+    "sf_contract": ("GET", "/api/contract",
+                    _g("/api/contract", qbuilder=lambda kw: _pick(kw, section="section",
+                                                                  endpoint="endpoint"))),
     "sf_enums": ("GET", "/api/enums", lambda kw: (None, None)),
     "sf_projects": ("GET", "/api/projects", lambda kw: (None, None)),
     "sf_new_project": ("POST", "/api/new-project", _p_post("/api/new-project", {"name": "name"})),

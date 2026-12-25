@@ -2344,16 +2344,19 @@ def cmd_set_grid(proj, args):
 # ---------------------------------------------------------------- 契约自省
 
 def cmd_contract(args):
-    """输出机器可读接入契约（OpenAPI + 枚举 + 状态机 + 能力矩阵），可落盘。"""
-    data = C.describe()
-    data["openapi"] = C.openapi()
+    """输出接入契约：--out 写全量 schema；否则按 --section/--endpoint 切片。"""
+    section = getattr(args, "section", "") or None
+    endpoint = getattr(args, "endpoint", "") or None
     if args.out:
+        data = C.describe(section="all")
+        data["openapi"] = C.openapi()
         p = Path(args.out)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({"ok": True, "out": str(p), "endpoints": len(C.ENDPOINTS),
-                          "version": C.VERSION}, ensure_ascii=False))
+                          "version": C.VERSION, "full": True}, ensure_ascii=False))
     else:
+        data = C.describe(section=section, endpoint=endpoint)
         print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
@@ -2443,8 +2446,11 @@ def main():
     p.add_argument("--scenario", required=True)
     p.set_defaults(func=cmd_scenario_detail)
 
-    p = sub.add_parser("contract", help="输出接入契约（OpenAPI+枚举+状态机+能力矩阵）")
+    p = sub.add_parser("contract", help="输出接入契约（默认核心语义+目录，可 --section/--endpoint 切片）")
     p.add_argument("--out", default="", help="写入文件，如 docs/api-schema.json")
+    p.add_argument("--section", default="", help="分区：endpoints/enums/state_machines/proposal_ops/"
+                                                "error_codes/capabilities/mcp_http/notes/all")
+    p.add_argument("--endpoint", default="", help="只输出该端点全量（如 propose）")
     p.set_defaults(func=cmd_contract)
 
     p = sub.add_parser("enums", help="输出枚举字典")
