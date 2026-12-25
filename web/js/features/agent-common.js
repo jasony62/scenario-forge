@@ -4,14 +4,13 @@ import { rawGet } from '../core/api.js';
 import { getProject } from '../core/project.js';
 
 export const ROLE_CN = {
-  scene_manage: '场景管理智能体', demand_flow: '需求发生智能体',
-  dev: '开发智能体', eval: '评估智能体', custom: '自定义',
+  scene_manage: '场景管理智能体', demand_flow: '需求与开发智能体',
+  eval: '评估智能体', custom: '自定义',
 };
 // 各角色「会写什么数据」的界面口径（角色卡与接入包共用）
 export const ROLE_WRITES = {
   scene_manage: '提交场景提案（不直接改活库）、初始化画像/任务轴/判据、组卷与关轮',
-  demand_flow: '消费场景集派生需求卡（不改场景库）',
-  dev: '流转需求卡状态（领取/交付），不写场景库',
+  demand_flow: '派生需求卡 + 按卡实现并流转领取/交付（两段都做，不写场景库）',
   eval: '回写卷级评估报告（含逐场景评分与失败回流）',
   custom: '按勾选的能力组决定，最小授权原则',
 };
@@ -28,7 +27,7 @@ export const state = {
   sub: 'connect',            // 当前子页（默认接入配置，见设计文档 §7.1）
   kitRole: 'scene_manage',   // 接入配置页当前角色
   connectTab: 'generic',     // 客户端 Tab
-  promptRole: 'dev',         // 提示词页当前角色（作用项目一律取顶部全局项目）
+  promptRole: 'demand_flow',         // 提示词页当前角色（作用项目一律取顶部全局项目）
   filterAgentId: '',         // 运行监控调用记录筛选：智能体（可由业务页「查看记录」带入）
   filterProject: '', filterStatus: '', filterRange: '24h',
 };

@@ -160,6 +160,10 @@ class TestContractConsistency(unittest.TestCase):
                 self.assertNotEqual(g, "admin", f"{role} 不得含 admin")
             self.assertEqual(sorted(C.role_groups(role)), sorted(set(preset["groups"])))
         self.assertIsNone(C.role_groups("custom"))
+        # dev 已并入 demand_flow：解析为同一角色，且不再作为独立预设出现
+        self.assertNotIn("dev", C.ROLE_PRESETS)
+        self.assertEqual(C.resolve_role("dev"), "demand_flow")
+        self.assertEqual(C.role_groups("dev"), C.role_groups("demand_flow"))
 
     def test_state_machines_complete(self):
         for name in ("scenario", "demand", "suite", "proposal"):

@@ -26,6 +26,12 @@ PROMPTS_FILE = paths.projects_dir() / "_agent_prompts.json"
 MAX_MD_BYTES = 20 * 1024
 HISTORY_KEEP = 10
 
+def resolve(role):
+    """旧角色名（如 dev）解析为现用角色名。"""
+    import contract as C
+    return C.resolve_role(role)
+
+
 VARIABLES = ["project", "agent_name", "role_name", "server_url", "repo_path",
              "allowed_tools", "allowed_tool_count", "scope_summary"]
 
@@ -70,15 +76,12 @@ _ROLE_EXTRA = {
 - 关轮（sf_close_suite）前确认评估报告已归档。
 """,
     "demand_flow": """
-## 7. 角色专属要求（需求发生）
-- 只消费未关闭（已组卷/已消费）的场景集；sf_derive 幂等，重复派生返回既有卡。
-- 派生后把需求卡编号（DM-…）通知用户或编排器。
-""",
-    "dev": """
-## 7. 角色专属要求（开发）
-- 以需求卡（sf_demand_detail）内嵌的整卷场景快照为实现范围，不改场景库。
-- 领取流转 derived→claimed，交付 claimed→delivered，均用 sf_demand_status。
-- 交付说明写清改动与自测证据。
+## 7. 角色专属要求（需求与开发）
+- 派生：只消费未关闭（已组卷/已消费）的场景集；sf_derive 幂等，重复派生返回既有卡，
+  派生后把需求卡编号（DM-…）通知用户或编排器。
+- 开发：以需求卡（sf_demand_detail）内嵌的整卷场景快照为实现范围，不改场景库；
+  领取流转 derived→claimed，交付 claimed→delivered，均用 sf_demand_status。
+- 交付说明写清改动与自测证据；派生与交付是同一角色的两段工作，不要跳步。
 """,
     "eval": """
 ## 7. 角色专属要求（评估）
@@ -90,13 +93,14 @@ _ROLE_EXTRA = {
     "custom": "",
 }
 
-ROLE_ORDER = ["scene_manage", "demand_flow", "dev", "eval", "custom"]
+ROLE_ORDER = ["scene_manage", "demand_flow", "eval", "custom"]
 
 
 def default_md(role):
     """角色内置模板（六段骨架 + 角色专属段）。"""
     role_names = {"scene_manage": "场景管理智能体", "demand_flow": "需求发生智能体",
-                  "dev": "开发智能体", "eval": "评估智能体", "custom": "自定义智能体"}
+                  "demand_flow": "需求与开发智能体", "eval": "评估智能体",
+                 "custom": "自定义智能体"}
     base = _SKELETON.format(role_name=role_names.get(role, role))
     return base + _ROLE_EXTRA.get(role, "")
 
@@ -123,6 +127,7 @@ def _trim_history(hist):
 
 
 def get_prompt(role, project="default"):
+    role = resolve(role)
     """取提示词：项目覆盖优先。返回 {role, source, version, md, history}。"""
     if role not in ROLE_ORDER:
         raise ValueError(f"未知角色 {role}")
@@ -140,6 +145,7 @@ def get_prompt(role, project="default"):
 
 
 def save_prompt(role, project, md, saved_by="console"):
+    role = resolve(role)
     """保存新版本（项目覆盖）。返回新版本号。"""
     if role not in ROLE_ORDER:
         raise ValueError(f"未知角色 {role}")
@@ -165,6 +171,7 @@ def save_prompt(role, project, md, saved_by="console"):
 
 
 def reset_prompt(role, project):
+    role = resolve(role)
     """删除项目覆盖，回退内置默认。"""
     if role not in ROLE_ORDER:
         raise ValueError(f"未知角色 {role}")

@@ -1,5 +1,5 @@
 {
-  "version": "0.12.0",
+  "version": "0.13.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -518,7 +518,7 @@
     }
   },
   "capabilities": {
-    "version": "0.12.0",
+    "version": "0.13.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -771,7 +771,6 @@
     "prompt_roles": [
       "scene_manage",
       "demand_flow",
-      "dev",
       "eval",
       "custom"
     ],
@@ -2687,7 +2686,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.12.0",
+      "version": "0.13.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -6235,7 +6234,7 @@
         }
       }
     },
-    "x-sf-version": "0.12.0",
+    "x-sf-version": "0.13.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -7082,7 +7081,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.12.0",
+      "version": "0.13.0",
       "contract_version": "1.0",
       "matrix": [
         {
@@ -7358,7 +7357,6 @@
       "prompt_roles": [
         "scene_manage",
         "demand_flow",
-        "dev",
         "eval",
         "custom"
       ],
@@ -7442,20 +7440,12 @@
         "desc": "写提案、初始化坐标网格、组卷与关轮"
       },
       "demand_flow": {
-        "name": "需求发生智能体",
+        "name": "需求与开发智能体",
         "groups": [
           "read",
           "demand"
         ],
-        "desc": "消费场景集派生需求卡"
-      },
-      "dev": {
-        "name": "开发智能体",
-        "groups": [
-          "read",
-          "demand"
-        ],
-        "desc": "领取/交付需求卡，读场景与报告"
+        "desc": "从场景集派生需求卡，按卡实现并流转交付"
       },
       "eval": {
         "name": "评估智能体",

@@ -225,14 +225,14 @@ class TestAgentsBase(unittest.TestCase):
         self.assertFalse(r["agent"]["role_drift"])
         aid = r["agent"]["agent_id"]
         # 只改角色不给组 → 合并后偏离 → 409
-        s, r = post("/api/agents/update", {"agent_id": aid, "patch": {"role": "dev"}})
+        s, r = post("/api/agents/update", {"agent_id": aid, "patch": {"role": "demand_flow"}})
         self.assertEqual((s, r["error"]["code"]), (409, "CONFLICT"))
         self.assertEqual(r["error"]["details"]["given"], ["eval", "read"])
         # 角色与组一起改 → 成功
         s, r = post("/api/agents/update", {"agent_id": aid, "patch": {
-            "role": "dev", "scopes": {TEST_PROJECT: ["read", "demand"]}}})
+            "role": "demand_flow", "scopes": {TEST_PROJECT: ["read", "demand"]}}})
         self.assertEqual(s, 200, r)
-        self.assertEqual(r["agent"]["effective_role"], "dev")
+        self.assertEqual(r["agent"]["effective_role"], "demand_flow")
         # custom 自由组合放行
         s, r = post("/api/agents/create", {"name": "unittest-agt-role2", "role": "custom",
                                            "scopes": {TEST_PROJECT: ["read", "suite"]}})
@@ -241,7 +241,13 @@ class TestAgentsBase(unittest.TestCase):
         # 列表也带 effective_role（不是只有创建/更新响应带）
         s, j = get("/api/agents?limit=50")
         row = [x for x in j["agents"] if x["agent_id"] == aid][0]
-        self.assertEqual((row["effective_role"], row["role_drift"]), ("dev", False))
+        self.assertEqual((row["effective_role"], row["role_drift"]), ("demand_flow", False))
+        # 旧角色名 dev 兼容：创建时归一化为 demand_flow，不算偏离
+        s, r = post("/api/agents/create", {"name": "unittest-agt-role3", "role": "dev",
+                                           "scopes": {TEST_PROJECT: ["read", "demand"]}})
+        self.assertEqual(s, 200, r)
+        self.assertEqual(r["agent"]["role"], "demand_flow")
+        self.assertFalse(r["agent"]["role_drift"])
 
     # ------------------------------------------------ ③ scope 矩阵
     def test_10_scope_matrix(self):
@@ -371,28 +377,28 @@ class TestAgentsBase(unittest.TestCase):
 
     # ------------------------------------------------ ⑦ 提示词
     def test_50_prompts_versions(self):
-        s, p = get(f"/api/prompts?role=dev&project={TEST_PROJECT}")
+        s, p = get(f"/api/prompts?role=demand_flow&project={TEST_PROJECT}")
         self.assertEqual((s, p["source"]), (200, "default"))
         self.assertIn("{{project}}", p["md"], "内置模板保留变量")
         # 渲染预览：变量全部替换
-        s, kit = get(f"/api/agent-kit?role=dev&project={TEST_PROJECT}")
+        s, kit = get(f"/api/agent-kit?role=demand_flow&project={TEST_PROJECT}")
         self.assertEqual(s, 200)
         self.assertNotIn("{{", kit["rendered_prompt"])
         self.assertIn(TEST_PROJECT, kit["rendered_prompt"])
         self.assertIn("mcpServers", kit["mcp_config"])
         # 保存 → 项目覆盖优先 → v2 → 重置回默认
         md1 = p["md"].replace("# Scenario Forge 开发智能体", "# ScenarioForge 开发智能体（单测 v1）")
-        s, j = post("/api/prompts/save", {"role": "dev", "project": TEST_PROJECT, "md": md1})
+        s, j = post("/api/prompts/save", {"role": "demand_flow", "project": TEST_PROJECT, "md": md1})
         self.assertEqual(j["version"], 1)
-        s, p2 = get(f"/api/prompts?role=dev&project={TEST_PROJECT}")
+        s, p2 = get(f"/api/prompts?role=demand_flow&project={TEST_PROJECT}")
         self.assertEqual((p2["source"], p2["version"], p2["md"]), ("override", 1, md1))
         md2 = md1 + "\n## 8. 单测追加段"
-        post("/api/prompts/save", {"role": "dev", "project": TEST_PROJECT, "md": md2})
-        s, p3 = get(f"/api/prompts?role=dev&project={TEST_PROJECT}")
+        post("/api/prompts/save", {"role": "demand_flow", "project": TEST_PROJECT, "md": md2})
+        s, p3 = get(f"/api/prompts?role=demand_flow&project={TEST_PROJECT}")
         self.assertEqual(p3["version"], 2)
-        s, j = post("/api/prompts/reset", {"role": "dev", "project": TEST_PROJECT})
+        s, j = post("/api/prompts/reset", {"role": "demand_flow", "project": TEST_PROJECT})
         self.assertEqual(j["version"], 0)
-        s, p4 = get(f"/api/prompts?role=dev&project={TEST_PROJECT}")
+        s, p4 = get(f"/api/prompts?role=demand_flow&project={TEST_PROJECT}")
         self.assertEqual(p4["source"], "default")
         # 未知变量：原样保留 + warning
         import prompts as PR
@@ -464,7 +470,7 @@ class TestAgentsBase(unittest.TestCase):
         self.assertTrue(sc["ok"], f"legacy 模式应走本机 CLI：{sc}")
         # prompts/list 与 prompts/get
         pl = mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "prompts/list"})
-        self.assertEqual(len(pl["result"]["prompts"]), 5)
+        self.assertEqual(len(pl["result"]["prompts"]), 4)  # 角色合并后 4 套提示词
         pg = mcp.handle_request({"jsonrpc": "2.0", "id": 3, "method": "prompts/get",
                                  "params": {"name": "role:eval"}})
         text = pg["result"]["messages"][0]["content"]["text"]

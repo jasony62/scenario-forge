@@ -619,7 +619,7 @@ TOOLS = [
                        "variables, history}。角色缺省取令牌对应智能体的角色；模板变量（{{project}} 等）"
                        "由接入包渲染，这里返回可编辑原文。只读。",
         "inputSchema": {"type": "object", "properties": {
-            "role": _p("role", "角色 key：scene_manage/demand_flow/dev/eval/custom（缺省取智能体自身角色）"),
+            "role": _p("role", "角色 key：scene_manage/demand_flow/eval/custom（旧名 dev 自动并入 demand_flow；缺省取智能体自身角色）"),
             "project": _p("project", "项目名，缺省 SF_PROJECT 或 default"),
         }},
         "annotate": "read",
@@ -961,7 +961,8 @@ def handle_request(req):
         return handle_tools_call(params)
     if method == "prompts/list":
         names = {"scene_manage": "场景管理智能体", "demand_flow": "需求发生智能体",
-                 "dev": "开发智能体", "eval": "评估智能体", "custom": "自定义智能体"}
+                 "demand_flow": "需求与开发智能体", "eval": "评估智能体",
+                 "custom": "自定义智能体"}
         return {"jsonrpc": "2.0", "id": rid, "result": {"prompts": [
             {"name": f"role:{r}", "description": f"{names.get(r, r)}提示词模板（项目覆盖优先；变量未渲染）"}
             for r in PR.ROLE_ORDER]}}

@@ -88,6 +88,7 @@ class RoleScopeError(ValueError):
 
 def _check_role_scopes(role, scopes):
     """校验「角色即权限契约」：非 custom 角色逐项目的组必须等于预设组。"""
+    role = C.resolve_role(role)
     if role not in C.ROLE_PRESETS:
         raise ValueError(f"未知角色 {role}（可选：{list(C.ROLE_PRESETS)}）")
     expected = C.role_groups(role)
@@ -104,7 +105,7 @@ def _check_role_scopes(role, scopes):
 
 def effective_role(agent):
     """实际生效角色：非 custom 角色但能力组已偏离预设时，返回 custom（防止名实不符）。"""
-    role = (agent or {}).get("role") or ""
+    role = C.resolve_role((agent or {}).get("role") or "")
     expected = C.role_groups(role)
     if expected is None:
         return "custom"
@@ -123,7 +124,7 @@ def _public(agent):
     view = {k: v for k, v in agent.items() if k != "token_hash"}
     eff = effective_role(agent)
     view["effective_role"] = eff
-    view["role_drift"] = bool((agent or {}).get("role") != eff)
+    view["role_drift"] = bool(C.resolve_role((agent or {}).get("role") or "") != eff)
     return view
 
 

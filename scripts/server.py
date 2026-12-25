@@ -887,7 +887,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "allowed_tools": all_tools,
                                     "server_version": C.VERSION})
         if path == "/api/agent-kit":
-            role = q.get("role", "scene_manage")
+            role = C.resolve_role(q.get("role", "scene_manage"))
             preset = C.ROLE_PRESETS.get(role)
             if not preset:
                 return self._err("VALIDATION", f"未知角色 {role}",
@@ -1211,6 +1211,7 @@ class Handler(BaseHTTPRequestHandler):
             if not name or not role:
                 return self._err("MISSING_FIELD", "缺少 name 或 role",
                                  {"missing": [k for k in ("name", "role") if not payload.get(k)]})
+            role = C.resolve_role(role)
             if role not in C.ROLE_PRESETS:
                 return self._err("VALIDATION", f"未知角色 {role}",
                                  {"allowed": list(C.ROLE_PRESETS)})
@@ -1245,6 +1246,11 @@ class Handler(BaseHTTPRequestHandler):
             if not aid or not isinstance(patch, dict) or not patch:
                 return self._err("MISSING_FIELD", "缺少 agent_id 或非空 patch",
                                  {"missing": [k for k in ("agent_id", "patch") if not payload.get(k)]})
+            if "role" in patch:
+                patch["role"] = C.resolve_role(patch["role"])
+                if patch["role"] not in C.ROLE_PRESETS:
+                    return self._err("VALIDATION", f"未知角色 {patch['role']}",
+                                     {"allowed": list(C.ROLE_PRESETS)})
             if "scopes" in patch and not isinstance(patch["scopes"], dict):
                 return self._err("VALIDATION", "scopes 须为 {项目: [能力组]} 对象")
             if "scopes" in patch:

@@ -16,6 +16,7 @@
 - `policy.py` 的 `NEVER_AUTO_OPS`（delete / merge / deprecate / status_change）永不自动，写策略时即拒收；自动生效判定失败必须回 `deferred_reason`，不得静默挂起。
 - `_agents.json` 中令牌只存 sha256，禁止明文落盘。
 - 角色即权限契约：非 `custom` 角色的 `scopes` 必须逐项目等于 `contract.ROLE_PRESETS[role]["groups"]`，由 `agents._check_role_scopes` 在创建/更新时强制校验（偏离 409 `CONFLICT`）。不要为图省事放宽这条，也不要在界面层绕过——`custom` 是唯一合法出口。
+- 预设角色只有 `scene_manage` / `demand_flow`（需求与开发合并）/ `eval`，加自由的 `custom`。旧名 `dev` 一律经 `contract.resolve_role()` 归一化为 `demand_flow`，不要重新引入独立 `dev` 预设；新增或删除角色时同步检查 `prompts.ROLE_ORDER`、`mcp-server` 角色表与 `web/js/features/agent-common.js` 的 `ROLE_CN`。
 - 保持幂等语义（`propose` 与 `build-suite` 的 `client_ref`、`derive` 重复消费）与统一错误模型（HTTP / MCP / CLI 同一套码）。
 
 ## 变更同步与验证

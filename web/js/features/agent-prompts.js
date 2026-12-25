@@ -78,7 +78,7 @@ export async function renderPrompts() {
 }
 
 export async function refreshPromptPreview() {
-  const kit = await fetchKit(state.promptRole || 'dev', getProject());
+  const kit = await fetchKit(state.promptRole || 'demand_flow', getProject());
   const el = $('#prompt-preview');
   if (el) el.textContent = kit.rendered_prompt || '';
 }

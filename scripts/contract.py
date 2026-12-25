@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -366,12 +366,9 @@ ROLE_PRESETS = {
     "scene_manage": {"name": "场景管理智能体",
                      "groups": ["read", "scenario_edit", "suite"],
                      "desc": "写提案、初始化坐标网格、组卷与关轮"},
-    "demand_flow": {"name": "需求发生智能体",
+    "demand_flow": {"name": "需求与开发智能体",
                     "groups": ["read", "demand"],
-                    "desc": "消费场景集派生需求卡"},
-    "dev": {"name": "开发智能体",
-            "groups": ["read", "demand"],
-            "desc": "领取/交付需求卡，读场景与报告"},
+                    "desc": "从场景集派生需求卡，按卡实现并流转交付"},
     "eval": {"name": "评估智能体",
              "groups": ["read", "eval"],
              "desc": "提交卷级评估报告"},
@@ -380,10 +377,19 @@ ROLE_PRESETS = {
                "desc": "不绑定模板提示词，手工勾选能力组"},
 }
 
+# 已并入其它角色的旧角色名（兼容历史注册表与旧配置，创建时不再接受）
+ROLE_ALIASES = {"dev": "demand_flow"}
+
+
+def resolve_role(role):
+    """旧角色名 → 现用角色名（如 dev → demand_flow）。"""
+    return ROLE_ALIASES.get(role, role)
+
+
 def role_groups(role):
     """角色 → 该角色唯一允许的能力组（custom / 未知角色返回 None＝自由组合）。"""
-    preset = ROLE_PRESETS.get(role)
-    if not preset or role == "custom":
+    preset = ROLE_PRESETS.get(resolve_role(role))
+    if not preset or resolve_role(role) == "custom":
         return None
     return list(preset["groups"])
 

@@ -1,7 +1,7 @@
 # scenario-forge
 
 Scenario Forge（场景锻造炉）：无人需求自驱开发循环中的「需求源」子系统。
-场景不是静态存储，而是被锻造、回炉、淘汰的活库——向需求发生智能体持续供给
+场景不是静态存储，而是被锻造、回炉、淘汰的活库——向需求与开发智能体持续供给
 「可派生、可证伪、可淘汰」的场景条目，驱动「出题 → 开发 → 评估 → 修订」循环。
 
 设计文档：《Scenario Forge 场景库系统设计 v0.6》。
@@ -197,7 +197,7 @@ scenario-forge/
       personas/            # 画像库 P-xxx.md：带负面属性，只供取锚点
       scenarios/           # 场景卡 SC-xxx.json：七字段，缺字段拒收
       suites/              # 场景集 SUITE-YYYYMMDD-NN：一次迭代的冻结输入
-      tasks/               # 需求卡 DM-*.json：需求发生智能体的产物
+      tasks/               # 需求卡 DM-*.json：需求与开发智能体的产物
       pending/             # 待审提案 PR-xxxx.json：智能体写，人批准/驳回
       ledger.jsonl         # 台账：审计事实源（追加写，不改历史；含 actor 执行者字段）
   scripts/
@@ -242,9 +242,9 @@ subprocess 调 forge.py，不重复实现。想找任何行为定义，直接看
                               │ build-suite 按 suite-rules.json 组卷
                               ▼
                      suites/ 场景集（built，成员冻结）
-                              │ derive  需求发生智能体领取
+                              │ derive 派生需求卡（需求与开发智能体）
                               ▼
-                     tasks/ 需求卡 ──▶ 开发智能体实现 ──▶ 评估智能体打分
+                     tasks/ 需求卡 ──▶ 按卡实现并 claim/finish ──▶ 评估智能体打分
                               │ report 回写评分证据
                               ▼
                      ledger.jsonl + 失败证据回流（自动产 append_failure_mode 提案）
@@ -255,12 +255,16 @@ subprocess 调 forge.py，不重复实现。想找任何行为定义，直接看
 | 角色 | 职责 | 禁止 |
 |---|---|---|
 | 场景管理智能体 | 场景增删改提案、组卷、台账记账 | 绕过待审区直写活库 |
-| 需求发生智能体 | 从场景集派生需求卡 | 绕过场景集直接取活库场景 |
-| 评估智能体 | 按 rubric 打分、产出失败证据 | 与开发智能体同进程 |
-| 开发智能体 | 按需求卡实现 | 读写场景库 |
+| 需求与开发智能体 | 从场景集派生需求卡，再按卡实现并流转领取/交付 | 绕过场景集直接取活库场景、读写场景库 |
+| 评估智能体 | 按 rubric 打分、产出失败证据 | 与需求实现同进程自评自过 |
 | 人 | 仅经 Web 控制台浏览 + 批准/驳回；可在项目上授权「受控自动」 | 直接编辑数据文件 |
 
-上表四个角色在系统里是**权限契约**（角色 → 固定能力组，见 `ROLE_PRESETS`），
+预设只有三个智能体角色（外加自由的 `custom`）。需求发生与开发曾是两个角色，
+但两者能力组完全相同（`read + demand`）、区别只在提示词，合并为一个角色后
+「派生 → 实现 → 交付」由同一智能体一气做完，少一次令牌交接。
+旧角色名 `dev` 仍可传入（`ROLE_ALIASES` 归一化为 `demand_flow`），历史注册表不需迁移。
+
+上表角色在系统里是**权限契约**（角色 → 固定能力组，见 `ROLE_PRESETS`），
 不是提示词标签：给智能体选了「评估智能体」就拿不到 `scenario_edit`，想让它顺手
 改场景必须先改成 `custom` 并显式勾选——这一步会让它在列表里显示为自定义，
 不再顶着「评估」的名。
@@ -327,7 +331,7 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 | `ledger [--op O --q K --event E]` | 台账窗口（默认最近 200 条，带 event_id，支持筛选与事件定位） | 只读 |
 | `contract [--out 路径]` / `enums` | 导出契约 / 枚举字典 | 接入前自省 |
 | `build-suite [--client-ref K]` | 按规则组卷（失败优先→画像保底→轴配比） | 场景管理智能体 |
-| `derive --suite SUITE-x` | 从场景集派生需求卡（已派生则返回既有） | 需求发生智能体 |
+| `derive --suite SUITE-x` | 从场景集派生需求卡（已派生则返回既有） | 需求与开发智能体 |
 | `demand-status --demand DM-x --actor A` | 需求卡流转（derived→claimed→delivered→evaluated） | 开发/评估智能体 |
 | `report --scenario SC-x --evidence '{...}'` | 挂评估证据，F1/F2 自动产回写提案 | 评估智能体 |
 | `close-suite --suite SUITE-x [--note ...]` | 关轮：回写成员评估结论 | 场景管理智能体 |
@@ -415,5 +419,13 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
   审批策略卡（含一键关闭）、待审页自动来源徽标与 `deferred_reason`；数据根改为
   `scripts/paths.py` 单点解析并支持 `SF_PROJECTS_DIR`（测试/冒烟默认隔离到
   `.temp/`，不再污染 `projects/_projects.jsonl`）；契约升 0.12.0，测试 164 用例全过
+
+- v0.13.0（本次）：角色收敛——`demand_flow`（需求发生）与 `dev`（开发）合并为
+  「需求与开发智能体」（能力组不变：`read + demand`，原两角色权限本就相同，差别只在
+  提示词），角色预设从 4 个降为 3 个（另加自由的 `custom`）；新增
+  `contract.ROLE_ALIASES` / `resolve_role()`，旧名 `dev` 在创建、更新、提示词、
+  接入包、MCP 各处一律归一化为 `demand_flow`，历史注册表零迁移；提示词合并为
+  「派生 → 实现 → 交付」一段，控制台角色下拉与能力组文案同步，测试补别名兼容断言；
+  契约升 0.13.0，测试 164 用例 + 冒烟 66 全过
 
 > AI生成
