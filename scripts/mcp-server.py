@@ -960,9 +960,8 @@ def handle_request(req):
         params["_id"] = rid
         return handle_tools_call(params)
     if method == "prompts/list":
-        names = {"scene_manage": "场景管理智能体", "demand_flow": "需求发生智能体",
-                 "demand_flow": "需求与开发智能体", "eval": "评估智能体",
-                 "custom": "自定义智能体"}
+        names = {"scene_manage": "场景管理智能体", "demand_flow": "需求与开发智能体",
+                 "eval": "评估智能体", "custom": "自定义智能体"}
         return {"jsonrpc": "2.0", "id": rid, "result": {"prompts": [
             {"name": f"role:{r}", "description": f"{names.get(r, r)}提示词模板（项目覆盖优先；变量未渲染）"}
             for r in PR.ROLE_ORDER]}}
