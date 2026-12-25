@@ -14,11 +14,15 @@ projects/_agent_prompts.json（history 保留最近 10 版）。
 
 import json
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-PROMPTS_FILE = ROOT / "projects" / "_agent_prompts.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR）
+
+ROOT = paths.ROOT
+PROMPTS_FILE = paths.projects_dir() / "_agent_prompts.json"
 MAX_MD_BYTES = 20 * 1024
 HISTORY_KEEP = 10
 

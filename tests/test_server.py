@@ -16,6 +16,10 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _env  # noqa: E402  数据根隔离
+
+DATA_ROOT = _env.isolate("server")
 PORT = 18765
 BASE = f"http://127.0.0.1:{PORT}"
 TEST_PROJECT = "unittest-srv"
@@ -756,7 +760,7 @@ class TestServerAPI(unittest.TestCase):
                 post("/api/agents/delete", {"agent_id": agent_id})
             forge("delete-project", "--name", proj, "--confirm", proj)
             # 清理本用例登记的运行记录，避免污染全局 _runs.json
-            runs_file = ROOT / "projects" / "_runs.json"
+            runs_file = DATA_ROOT / "_runs.json"
             if runs_file.exists():
                 try:
                     store = json.loads(runs_file.read_text(encoding="utf-8"))
@@ -768,7 +772,7 @@ class TestServerAPI(unittest.TestCase):
                 except (OSError, json.JSONDecodeError):
                     pass
             # 清理本用例产生的调用事件
-            events_file = ROOT / "projects" / "_agent_events.jsonl"
+            events_file = DATA_ROOT / "_agent_events.jsonl"
             if events_file.exists():
                 try:
                     lines = [l for l in events_file.read_text(encoding="utf-8").splitlines()

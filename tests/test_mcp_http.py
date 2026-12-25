@@ -33,7 +33,11 @@ BASE = f"http://127.0.0.1:{PORT}"
 MCP_URL = BASE + C.MCP_HTTP["path"]
 ADMIN_TOKEN = "unittest-mcp-http-token"
 TEST_AGENT_NAME = "unittest-mcph-reader"
-EVENTS_FILE = ROOT / "projects" / "_agent_events.jsonl"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _env  # noqa: E402  数据根隔离
+
+DATA_ROOT = _env.isolate("mcp-http")
+EVENTS_FILE = DATA_ROOT / "_agent_events.jsonl"
 
 
 def api(method, path, body=None, headers=None):

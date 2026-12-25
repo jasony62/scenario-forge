@@ -13,6 +13,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _env  # noqa: E402  数据根隔离
+
+DATA_ROOT = _env.isolate("mcp")
 MCP = [sys.executable, str(ROOT / "scripts" / "mcp-server.py")]
 TEST_PROJECT = "unittest-mcp"
 

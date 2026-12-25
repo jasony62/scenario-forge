@@ -17,9 +17,13 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _env  # noqa: E402  数据根隔离（SF_PROJECTS_DIR → 临时目录）
+
+DATA_ROOT = _env.isolate("forge")
 FORGE = [sys.executable, str(ROOT / "scripts" / "forge.py")]
 TEST_PROJECT = "unittest-tmp"
-PDIR = ROOT / "projects" / TEST_PROJECT
+PDIR = DATA_ROOT / TEST_PROJECT
 
 
 def run(*args):
@@ -121,7 +125,7 @@ class TestProjectLifecycle(ForgeTestBase):
         rc, out, _ = run("delete-project", "--name", "unittest-ren2", "--confirm", "unittest-ren2")
         self.assertTrue(out["deleted"])
         # 全局事件留痕
-        reg = (ROOT / "projects" / "_projects.jsonl").read_text(encoding="utf-8")
+        reg = (DATA_ROOT / "_projects.jsonl").read_text(encoding="utf-8")
         self.assertIn("project_deleted", reg)
 
     def test_default_project_immutable(self):
@@ -686,7 +690,7 @@ class TestReportAndStats(ForgeTestBase):
             self.assertIsNone(out["last_report_fail_rate"])
         finally:
             import shutil
-            shutil.rmtree(ROOT / "projects" / "unittest-empty", ignore_errors=True)
+            shutil.rmtree(DATA_ROOT / "unittest-empty", ignore_errors=True)
 
     def test_check_detects_and_recovers_orphan(self):
         gp = PDIR / "grid.json"
@@ -1271,7 +1275,7 @@ class TestSuiteDedup(unittest.TestCase):
     """组卷防重：build-suite 策略 A + custom-suite 策略 C。独立临时项目。"""
 
     PROJECT = "unittest-dedup"
-    PDIR = ROOT / "projects" / PROJECT
+    PDIR = DATA_ROOT / PROJECT
 
     @classmethod
     def setUpClass(cls):

@@ -4,7 +4,10 @@
 
 用法：python3 tests/run_tests.py [-v]
 分层：forge（CLI 核心）→ server（HTTP 转接）→ mcp（协议层）
-结束后统一清理测试项目残留，防止测试垃圾污染真实项目列表。
+
+数据隔离：每个套件经 tests/_env.py 把 SF_PROJECTS_DIR 指向一次性目录
+（.temp/test-projects/<suite>-<pid>/），跑完自动删除；仓库内 projects/
+不再收到测试项目登记、智能体、事件与提示词覆盖。
 
 与 scripts/smoke.py 的分工：smoke 是端到端链路清单（13 步全链），
 本套件是按功能域拆分的单元/接口测试，两者互补。
@@ -38,11 +41,13 @@ def run_suite(module, verbose=False):
 
 
 def cleanup():
+    # 隔离根：整目录清掉（各套件在自建时也会 atexit 清理，这里兜底）
+    shutil.rmtree(ROOT / ".temp" / "test-projects", ignore_errors=True)
+    # 兼容旧版测试留下的真实目录残留（迁移期兜底，正常情况下为空）
     for name in TEST_PROJECTS:
         d = ROOT / "projects" / name
         if d.exists():
             shutil.rmtree(d)
-    # mcp 测试结束已按 confirm 流程删除，此处兜底幂等
 
 
 def main():
@@ -60,7 +65,7 @@ def main():
         print(f"测试未全过：{failures} 个套件有失败")
         sys.exit(1)
     print("全部测试通过（" + " + ".join(counts) + "）")
-    print("测试项目残留已清理")
+    print("测试数据根已隔离并清理（仓库 projects/ 未被写入）")
 
 
 if __name__ == "__main__":

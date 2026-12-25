@@ -17,7 +17,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FORGE = [sys.executable, str(ROOT / "scripts" / "forge.py")]
 PROJECT = "unittest-pol"
-PDIR = ROOT / "projects" / PROJECT
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _env  # noqa: E402  数据根隔离
+
+DATA_ROOT = _env.isolate("policy")
+PDIR = DATA_ROOT / PROJECT
 
 
 def run(*args):

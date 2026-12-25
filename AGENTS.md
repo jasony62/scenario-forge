@@ -4,6 +4,7 @@
 
 ## 技术栈与边界
 - 仅用 Python 3 标准库，零第三方依赖；`web/` 为原生 ES 模块静态前端，由 `scripts/server.py` 托管。
+- 数据根（`projects/` 及其下项目、`_agents.json`、`_agent_events.jsonl`、`_runs.json`、`_agent_prompts.json`）只经 `scripts/paths.py` 解析：缺省仓库内 `projects/`，环境变量 `SF_PROJECTS_DIR` 可覆盖。禁止在别处硬编码 `ROOT / "projects"`。
 - `scripts/contract.py` 是端点、枚举、错误码、状态机、能力矩阵、能力组、角色预设的单点定义。
 - `scripts/forge.py` 是业务逻辑与提案提交、活库写入的唯一入口；`server.py` 只做 subprocess 转接，不重复实现业务；`mcp-server.py` 与 `mcp_http.py` 复用同一工具表与 scope 规则。
 - 任何行为定义先查 `forge.py` 对应子命令函数（`cmd_propose` / `cmd_approve` / `cmd_build_suite` …），不要在多处复制逻辑。
@@ -18,7 +19,7 @@
 ## 变更同步与验证
 - 改动契约、端点、能力矩阵或 MCP 工具时，同步更新 `docs/api-schema.json` 与对应测试断言：`python3 scripts/forge.py contract --out docs/api-schema.json`。
 - 修改后依次验证：
-  - `python3 tests/run_tests.py`（162 用例，自动清理临时测试项目）
-  - `python3 scripts/smoke.py`（端到端全链，临时项目跑完即清理）
+  - `python3 tests/run_tests.py`（162 用例；各套件经 `tests/_env.py` 把 `SF_PROJECTS_DIR` 指到 `.temp/test-projects/<suite>-<pid>/`，跑完即删，仓库 `projects/` 不被写入）
+  - `python3 scripts/smoke.py`（端到端全链 66 项；同样跑在一次性临时数据根，跑完即删）
   - 涉及智能体接入面时加跑 `python3 scripts/acceptance.py --project default`
 - 详细契约、目录结构、数据流与角色纪律以根目录 `README.md` 为准。

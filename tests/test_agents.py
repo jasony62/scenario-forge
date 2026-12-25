@@ -34,10 +34,14 @@ TOKEN_BASE = f"http://127.0.0.1:{TOKEN_PORT}"
 ADMIN_TOKEN = "unittest-agt-token"
 TEST_PROJECT = "unittest-agt"
 
-AGENTS_FILE = ROOT / "projects" / "_agents.json"
-EVENTS_FILE = ROOT / "projects" / "_agent_events.jsonl"
-PROMPTS_FILE = ROOT / "projects" / "_agent_prompts.json"
-RUNS_FILE = ROOT / "projects" / "_runs.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _env  # noqa: E402  数据根隔离
+
+DATA_ROOT = _env.isolate("agents")
+AGENTS_FILE = DATA_ROOT / "_agents.json"
+EVENTS_FILE = DATA_ROOT / "_agent_events.jsonl"
+PROMPTS_FILE = DATA_ROOT / "_agent_prompts.json"
+RUNS_FILE = DATA_ROOT / "_runs.json"
 
 EVENT_FIELDS = {"ts", "request_id", "agent_id", "agent_name", "project", "tool",
                 "group", "target", "status", "error_code", "http_status",

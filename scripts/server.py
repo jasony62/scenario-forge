@@ -40,6 +40,7 @@ from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402
 import agents as AG   # noqa: E402
+import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR）
 import prompts as PR  # noqa: E402
 import mcp_http as MH  # noqa: E402  远程接入：MCP Streamable HTTP 传输层（POST /mcp）
 
@@ -66,7 +67,7 @@ MAX_BODY = 64 * 1024        # 64 KB
 FORGE_TIMEOUT = 30          # 同步超时；批量操作建议拆小（无异步任务接口）
 STATE = {"token": "", "cors": False, "sessions": {}}   # sessions: sid → expires_ts
 SESSION_TTL = 12 * 3600     # 管理员会话有效期（秒）
-PROJECTS_DIR = ROOT / "projects"
+PROJECTS_DIR = paths.projects_dir()
 EVENTS_FILE = PROJECTS_DIR / "_agent_events.jsonl"
 EVENTS_ROTATE_BYTES = 2 * 1024 * 1024   # 单文件超 2MB 轮转，保留 1 份
 RUNS_FILE = PROJECTS_DIR / "_runs.json"
@@ -741,7 +742,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             nprojs = None
             try:
-                for p in (ROOT / "projects").iterdir():
+                for p in PROJECTS_DIR.iterdir():
                     if p.is_dir() and p.name != "_projects.jsonl":
                         nprojs = (nprojs or 0) + 1
             except OSError:

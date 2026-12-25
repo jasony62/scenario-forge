@@ -34,7 +34,7 @@ python3 scripts/acceptance.py --project default
 
 | 层 | 文件 | 覆盖 |
 |---|---|---|
-| 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（65 项），验证「能跑通」 |
+| 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（66 项），验证「能跑通」 |
 | CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op、组卷规则、需求卡状态机、评估回写、stats/check、结构化错误码、幂等/分页、错误分支 |
 | HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、台账分页 |
 | MCP 协议 | tests/test_mcp.py | 握手/ping、40 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
@@ -167,9 +167,14 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 
 ## 目录结构
 
+数据根（下面这些文件与项目目录所在处）缺省是仓库内 `projects/`，可用环境变量
+`SF_PROJECTS_DIR` 指到别处；`scripts/paths.py` 是解析单点，`forge.py / server.py /
+agents.py / prompts.py` 都经它取路径，不在别处硬编码目录。测试与冒烟默认落在
+一次性临时根（`.temp/`），跑完即删，不往仓库数据写任何登记。
+
 ```
 scenario-forge/
-  projects/                # 多项目容器，每项目数据完全隔离
+  projects/                # 数据根（多项目容器，每项目数据完全隔离）
     _agents.json           # 智能体注册表（全局；token 只存 sha256）
     _agent_events.jsonl    # 智能体调用日志（含被拒；2MB 轮转保留 1 份）
     _agent_prompts.json    # 角色提示词（项目覆盖 + 版本历史）
@@ -188,6 +193,7 @@ scenario-forge/
     forge.py               # 确定性操作脚本——提案提交与活库写入唯一入口
     contract.py            # 接入契约单点：端点/枚举/错误码/状态机/能力矩阵/能力组/角色预设
     policy.py              # 项目审批策略与自动生效判定（硬条件/相似度去重/配额/治理指标）
+    paths.py               # 数据根解析单点：SF_PROJECTS_DIR 或缺省仓库内 projects/
     agents.py              # 智能体注册表与令牌管理（签发/轮换/停用/统计）
     prompts.py             # 角色提示词模板（内置默认 + 项目覆盖 + 版本历史）
     server.py              # 本地薄服务：托管控制台 + JSON API + 鉴权中间件/事件日志/运行监控
@@ -196,6 +202,7 @@ scenario-forge/
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
   tests/                   # 162 用例：forge / server / agents / mcp_http / mcp / contract / policy
+    _env.py                # 测试数据根隔离（SF_PROJECTS_DIR → .temp/test-projects/<suite>-<pid>）
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
   web/
@@ -358,8 +365,9 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
   半截行会被读取时跳过并在 stderr 警告，不影响其余行。
 - **服务起不来**：默认端口 8765，被占用时 `--port` 换端口；服务只是转接壳，
   停掉不影响 forge.py 直接使用。
-- **冒烟全链验证**：`python3 scripts/smoke.py`，在 `projects/smoke-tmp/`
-  临时项目上跑完自动删除。
+- **冒烟全链验证**：`python3 scripts/smoke.py`，在一次性临时数据根
+  `.temp/smoke-<pid>/` 的 `smoke-tmp` 项目上跑通全链，跑完整目录删除，仓库
+  `projects/` 不落任何东西（想指到别处：`SF_PROJECTS_DIR=... python3 scripts/smoke.py`）。
 
 ## 版本
 
@@ -388,7 +396,8 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
   （`auto:policy-vN`），delete/merge/deprecate/status_change 永不自动；抽出
   `apply_proposal()` 让人工批准与自动生效共用一条落库与校验路径；新增
   `sf_approval_policy`（读）与 `sf_set_approval_policy`（人专属），控制台总览页
-  审批策略卡（含一键关闭）、待审页自动来源徽标与 `deferred_reason`；契约升 0.12.0，
-  测试 162 用例全过
+  审批策略卡（含一键关闭）、待审页自动来源徽标与 `deferred_reason`；数据根改为
+  `scripts/paths.py` 单点解析并支持 `SF_PROJECTS_DIR`（测试/冒烟默认隔离到
+  `.temp/`，不再污染 `projects/_projects.jsonl`）；契约升 0.12.0，测试 162 用例全过
 
 > AI生成

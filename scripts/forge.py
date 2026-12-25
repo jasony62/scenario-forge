@@ -34,10 +34,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402  单点契约（枚举/错误码/状态机/能力矩阵）
+import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR，测试隔离用）
 import policy as P  # noqa: E402  项目级审批策略（assisted 模式的自动生效判定）
 
-ROOT = Path(__file__).resolve().parent.parent
-PROJECTS_DIR = ROOT / "projects"
+ROOT = paths.ROOT
+PROJECTS_DIR = paths.projects_dir()
 DEFAULT_PROJECT = "default"
 
 REQUIRED_FIELDS = ["id", "persona_anchor", "task", "expected_outcome",

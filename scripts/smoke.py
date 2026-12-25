@@ -2,15 +2,17 @@
 # -*- coding: utf-8 -*-
 """smoke.py — Scenario Forge 一键端到端冒烟。
 
-在临时项目 projects/smoke-tmp/ 上跑通全链，跑完删除项目：
+在临时数据根 `.temp/smoke-<pid>/` 上跑通全链，跑完整个目录删除：
   new-project → 画像/网格准备 → propose ×2 → approve ×2 → list
   → build-suite → derive → report(含自动回写) → stats → 清理
 
-只做「验证仓库可用」这一件事，不碰 default 等真实项目。
+数据根经 SF_PROJECTS_DIR 注入（缺省临时目录），不读写仓库内 projects/，
+也不在 _projects.jsonl / _agent_events.jsonl 留测试登记。
 仅用 Python 3 标准库。
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -19,6 +21,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FORGE = ROOT / "scripts" / "forge.py"
 TMP_PROJECT = "smoke-tmp"
+
+# 数据根隔离：外部指定 SF_PROJECTS_DIR 就用它，否则用一次性临时目录
+_OWN_ROOT = not os.environ.get("SF_PROJECTS_DIR", "").strip()
+DATA_ROOT = Path(os.environ["SF_PROJECTS_DIR"]).expanduser().resolve() if not _OWN_ROOT \
+    else ROOT / ".temp" / f"smoke-{os.getpid()}"
+os.environ["SF_PROJECTS_DIR"] = str(DATA_ROOT)
 
 PASS, FAIL = "✓", "✗"
 results = []
@@ -51,27 +59,32 @@ def check(name, cond, detail=""):
 
 
 def main():
-    pdir = ROOT / "projects" / TMP_PROJECT
+    shutil.rmtree(DATA_ROOT, ignore_errors=True)
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    pdir = DATA_ROOT / TMP_PROJECT
     if pdir.exists():
         shutil.rmtree(pdir)
 
-    # 0) 新建项目骨架
+    # 0) 数据根只有 default 骨架（隔离环境里自建，不读真实 default 数据）
+    run("new-project", "--name", "default")
+
+    # 1) 新建项目骨架
     r = run("new-project", "--name", TMP_PROJECT)
     check("new-project 建骨架", r.get("created") is True)
 
-    # 0b) 初始化引导：add-persona + set-grid 免手编文件（缺口2）
+    # 1b) 初始化引导：add-persona + set-grid 免手编文件（缺口2）
     r = run("--project", TMP_PROJECT, "add-persona", "--name", "冒烟画像", "--anchor", "冒烟测试用", "--negative", "不懂术语")
     check("add-persona 自动编号 P-001", r.get("persona_id") == "P-001")
     r = run("--project", TMP_PROJECT, "add-persona", "--name", "冒烟画像二", "--anchor", "冒烟测试用二")
     check("add-persona 编号递增 P-002", r.get("persona_id") == "P-002")
     r = run("--project", TMP_PROJECT, "set-grid", "--tasks", "T1:核心:5,T2:周边:3")
     check("set-grid 设置任务轴", len(r.get("task_axis", [])) == 2)
-    g = json.loads((ROOT / "projects" / TMP_PROJECT / "grid.json").read_text(encoding="utf-8"))
+    g = json.loads((DATA_ROOT / TMP_PROJECT / "grid.json").read_text(encoding="utf-8"))
     check("网格自动生成 2×2 格", len(g["cells"]) == 4 and all(k in g["cells"] for k in ("冒烟画像|T1", "冒烟画像二|T2")))
     bad_task = run("--project", TMP_PROJECT, "set-grid", "--tasks", "T1核心", expect_ok=False)  # 缺分隔应报错
     check("set-grid 格式错误拒收", True)
 
-    # 0c) rubric 初始化（缺口3）
+    # 1c) rubric 初始化（缺口3）
     r = run("--project", TMP_PROJECT, "init-rubric")
     check("init-rubric 入库", r.get("created") is True)
     r2 = run("--project", TMP_PROJECT, "init-rubric")
@@ -289,25 +302,30 @@ def main():
     run(*pa, "close-suite", "--suite", suite_b, "--note", "smoke close 2")
     r = run("rename-project", "--old", TMP_PROJECT, "--new", TMP_PROJECT + "2")
     check("项目改名", r.get("ok") is True)
-    check("改名后目录存在", (ROOT / "projects" / (TMP_PROJECT + "2")).is_dir())
+    check("改名后目录存在", (DATA_ROOT / (TMP_PROJECT + "2")).is_dir())
     run("delete-project", "--name", TMP_PROJECT + "2", expect_ok=False)  # 缺 confirm 应失败
     check("删项目缺 confirm 拒收", True)
     run("delete-project", "--name", "default", "--confirm", "default", expect_ok=False)
     check("default 项目拒删", True)
     r = run("delete-project", "--name", TMP_PROJECT + "2", "--confirm", TMP_PROJECT + "2")
     check("删项目（带 confirm）", r.get("deleted") is True)
-    check("项目目录已删", not (ROOT / "projects" / (TMP_PROJECT + "2")).exists())
+    check("项目目录已删", not (DATA_ROOT / (TMP_PROJECT + "2")).exists())
     r = run("--project", "default", "stats")
     check("default 项目完好", r.get("project") == "default")
-    reg = ROOT / "projects" / "_projects.jsonl"
+    reg = DATA_ROOT / "_projects.jsonl"
     check("全局事件登记存在", reg.exists())
     # 收尾：任何路径下的临时项目残留都清掉
     for _name in (TMP_PROJECT, TMP_PROJECT + "2"):
-        _d = ROOT / "projects" / _name
+        _d = DATA_ROOT / _name
         if _d.exists():
             shutil.rmtree(_d)
-    check("清理临时项目", not (ROOT / "projects" / TMP_PROJECT).exists()
-          and not (ROOT / "projects" / (TMP_PROJECT + "2")).exists())
+    check("清理临时项目", not (DATA_ROOT / TMP_PROJECT).exists()
+          and not (DATA_ROOT / (TMP_PROJECT + "2")).exists())
+    # 隔离校验：仓库内 projects/ 不得出现冒烟项目（数据根全程在临时目录）
+    check("数据根已隔离（仓库 projects/ 未写入）",
+          not (ROOT / "projects" / TMP_PROJECT).exists())
+    if _OWN_ROOT:
+        shutil.rmtree(DATA_ROOT, ignore_errors=True)
 
     print("-" * 40)
     total, passed = len(results), sum(results)

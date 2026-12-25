@@ -20,13 +20,17 @@ import hashlib
 import hmac
 import json
 import secrets
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-AGENTS_FILE = ROOT / "projects" / "_agents.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR）
+
+ROOT = paths.ROOT
+AGENTS_FILE = paths.projects_dir() / "_agents.json"
 TOKEN_TTL_DEFAULT_DAYS = None      # None = 永不过期
 LAST_SEEN_FLUSH_INTERVAL = 30.0    # 秒
 
