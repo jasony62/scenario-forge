@@ -98,9 +98,8 @@ ROLE_ORDER = ["scene_manage", "demand_flow", "eval", "custom"]
 
 def default_md(role):
     """角色内置模板（六段骨架 + 角色专属段）。"""
-    role_names = {"scene_manage": "场景管理智能体", "demand_flow": "需求发生智能体",
-                  "demand_flow": "需求与开发智能体", "eval": "评估智能体",
-                 "custom": "自定义智能体"}
+    role_names = {"scene_manage": "场景管理智能体", "demand_flow": "需求与开发智能体",
+                  "eval": "评估智能体", "custom": "自定义智能体"}
     base = _SKELETON.format(role_name=role_names.get(role, role))
     return base + _ROLE_EXTRA.get(role, "")
 

@@ -165,6 +165,15 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.resolve_role("dev"), "demand_flow")
         self.assertEqual(C.role_groups("dev"), C.role_groups("demand_flow"))
 
+    def test_prompt_roles_match_presets(self):
+        """提示词角色表必须与角色预设一一对应，且不残留已合并的旧角色名。"""
+        import prompts as PR
+        self.assertEqual(PR.ROLE_ORDER, list(C.ROLE_PRESETS))
+        for r in PR.ROLE_ORDER:
+            md = PR.default_md(r)
+            self.assertTrue(md.strip(), r)
+            self.assertNotIn("需求发生智能体", md, f"{r} 模板仍含旧角色名")
+
     def test_state_machines_complete(self):
         for name in ("scenario", "demand", "suite", "proposal"):
             self.assertIn(name, C.STATE_MACHINES)
