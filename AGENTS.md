@@ -28,4 +28,5 @@
 - `sf_contract` 分级取用：默认（`describe()`）只给核心语义 + 分区目录，`section=<分区>` 取单片，
   `section=endpoints` 是索引（无 `params/returns`），`endpoint=<id>` 才是单端点全量，`section=all` 才是旧全量。
   新增端点/字段时不要让它回到默认返回里——智能体默认上下文预算按 10 KB 控制，`section=all` 约 40 KB。
+- 角色/能力组/凭据形态的对照以 README「角色与令牌」为准；契约粒度以 README「契约粒度」为准，改这两块时同步改文档。
 - 详细契约、目录结构、数据流与角色纪律以根目录 `README.md` 为准。

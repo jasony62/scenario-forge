@@ -59,6 +59,22 @@ curl localhost:8765/openapi.json             # OpenAPI 3.1
 curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true 表示无差集）
 ```
 
+**契约粒度（按需取，别一次读全量）**
+
+`sf_contract` 无参只给核心语义与分区目录，端点明细要显式取：
+
+| 调用 | 返回 | 实测体量 | 用途 |
+|---|---|---|---|
+| `sf_contract()` | 枚举、四套状态机、提案七种 op、错误码、幂等/分页/鉴权口径 + `sections` 目录 | 约 10 KB（HTTP 13.6 KB） | 接入第一步，智能体默认读这个 |
+| `sf_contract(section="endpoints")` | 端点索引：`id/method/path/summary/capability`，**不含** `params/returns` | 约 8.5 KB | 「找端点」 |
+| `sf_contract(endpoint="propose")` | 单个端点全量：入参、返回字段、错误码 | 0.2–1.1 KB（`propose` 0.7 KB） | 「用一个端点」 |
+| `sf_contract(section="enums")` 等 | 单分区：`enums` / `state_machines` / `proposal_ops` / `error_codes` / `capabilities` / `mcp_http` / `notes` | 0.7–4.6 KB | 只补某一类语义 |
+| `sf_contract(section="all")` | 旧全量（含 58 个端点明细） | 约 41–49 KB | 兼容与导出，不建议智能体默认读 |
+
+三端同一口径：MCP 工具参数 `section` / `endpoint`；HTTP `GET /api/contract?section=&endpoint=`；
+CLI `forge.py contract --section/--endpoint`。`--out` 仍写全量 `docs/api-schema.json`。
+`GET /openapi.json`（约 76 KB）保留给工具链与活文档，不在智能体路径上。
+
 **统一错误模型**（HTTP / MCP / CLI 同一套码）：
 
 ```json
@@ -312,6 +328,51 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 每次变更升版本并写台账 `policy_changed`（附 before/after 全量快照）；
 `stats.approval_policy` 给自动生效占比、未评估自动卡、首轮 F1/F2 数。
 
+## 角色与令牌（智能体能做什么）
+
+权限由**令牌的 `scopes`** 决定（`{项目: [能力组]}`），角色是它的固定组合。智能体每个请求
+都按目标项目校验，越权返回 `403 FORBIDDEN_SCOPE`，人专属操作返回 `403 HUMAN_ONLY`。
+
+**能力组**（`TOOL_GROUPS`，权限的最小单位）：
+
+| 组 | 覆盖 | 说明 |
+|---|---|---|
+| `read` | 场景/需求卡/场景集/台账/待审/报告/枚举/契约 | 全部只读工具 |
+| `scenario_edit` | `sf_propose`、画像、网格、判据初始化 | 写提案进待审区，不直接改活库 |
+| `suite` | 组卷、自定义组卷、关轮 | 冻结一次迭代的输入 |
+| `demand` | 派生需求卡、需求卡状态流转 | 领取/交付 |
+| `eval` | 评估报告回写 | 含 F1/F2 失败模式回流 |
+| `admin` | 项目管理、智能体管理、删库类 | **永不对智能体开放** |
+
+**预设角色**（`ROLE_PRESETS`）：非 `custom` 角色的能力组固定，创建/更新时逐项目校验，
+偏离即 `409 CONFLICT`（`details` 带 `role/expected/given`）。
+
+| 角色 | 能力组 | 能做什么 | 不做什么 |
+|---|---|---|---|
+| `scene_manage` 场景管理智能体 | `read + scenario_edit + suite` | 提场景提案、初始化画像/任务轴/判据、组卷、关轮 | 不直改活库、不评估、不领需求卡 |
+| `demand_flow` 需求与开发智能体 | `read + demand` | 从场景集派生需求卡，按卡实现并领取/交付 | 不写场景库、不评估 |
+| `eval` 评估智能体 | `read + eval` | 按 rubric 打分回写，产出失败证据 | 不改场景库、不改需求卡 |
+| `custom` 自定义 | 手工勾选 | 需要跨角色组合时的唯一合法出口 | 失去角色约束与漂移告警 |
+
+**凭据形态**：
+
+| 形态 | 身份 | 权限 |
+|---|---|---|
+| 无令牌、本机回环 | 管理员通道 | 全量工具；仅调试，勿用于正式接入 |
+| `X-SF-Token` 或 12h 会话 Cookie | 控制台管理员 | 全量，含人专属操作 |
+| `Bearer sfk_…` / `X-SF-Agent-Token` | 智能体 | 按 `scopes` 收敛，人专属一律 403 |
+| `?stateless=1` 无令牌 | 本机匿名会话 | 仅本机可连；免握手，权限同管理员通道 |
+
+**几个容易踩的点**：
+
+- 令牌明文**只在创建时返回一次**；丢了只能轮换（`agents-rotate`），旧令牌立即失效；
+- 角色改了但能力组没跟着改 → 409；历史上已经偏离的数据不会报错，而是 `effective_role=custom` +
+  `role_drift=true`，控制台列表标「权限已偏离预设」，修法是调回预设组或正式转 `custom`；
+- 旧角色名 `dev` 仍可传入，经 `ROLE_ALIASES` 归一化为 `demand_flow`，存量注册表无需迁移；
+- 事件日志记 `role` 与 `via`（`mcp` / `mcp-http` / `http` / `cli`），审计不必回注册表反查；
+- 推荐配置是**一个角色一个令牌**：场景管理、需求与开发、评估各一；想一个令牌全链就用 `custom`
+  勾 `read + scenario_edit + suite + demand + eval`，代价是失去角色契约与偏离告警。
+
 ## forge.py 子命令
 
 | 命令 | 作用 | 触发方 |
@@ -436,5 +497,9 @@ F1/F2 计通过；失败分级 F1 阻断 / F2 显著受损 / F3 体验瑕疵 / F
   `forge.py contract --section/--endpoint` 同步，`--out` 仍写全量 `api-schema.json`；
   提示词、接入包与 `initialize.instructions` 改为「先看目录、端点按需单取」；
   契约升 0.14.0（端点 57→58），测试 167 用例 + 冒烟 67 全过
+
+- v0.14.1（文档）：README 新增「契约粒度」与「角色与令牌」两节——前者固定默认/索引/单端点/全量的
+  体量对照与三端调用方式，后者给能力组、预设角色、凭据形态与 `role_drift` 处置的对照表，
+  避免新接入方从代码和提交信息里反推
 
 > AI生成
