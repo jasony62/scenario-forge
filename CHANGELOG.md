@@ -3,6 +3,77 @@
 代码版本以 `scripts/contract.py` 的 `VERSION` 为准（`/health`、响应头 `X-SF-Version` 同源）。
 标「文档」的条目只改说明，代码版本不变。
 
+## v0.30.0
+
+- **判分输入随卷冻结（修 BENCH-004 暴露的漂移）**：`derive` 把成员的 `acceptance_ref`
+  与 `thresholds` 一并写进需求卡场景快照；`report` 机检改为读这份冻结值，不再回读活库。
+  此前 `report` 读活库场景卡，卷冻结后改阈值/判据引用会静默改变已冻卷的判分口径，而
+  `members_hash` 只覆盖快照、照样校验通过——冻结等于没冻住题面。
+- 标尺卷生成的场景集（`build_mode=bench`）在 `derive` 时直接读 `_benches/` 只读快照的成员卡，
+  避免用活库卡覆盖卷内题面。
+- 兼容：老需求卡没有 `thresholds` 字段时回落活库卡，不因缺字段拒收。
+- 测试 272 → **274**（`TestFrozenJudgeInputs`：冻结后改严活库阈值，同一份 steps=6 观测仍按
+  冻结值通过；去掉冻结字段则回落活库、判不通过）。
+- 数据：`BENCH-004` 是修复前的混合口径卷（SC-014/SC-020 在冻结后被改严），
+  **弃用不改**，重新冻结 `BENCH-005`。
+
+## v0.29.0
+
+- **数值比较断言**：新增 `field_lte` / `field_gte`。阈值二选一——写死 `value`，或用
+  `limit_path` 从同一份观测的另一个路径取。`validate` 拒收：`value` 与 `limit_path`
+  同时给、两者都缺、`value` 非数值（bool/字符串/null）、`limit_path` 与 `path` 相同
+  （自己比自己恒真）。`is_vacuous` 增加数值型错误观测（按方向造越界值），避免
+  “阈值大到永远成立”混过恒真检测。
+- **场景卡 `thresholds`**：题面参数（`max_steps` / `max_elapsed_s`，非负数值、键白名单），
+  `propose` 与 `update_scenario` 校验；`report` 机检前深拷贝投影到 `observed.expect.*`，
+  原始观测不改写。场景卡只带参数、不带判据——判分标准仍单点在判据集，守住
+  「考卷与判分同源趋同」这条失效条件。
+- **D2 完成效率由人判改为机检**：`rubric-v4` 的 D2 用两条 `field_lte` 读场景阈值，
+  观测契约把 `steps` / `elapsed_s` 从“可选诊断”升为引用 D2 时必填（写明计量口径）。
+  待机检维度 3 → **4**（D5 仍人判，权重 0.1）。
+- 活库：三张 D2 卡（SC-005 5 步/300 秒、SC-014 8 步/300 秒、SC-020 10 步/600 秒）经
+  `update_scenario` 提案补阈值并批准（初值，待场景维护人复核）；20 张卡迁到 `rubric-v4`；
+  冻结 `BENCH-004`（20 成员、pass_line 4.0、`members_hash sha256:44fe1eeb…`）。
+- 测试 263 → **272**（assertion +6 数值比较；forge +3 `TestScenarioThresholds`：阈值内通过、
+  超预算记 `scope=dimension` 分歧、坏 thresholds 提案被 `VALIDATION` 拒收）。
+
+## v0.28.0
+
+- **判据集升版缺迁移能力**：新增人专属 `rubric-retarget --from rubric-vM --to rubric-vN
+  [--confirm]`，把场景卡 `acceptance_ref` 的版本前缀批量换到新版、维度号不变、其余字段不动；
+  缺 `--confirm` 只打印清单。不新开写库通道——逐卡生成 `update_scenario` 提案并立即以人的
+  名义批准，与 `approve` 共用 `apply_proposal` 与台账（`reason` 记 `update_scenario:
+  ['acceptance_ref']`）。目标判据集缺某个被引用维度时整体拒绝（`VALIDATION`），不做部分迁移。
+- 活库落到 **rubric-v3**：D4 从「status ok + 文本 ≥10 字」（与 D1 完全相同，属同源趋同）
+  改为**可核对锚点 + 禁止模糊措辞**两条断言；status 与长度由顶层 `invariants` 基线兜住，
+  D4 与 D1 判定面不再重叠。`observation_contract` 同步声明：引用 D4 的场景，`result.text`
+  须含至少 1 个可核对锚点。
+- 20 张场景卡由 `rubric-v2` 迁到 `rubric-v3`（D1 5 / D2 3 / D3 2 / D4 10），台账逐条留痕；
+  冻结 `BENCH-003`（rubric-v3、pass_line 4.0、20 成员、`members_hash sha256:ae511507…`）。
+  `BENCH-002` 快照仍绑定 rubric-v2，历史可复现。
+- 测试 261 → **263**（`test_forge` 新增 `TestRubricRetarget` 两例：dry-run 不写库且
+  `--confirm` 后引用与台账都变；目标缺维度整体拒收、卡不动）。
+
+## v0.27.0
+
+- **基线不变量 `invariants`**：判据集顶层可声明一组断言，`report` 对每个给了 `observed`
+  的场景都跑，与场景 `acceptance_ref` 指向哪一维无关。补的是“每张卡只验一维”的盲区——
+  引用 D3 的卡原先只验 `recovered`，`status=blocked`、文本只有“占位”也能机检通过。
+- 报告新增 `machine_invariants`（逐场景 `{rubric_ref, status, ok, failed[]}`）与
+  `machine_invariant_summary`（`applicable / checked / failed / pct / unobserved`）；
+  基线失败且人总分过线同样进 `machine_divergence`，条目带 `scope`（`dimension` /
+  `invariant`）以区分来源。
+- `invariants` 写法非法或恒真（如 `.*`）→ `report` 直接 `VALIDATION` 失败，与维度断言同口径；
+  `rubrics.machine_check` 增加 `invariants` 段（`count / usable / validate_errors / vacuous`）。
+- 契约：`report` 的 `returns` 补齐 `machine_*` 四字段，`REPORT_FIELD_DECLS` 补
+  `machine_invariants` / `machine_invariant_summary` 声明，`machine_divergence` 元素补
+  `scope`。端点/工具不变（66 / 46）。
+- 禁止型断言（正则含 `(?!` / `(?<!`，语义"不得出现"）不再进逐条恒真回放：它对任意
+  普通文本天然通过，判它空转会让"禁止占位"类基线无法落地；单独成组时整组回放仍判空转，
+  `is_vacuous` 的 detail 以 `skipped_prohibitive` 披露被跳过的条目。
+- 测试 256 → **261**（`test_forge` 新增 `TestMachineInvariants` 三例：无维度断言时基线仍跑、
+  基线失败记 `scope=invariant` 分歧、恒真基线被拒）。
+
 ## v0.26.0
 
 - **`report` 运行期恒真断言拦截**：`_machine_checks` 在 `assertion.validate` 之后调用加强版

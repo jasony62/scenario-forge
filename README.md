@@ -603,11 +603,27 @@ curl -X POST http://127.0.0.1:8765/api/bench-score -H 'Content-Type: application
 | `stats` | 覆盖率/状态分布/待审数/场景集/自动生效治理指标 | 所有角色 |
 | `friction [--days 30] [--check-offbook] [--grace-seconds 300]` | 四项摩擦指标聚合；绕行巡检仅显式 `--check-offbook` 时执行 | 管理员 / 本机 CLI |
 | `init-rubric --version rubric-vN [--from rubric-vM]` | **人专属**：受审计初始化/复制判据集（`--version` 必填且重名 CONFLICT；`--from` 缺省 rubric-v1，原样复制结构仅改 version，来源文件只读不改；追加台账审计） | **人（经 Web / 本机）** |
+| `rubric-retarget --from rubric-vM --to rubric-vN [--confirm]` | **人专属**：判据集升版后批量把场景卡 `acceptance_ref` 的版本前缀换到新版（维度号不变，其余字段一字不动）；缺 `--confirm` 只打印将改动的清单；每张卡生成 update_scenario 提案并立即以人的名义批准，与 `approve` 共用 `apply_proposal` 与台账，不新开写库通道 | **人（经本机 CLI）** |
 | `canary` | **人专属**：金丝雀缺陷巡检（临时副本项目注入五类缺陷，结果写 `<项目>/bench/CANARY-RESULT.json`，不改活库） | **人（经 Web / 本机）** |
 | `bench-freeze` | **人专属**：冻结标尺卷（只读快照 `_benches/BENCH-xxx-<base>/` + `<项目>/bench/BENCH-xxx.json/.scores.jsonl`；卷号只增不改，重复冻结 CONFLICT） | **人（经 Web / 本机）** |
 | `bench-run --bench BENCH-x --run-id R [--repeat N]` | **人专属**：按标尺卷生成一次性基准 suite（成员取自清单；不改活库业务与只读快照） | **人（经 Web / 本机）** |
 | `bench-trend --bench BENCH-x [--window 3] [--eps 0.10]` | **管理员/本机 CLI（只读）**：跨策略版本趋势——收敛判定（最近 window 版 mean_total 极差 ≤ eps 且窗口内无 F1）、四类唤醒事件（缺陷跨版本复发 / 分数回退 / 重跑不稳 / 报告缺失）、训练·守护建议 | 管理员 / 本机 CLI |
 | `bench-score --bench BENCH-x --suite SUITE-x [--repeat N] [--strategy-version S]` | **人专属**：校验 `members_hash` 后从对应报告出分并幂等追加 `scores.jsonl`；同策略两跑计算方差门（差 ≤ 0.10） | **人（经 Web / 本机）** |
+
+### 场景卡阈值（题面参数，不是判据）
+
+场景卡可选 `thresholds: {"max_steps": 12, "max_elapsed_s": 600}`（键白名单、非负数值，
+`propose` 校验）。它只表达“这道题允许多久/多少步”，**不表达判分标准**——判分标准仍只在
+判据集里，D2 的断言用 `limit_path: expect.max_steps` 取它。`report` 机检前把阈值深拷贝
+投影到 `observed.expect.*`，原始 `observed` 一字不改。
+
+这样做是为了守住边界：场景卡（出题）与判据集（判分）不能同源，否则就是白皮书 7.1 的
+「考卷与判分同源趋同」。所以场景卡只带参数，判据与判分人都不在卡里。
+
+**判分输入随卷冻结**：`derive` 把成员的 `acceptance_ref` 与 `thresholds` 写进需求卡的
+场景快照，`report` 机检只读这份冻结值，不再回读活库——卷派生之后改活库卡的阈值或判据引用，
+不会改变这一卷的判分口径。标尺卷生成的场景集（`build_mode=bench`）成员卡直接取
+`_benches/` 只读快照。老需求卡没有冻结阈值时回落到活库卡（兼容）。
 
 ### 判据可执行与观测约定
 
@@ -615,6 +631,9 @@ curl -X POST http://127.0.0.1:8765/api/bench-score -H 'Content-Type: application
 （`--version` 必填且不得与已有判据集重名，重名返回 CONFLICT；`--from` 缺省 `rubric-v1`，
 原样复制来源的 dimensions/pass_rule/failure_levels/demote_rule/description 仅改 `version`，
 来源文件一字节不改，写入追加台账审计；对 `_benches/` 只读快照写入统一拒绝）。
+升版后**必须迁引用**：场景卡仍指旧版，新断言不会生效。`rubric-retarget --from rubric-vM
+--to rubric-vN --confirm` 只换 `旧#Dn → 新#Dn`（先跑无 `--confirm` 看清单），
+迁完再 `bench-freeze` 冻新卷——旧卷快照仍留旧判据集，历史可复现。
 判据集的维度可声明 `asserts`——一组零依赖原子断言，
 组内 AND，字段缺失即不通过：
 
@@ -624,10 +643,16 @@ curl -X POST http://127.0.0.1:8765/api/bench-score -H 'Content-Type: application
 | `contains` | `path` / `value` | 子串包含（`value` 空串一律拒收，那是恒真） |
 | `regex` | `path` / `pattern` | 正则部分匹配（`re.search`）；整串匹配须自带 `^...$` 锚点 |
 | `exit_code` | `command` / `expect`（默认 0） | 跑命令取退出码 |
+| `field_lte` | `path` / `value` 或 `limit_path` | 数值 ≤ 阈值（如 `steps ≤ expect.max_steps`） |
+| `field_gte` | `path` / `value` 或 `limit_path` | 数值 ≥ 阈值（如 `elapsed_s ≥ 0`） |
+
+数值断言的阈值二选一：写死 `value`，或 `limit_path` 从同一份观测取
+（`value` 与 `limit_path` 同时给、`path` 与 `limit_path` 相同，一律拒收）；
+值或阈值不是数字（bool/字符串/null/缺失）即不通过。
 
 `path` 支持 `a.b[0].c`。评估时在 `evidence.scenario_evals[].observed` 里给同样是
 JSON 的观测（约定字段见判据集的 `observation_contract`，如 `result.text` 产出文本、
-`result.status` 终态、`steps` 步数），`report` 便按场景 `acceptance_ref` 指向的维度
+`result.status` 终态、`steps` 步数、`elapsed_s` 耗时），`report` 便按场景 `acceptance_ref` 指向的维度
 跑断言，写进报告的三个字段（契约中 `report` / `reports` / `rubrics` 端点的 `fields`
 给出类型与缺失语义）：
 
@@ -640,10 +665,17 @@ JSON 的观测（约定字段见判据集的 `observation_contract`，如 `resul
 | `observation_contract` | object（可选） | 判据集自带观测契约（字段/类型/必填条件/缺失语义），约定评估方如何产出 `observed`；缺失表示未声明正式契约，`report` 不强制校验其结构 |
 | `machine_checks` | object | 逐场景 `{rubric_ref, status: checked\|no_observation, ok, failed[]}`；仅带 `asserts` 引用的场景有键，缺键不是通过，`no_observation` 时 `ok=null` |
 | `machine_coverage` | object | `dims_with_asserts / dims_checked / pct / unobserved[]`；无待检断言时 `pct=null` |
-| `machine_divergence` | array | 机器判不通过、但人给总分已过 `pass_rule.min_total` 的条目（空数组=无分歧）；旧报告缺失该字段属兼容情形 |
+| `machine_invariants` | object | 基线不变量的逐场景结果 `{rubric_ref: '<ver>#invariants', status, ok, failed[]}`；判据集顶层 `invariants` 对每个给了 `observed` 的场景都跑，与引用哪一维无关；未声明则不出现 |
+| `machine_invariant_summary` | object | 基线不变量汇总 `applicable / checked / failed / pct / unobserved[]`；未声明时不出现 |
+| `machine_divergence` | array | 机器判不通过、但人给总分已过 `pass_rule.min_total` 的条目（空数组=无分歧），元素带 `scope: dimension\|invariant`；旧报告缺失该字段属兼容情形 |
 
 **没给观测就记 `no_observation`，绝不当通过**——这是覆盖率缺口的诚实记账。
 `machine_divergence` 是「考卷比人严」或「人放水」的客观线索，单列而不并进均分。
+
+**基线不变量（`invariants`）**：判据集顶层可声明一组断言，每份报告对每个给了 `observed`
+的场景都跑，**与场景引用哪个维度无关**。理由是维度断言只查被引用的那一维：引用 D3 的卡
+原先只验“能否自救”，`status=blocked`、文本只有占位也能机检通过。基线不通过而人总分过线，
+同样进 `machine_divergence`（`scope=invariant`）。写法非法或恒真同样让 `report` 失败。
 
 判据集带了非法或恒真断言时 `report` 直接 `VALIDATION` 失败（判据坏了/空转不许出分，
 不静默放行）；`rubrics` 命令的 `machine_check` 字段给出各判据集的机检覆盖率与尚未机检的
