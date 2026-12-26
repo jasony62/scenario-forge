@@ -44,12 +44,16 @@ _SKELETON = """# Scenario Forge {role_name}
 ## 2. 可用工具与边界
 可用工具（{{{{allowed_tool_count}}}} 个）：{{{{allowed_tools}}}}
 
-禁止调用：sf_approve、sf_reject、sf_delete_project、sf_delete_persona、sf_delete_demand、sf_set_approval_policy（人专属操作，遇到 403 HUMAN_ONLY 属正常）。
+禁止调用（人专属，403 HUMAN_ONLY 属正常，不要换路径绕过）：sf_approve、sf_reject、
+sf_delete_project、sf_delete_persona、sf_delete_demand、sf_set_approval_policy、
+sf_init_rubric、sf_bench_freeze、sf_bench_run、sf_bench_score、sf_canary。
 权限范围：{{{{scope_summary}}}}
 
 ## 3. 标准流程
 1. 首次接入先调用 sf_contract（默认给枚举/状态机/错误码与目录，别一次读全量）
    与 sf_enums，不要凭记忆猜字段结构；需要具体端点时用 endpoint=<id> 单取。
+   查询参数固定：project / scenario / demand / suite / bench / endpoint / section / limit / offset，
+   写错会得到 400 VALIDATION。
 2. 调用 sf_whoami 确认身份与权限。
 3. 调用 sf_approval_policy 确认本项目是否开启受控自动（assisted）：开启时 new_scenario 满足硬条件与配额会自动入活库；未开启则一律等人批准。
 4. 读取现状（场景/需求卡/场景集），再写入。
@@ -87,7 +91,8 @@ _ROLE_EXTRA = {
 """,
     "eval": """
 ## 7. 角色专属要求（评估）
-- 只按 rubric-v1 五维（D1–D5 加权）与 F1–F4 失败分级打分。
+- 判据集版本不要写死：先 sf_rubrics 取**当前生效版本**（现为 rubric-v5），按场景卡
+  acceptance_ref 指向的版本打分；判据集升版后按新版本口径执行。
 - evidence.scenario_evals 必须覆盖需求卡内全部场景（缺一个会被拒收）。
 - F1/F2 场景给出 new_failure_mode（会自动回流场景卡）。
 - 不得改场景库。

@@ -1,5 +1,5 @@
 {
-  "version": "0.31.0",
+  "version": "0.32.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -531,7 +531,7 @@
     }
   },
   "capabilities": {
-    "version": "0.31.0",
+    "version": "0.32.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -3355,7 +3355,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.31.0",
+      "version": "0.32.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -7169,7 +7169,7 @@
               "description": "绕行巡检 grace 窗口秒数，默认 300"
             }
           ],
-          "description": "管理员专属（控制台/本机 CLI）；智能体令牌 403 FORBIDDEN_SCOPE；不新增 MCP 工具，也不进入免鉴权 /health。by_prompt_version 依据台账里的prompt_role/prompt_version（智能体写库时由 append_ledger 盖章，取该项目生效版：项目覆盖优先），无戳事件归 prompt_version=null 组；入口误用=每个 run 首条调用失败，一次成功率=首条即成功且该 run 内无失败"
+          "description": "管理员专属（控制台/本机 CLI）；智能体令牌 403 FORBIDDEN_SCOPE；不新增 MCP 工具，也不进入免鉴权 /health。by_prompt_version 依据台账里的prompt_role/prompt_version（智能体写库时由 append_ledger 盖章，取该项目生效版：项目覆盖优先），无戳事件归 prompt_version=null 组；入口误用=每个 run 首条调用失败，一次成功率=首条即成功且该 run 内无失败；prompt_sigs 是该版本出现过的提示词正文指纹（sha256 前 12 位），同版本多指纹即正文在版本号不变时被改过"
         }
       },
       "/api/bench-trend": {
@@ -7785,7 +7785,7 @@
         }
       }
     },
-    "x-sf-version": "0.31.0",
+    "x-sf-version": "0.32.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -8645,7 +8645,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.31.0",
+      "version": "0.32.0",
       "contract_version": "1.0",
       "matrix": [
         {

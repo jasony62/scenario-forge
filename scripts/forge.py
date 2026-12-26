@@ -260,8 +260,11 @@ def _prompt_stamp(proj, ctx):
         info = PR.get_prompt(role, proj.name)
     except Exception:
         return {}
+    md = info.get("md") or ""
     return {"prompt_role": info.get("role"), "prompt_version": info.get("version"),
-            "prompt_source": info.get("source")}
+            "prompt_source": info.get("source"),
+            # 内容指纹：版本号相同而正文变化（如内置默认随代码更新）时可被识别
+            "prompt_sig": hashlib.sha256(md.encode("utf-8")).hexdigest()[:12] if md else None}
 
 
 def apply_actor(rec):
@@ -2910,7 +2913,9 @@ def cmd_friction(proj, args):
         vb = bucket["versions"].setdefault(
             pv if pv is not None else "unknown",
             {"prompt_version": pv, "calls": 0, "ok": 0, "failed": 0, "denied": 0,
-             "runs": set(), "entry_misuse": 0, "clean_runs": set()})
+             "runs": set(), "entry_misuse": 0, "clean_runs": set(), "sigs": set()})
+        if ev.get("prompt_sig"):
+            vb["sigs"].add(str(ev["prompt_sig"]))
         vb["calls"] += 1
         status = ev.get("status")
         if status == "fail":
@@ -2939,6 +2944,8 @@ def cmd_friction(proj, args):
             by_prompt_version.append({
                 "prompt_role": buckets[role_key]["role"],
                 "prompt_version": vb["prompt_version"],
+                # 同一版本号下若出现多个内容指纹，说明正文在版本号未变时被改过
+                "prompt_sigs": sorted(vb["sigs"]),
                 "calls": calls_n,
                 "ok": vb["ok"],
                 "failed": vb["failed"],

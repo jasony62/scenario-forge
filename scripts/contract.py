@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.31.0"
+VERSION = "0.32.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -696,7 +696,8 @@ AGENT_ADMIN_ENDPOINTS = [
              "不新增 MCP 工具，也不进入免鉴权 /health。by_prompt_version 依据台账里的"
              "prompt_role/prompt_version（智能体写库时由 append_ledger 盖章，取该项目生效版："
              "项目覆盖优先），无戳事件归 prompt_version=null 组；入口误用=每个 run 首条调用"
-             "失败，一次成功率=首条即成功且该 run 内无失败"},
+             "失败，一次成功率=首条即成功且该 run 内无失败；prompt_sigs 是该版本出现过的"
+            "提示词正文指纹（sha256 前 12 位），同版本多指纹即正文在版本号不变时被改过"},
     {"id": "bench-trend", "method": "GET", "path": "/api/bench-trend",
      "capability": "bench-trend",
      "summary": "标尺卷跨版本趋势（只读）：按 strategy_version 聚合 scores.jsonl，"

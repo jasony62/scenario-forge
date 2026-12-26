@@ -3,6 +3,24 @@
 代码版本以 `scripts/contract.py` 的 `VERSION` 为准（`/health`、响应头 `X-SF-Version` 同源）。
 标「文档」的条目只改说明，代码版本不变。
 
+## v0.32.0
+
+- **提示词正文指纹 `prompt_sig`**：`prompt_stamp` 与调用事件同时盖 `prompt_sig`
+  （提示词正文 sha256 前 12 位）。用途：内置默认提示词没有版本号可升，改正文不会改
+  `prompt_version=0`，靠指纹才能识别“同版本号、不同正文”。`friction.by_prompt_version`
+  每行加 `prompt_sigs`（该版本出现过的指纹集合），多于一个即版本号未变而正文被改过。
+- **修默认提示词的两处陈旧内容**（A/B 实测暴露的真实缺陷）：
+  ① 评估角色的角色专属要求把判据集写死成 `rubric-v1`，而活库早已是 `rubric-v5`——
+  改为“先取当前生效版本、按场景卡 `acceptance_ref` 核对”，不再硬编码；
+  ② 禁止清单只列 6 个人专属工具，实际 `HUMAN_ONLY_TOOLS` 有 11 个（漏
+  `sf_init_rubric` / `sf_bench_freeze` / `sf_bench_run` / `sf_bench_score` / `sf_canary`），
+  评估智能体照旧清单操作会去触发巡检/组卷/出分/判据集升版并吃 403——改为列全，并点明
+  “巡检/冻结/出分/升版属人专属，只读结果不触发动作”。
+- **参数命名写进提示词**：`project / scenario / demand / suite / bench / endpoint / section /
+  limit / offset` 固定在骨架第 3 节，并保留“先取目录再单取”的取用顺序。
+- 无新增端点与 MCP 工具（66 / 46 不变）；契约 `friction` 的 `note` 同步 `prompt_sigs`，
+  `docs/api-schema.json` 重导。测试保持 **276**（`test_05` 加指纹分组断言、`test_06` 加指纹形状断言）。
+
 ## v0.31.0
 
 - **支撑内容可归因**：`append_ledger` 给智能体条目盖章 `prompt_role` / `prompt_version` /

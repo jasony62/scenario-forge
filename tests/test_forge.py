@@ -1841,12 +1841,14 @@ class TestFrictionMetrics(unittest.TestCase):
         try:
             now = self._now()
 
-            def ev(mins, run_id, status, pv=None, role=None):
+            def ev(mins, run_id, status, pv=None, role=None, sig=None):
                 e = {"ts": self._iso(now - timedelta(minutes=mins)), "project": proj,
                      "agent_id": "agt-pv", "tool": "sf_stats", "status": status,
                      "run_id": run_id}
                 if pv is not None:
                     e["prompt_version"] = pv
+                if sig is not None:
+                    e["prompt_sig"] = sig
                 if role is not None:
                     e["prompt_role"] = role
                 return e
@@ -1855,8 +1857,8 @@ class TestFrictionMetrics(unittest.TestCase):
             # v3：R12 一条即干净 → 入口误用率 0
             # 无戳：R13 → 落 unknown 组
             self._append_events([
-                ev(90, "R10", "fail", 2, "scene_manage"),
-                ev(80, "R10", "ok", 2, "scene_manage"),
+                ev(90, "R10", "fail", 2, "scene_manage", "aaa111"),
+                ev(80, "R10", "ok", 2, "scene_manage", "aaa111"),
                 ev(70, "R11", "ok", 2, "scene_manage"),
                 ev(60, "R12", "ok", 3, "scene_manage"),
                 ev(50, "R13", "ok"),
@@ -1872,7 +1874,10 @@ class TestFrictionMetrics(unittest.TestCase):
             self.assertEqual(v2["entry_misuse_rate"], 0.5)
             self.assertEqual(v2["first_pass_rate"], 0.5)
             self.assertEqual(v2["error_rate"], round(1 / 3, 4))
+            # 同版本号下换正文（指纹变了）要看得出来
+            self.assertEqual(v2["prompt_sigs"], ["aaa111"])
             v3 = rows[("scene_manage", 3)]
+            self.assertEqual(v3["prompt_sigs"], [])
             self.assertEqual(v3["entry_misuse_rate"], 0.0)
             self.assertEqual(v3["first_pass_rate"], 1.0)
             unknown = rows[(None, None)]
@@ -1900,6 +1905,8 @@ class TestFrictionMetrics(unittest.TestCase):
             self.assertEqual(entry["prompt_role"], "scene_manage")
             self.assertEqual(entry["prompt_version"], 0)
             self.assertEqual(entry["prompt_source"], "default")
+            # 内容指纹：12 位十六进制，正文变则指纹变
+            self.assertRegex(entry["prompt_sig"] or "", r"^[0-9a-f]{12}$")
 
             # 项目级覆盖后，同一角色的新条目记覆盖版本
             self.assertEqual(PR.save_prompt("scene_manage", proj, "# 覆盖版\n先读目录再取单条。",

@@ -23,6 +23,7 @@
 """
 
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -689,6 +690,9 @@ class Handler(BaseHTTPRequestHandler):
                 ev["prompt_role"] = info.get("role")
                 ev["prompt_version"] = info.get("version")
                 ev["prompt_source"] = info.get("source")
+                _md = info.get("md") or ""
+                ev["prompt_sig"] = (
+                    hashlib.sha256(_md.encode("utf-8")).hexdigest()[:12] if _md else None)
             except Exception:
                 pass
         return ev
