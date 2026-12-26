@@ -135,8 +135,9 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.ERROR_CODES["NOT_FOUND"]["http"], 404)
         self.assertEqual(C.ERROR_CODES["CONFLICT"]["http"], 409)
 
-    def test_proposal_ops_cover_all_seven(self):
-        self.assertEqual(len(C.PROPOSAL_OPS), 7)
+    def test_proposal_ops_cover_all_eight(self):
+        # v0.33.0：converge（收敛建议入审批）成为第 8 种提案 op
+        self.assertEqual(len(C.PROPOSAL_OPS), 8)
         for op, spec in C.PROPOSAL_OPS.items():
             self.assertIn("approval", spec, op)
             self.assertIn("required", spec, op)
@@ -349,7 +350,7 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.describe(endpoint="bench-freeze")["endpoint"]["id"],
                          "bench-freeze")
         # 版本纪律与预算约束
-        self.assertEqual(C.VERSION, "0.32.0")
+        self.assertEqual(C.VERSION, "0.33.0")
         default = C.describe()
         self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
 

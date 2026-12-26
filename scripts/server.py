@@ -1410,6 +1410,10 @@ class Handler(BaseHTTPRequestHandler):
                                  {"missing": [k for k in ("bench", "run_id")
                                               if not payload.get(k)]})
             args = pa + ["bench-run", "--bench", str(bench), "--run-id", str(run_id)]
+            if payload.get("candidate") not in (None, ""):
+                if not isinstance(payload["candidate"], str):
+                    return self._err("VALIDATION", "candidate 须为字符串")
+                args += ["--candidate", payload["candidate"]]
             if payload.get("repeat") not in (None, ""):
                 args += ["--repeat", str(payload["repeat"])]
             return self._send(*self._forge(args))

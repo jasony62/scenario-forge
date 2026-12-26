@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.32.0"
+VERSION = "0.33.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -251,6 +251,26 @@ PROPOSAL_OPS = {
             "scenario_id": _s("源场景编号", example="SC-009"),
             "target_scenario_id": _s("目标场景编号（不能与源相同）", example="SC-011"),
         },
+    },
+    "converge": {
+        "summary": "收敛建议落成决策：把 bench-trend 的判定转成待人批准的守护状态（只写 gate，不碰活库）",
+        "approval": "human（不进规则白名单；项目策略需显式开启该 op）",
+        "required": ["bench", "mode", "basis"],
+        "optional": ["strategy_version", "proposed_by", "reason", "client_ref"],
+        "example": {"op": "converge", "bench": "BENCH-006", "mode": "guarded",
+                    "strategy_version": "v3",
+                    "basis": "最近 3 版极差 0.05 ≤ eps 0.10，窗口内无 F1",
+                    "reason": "收敛后转守护，按变更事件唤醒"},
+        "fields": {
+            "bench": _s("标尺卷编号，须在活项目 bench/ 中存在", example="BENCH-006"),
+            "mode": {"type": "string", "required": True,
+                     "desc": "guarded=转守护 / training=继续训练",
+                     "enum": ["guarded", "training"]},
+            "basis": _s("依据，须引用 trend 的收敛窗口/极差/唤醒事件"),
+            "strategy_version": _s("本次判定针对的策略版本（可选）"),
+        },
+        "note": "批准后只写 projects/<项目>/bench/<卷>.gate.json 与台账 converge_decided，"
+                "不改场景/画像/判据——门控扩到「这版资产够不够好」，但活库写入入口不增加",
     },
     "deprecate": {
         "summary": "软淘汰（状态置 deprecated，保留可查）",
@@ -712,8 +732,9 @@ AGENT_ADMIN_ENDPOINTS = [
                           "eps": {"type": "number", "required": False,
                                   "desc": "收敛容差，默认 0.10（与方差门同阈值）"}}},
      "returns": ["ok", "project", "bench_id", "bench_ref", "manifest_file", "pass_line",
-                 "scores_file", "versions", "window", "eps", "series", "convergence",
-                 "wake_events", "recommendation"],
+                 "scores_file", "versions", "window", "eps", "series", "by_candidate",
+                 "candidate_comparisons", "convergence", "wake_events", "gate",
+                 "gate_alignment", "recommendation"],
      "errors": ["NOT_FOUND", "VALIDATION"],
      "note": "只读：scores.jsonl 与报告是唯一事实源，不写分数/标尺卷/状态文件。"
              "管理员专属（控制台/本机 CLI）；智能体令牌 403 FORBIDDEN_SCOPE；"
@@ -786,10 +807,14 @@ AGENT_ADMIN_ENDPOINTS = [
                                       "desc": "bench 的别名"},
                          "run_id": {"type": "string", "required": True,
                                     "desc": "本次基准运行标识"},
+                         "candidate": {"type": "string", "required": False,
+                                       "desc": "考生标识（谁在应考，≤40 字符；缺省取智能体身份）。"
+                                               "隔离由外置执行者保证：不同考生用不同令牌与不同 run_id 前缀，"
+                                               "系统只记录并按 (版本, 考生) 分组比较"},
                          "repeat": {"type": "integer", "required": False,
                                     "desc": "重复序号（默认 1；同策略两跑可用不同 suite_id 或 repeat 区分）"}}},
      "returns": ["ok", "project", "suite_id", "snapshot_project", "snapshot_dir",
-                 "snapshot_path", "bench_ref", "bench_id", "run_id", "repeat",
+                 "snapshot_path", "bench_ref", "bench_id", "run_id", "candidate", "repeat",
                  "members", "member_count", "build_mode", "suite_file", "manifest_file",
                  "members_hash", "ledgered"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"],

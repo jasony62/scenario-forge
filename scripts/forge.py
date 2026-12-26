@@ -59,7 +59,9 @@ REQUIRED_FIELDS = ["id", "persona_anchor", "task", "expected_outcome",
                    "failure_modes", "acceptance_ref", "status"]
 SCENARIO_STATUSES = ["candidate", "active", "covered", "deprecated"]
 PR_OPS = ["new_scenario", "append_failure_mode", "update_scenario",
-          "delete_scenario", "status_change", "merge", "deprecate"]
+          "delete_scenario", "status_change", "merge", "deprecate",
+          # v0.33.0：收敛建议也走提案，门控对象从"资产该不该进库"扩到"这版资产够不够好"
+          "converge"]
 # update_scenario 允许修改的字段（id/status 不可改：id 永不复用，状态走 status_change）
 UPDATABLE_FIELDS = ["task", "expected_outcome", "failure_modes",
                     "acceptance_ref", "persona_anchor", "task_axis", "thresholds"]
@@ -740,6 +742,35 @@ def cmd_propose(proj, args):
             "proposed_by": payload.get("proposed_by", "agent"),
             "scenario_id": sid,
             "changes": changes,
+            "status": "pending",
+            "reason": payload.get("reason", ""),
+        }
+    elif op == "converge":
+        # 收敛建议：把 bench-trend 的判定变成一条待人批准的提案；批准只写守护状态，
+        # 不碰活库场景/画像/判据（活库写入仍只有人批准与项目授权自动两条路）。
+        bench_id = str(payload.get("bench") or payload.get("bench_id") or "").strip()
+        if not bench_id:
+            die("converge 需要 bench（标尺卷编号）", "MISSING_FIELD", {"missing": ["bench"]})
+        manifest_path = paths.project_bench_dir(proj.name) / f"{bench_id}.json"
+        if not manifest_path.is_file():
+            die(f"标尺卷 {bench_id} 不存在", "NOT_FOUND", {"bench": bench_id})
+        mode = str(payload.get("mode") or "").strip()
+        if mode not in ("guarded", "training"):
+            die("converge 的 mode 须为 guarded（转守护）或 training（继续训练）",
+                "VALIDATION", {"field": "mode", "value": mode})
+        basis = str(payload.get("basis") or "").strip()
+        if not basis:
+            die("converge 需要 basis（依据：收敛窗口/极差/唤醒事件，引用 trend 输出）",
+                "MISSING_FIELD", {"missing": ["basis"]})
+        pr = {
+            "pr_id": next_pr_id(proj),
+            "op": op,
+            "proposed_at": now_iso(),
+            "proposed_by": payload.get("proposed_by", "agent"),
+            "bench": bench_id,
+            "mode": mode,
+            "basis": basis,
+            "strategy_version": str(payload.get("strategy_version") or "").strip() or None,
             "status": "pending",
             "reason": payload.get("reason", ""),
         }
@@ -2003,6 +2034,36 @@ def apply_proposal(proj, pr, approval="human"):
                                   "reason": pr.get("reason", ""),
                                   "evidence_ref": pr.get("evidence_ref", ""),
                                   "pr_id": pr["pr_id"], "approval": approval})
+    elif op == "converge":
+        bench_id = str(pr.get("bench") or "").strip()
+        manifest_path = paths.project_bench_dir(proj.name) / f"{bench_id}.json"
+        if not manifest_path.is_file():
+            die(f"标尺卷 {bench_id} 不存在", "NOT_FOUND", {"bench": bench_id})
+        gate_file = paths.project_bench_dir(proj.name) / f"{bench_id}.gate.json"
+        prev = {}
+        if gate_file.is_file():
+            try:
+                prev = load_json(gate_file) or {}
+            except (OSError, json.JSONDecodeError):
+                prev = {}
+        gate = {
+            "bench_ref": bench_id,
+            "mode": pr.get("mode"),
+            "strategy_version": pr.get("strategy_version"),
+            "basis": pr.get("basis", ""),
+            "decided_at": now_iso(),
+            "decided_by": approval,
+            "pr_id": pr.get("pr_id"),
+            "previous": {k: prev.get(k) for k in ("mode", "strategy_version", "decided_at")}
+            if prev else None,
+        }
+        dump_json(gate_file, gate)
+        ev = append_ledger(proj, {"ts": now_iso(), "op": "converge_decided",
+                                  "bench_ref": bench_id,
+                                  "mode": gate["mode"],
+                                  "strategy_version": gate["strategy_version"],
+                                  "reason": pr.get("basis", ""),
+                                  "pr_id": pr.get("pr_id"), "approval": approval})
     elif op == "merge":
         sid = pr["scenario_id"]
         target = pr["target_scenario_id"]
@@ -3806,6 +3867,30 @@ def _bench_snapshot_verify(bench_id, manifest):
     return snapshot, snapshot_project, actual
 
 
+CANDIDATE_MAX = 40
+
+
+def _parse_candidate(raw):
+    """考生标识（谁在应考）：取值只做轻校验——去空白、限长、禁控制字符。
+
+    系统不提供执行沙箱：隔离靠外置执行者给不同考生分配不同智能体令牌，
+    系统只负责把 candidate 记进场景集与成绩行，并按 (版本, 考生) 分组比较。
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        die("candidate 须为字符串", "VALIDATION", {"field": "candidate", "value": raw})
+    text = str(raw).strip()
+    if not text:
+        return None
+    if len(text) > CANDIDATE_MAX:
+        die(f"candidate 过长（≤{CANDIDATE_MAX} 字符）", "VALIDATION",
+            {"field": "candidate", "length": len(text)})
+    if any(ch in text for ch in "\t\r\n\0"):
+        die("candidate 不许含控制字符", "VALIDATION", {"field": "candidate"})
+    return text
+
+
 def _parse_bench_repeat(raw, default=1):
     if raw is None or raw == "":
         return default
@@ -3866,6 +3951,7 @@ def cmd_bench_run(proj, args):
         die("bench-run 需要 --run-id（本次基准运行标识）", "MISSING_FIELD",
             {"missing": ["run_id"]})
     repeat = _parse_bench_repeat(getattr(args, "repeat", ""), 1)
+    candidate = _parse_candidate(getattr(args, "candidate", ""))
     members = list(manifest["members"])
     member_rows = []
     for sid in members:
@@ -3896,6 +3982,7 @@ def cmd_bench_run(proj, args):
         "bench_ref": bench_id,
         "bench_run_id": run_id,
         "bench_repeat": repeat,
+        "candidate": candidate,
         "snapshot_project": snapshot_project,
         "bench_members_hash": manifest["members_hash"],
         "fingerprint": fp,
@@ -3912,6 +3999,7 @@ def cmd_bench_run(proj, args):
         "bench_ref": bench_id,
         "bench_id": bench_id,
         "run_id": run_id,
+        "candidate": candidate,
         "repeat": repeat,
         "members": members,
         "member_count": len(members),
@@ -3990,6 +4078,7 @@ def _bench_score_key(row):
         str(row.get("agent_id") or ""),
         str(row.get("suite_id") or ""),
         repeat,
+        str(row.get("candidate") or ""),
     )
 
 
@@ -4178,6 +4267,7 @@ def cmd_bench_score(proj, args):
         "agent_id": agent_id,
         "suite_id": suite_id,
         "repeat": repeat,
+        "candidate": suite.get("candidate") or agent_id,
         "mean_total": mean_total,
         "pass_rate": pass_rate,
         "f1_count": f1_count,
@@ -4220,11 +4310,70 @@ def cmd_bench_score(proj, args):
         "fallback_via_cli": bool(not duplicate and fallback_used),
     }
     for k in ("run_at", "bench_ref", "strategy_version", "agent_id", "suite_id",
-              "repeat", "mean_total", "pass_rate", "f1_count", "by_dimension", "via"):
+              "repeat", "candidate", "mean_total", "pass_rate", "f1_count",
+              "by_dimension", "via"):
         if k in row_out:
             out[k] = row_out[k]
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return actual_hash
+
+
+def _bench_candidate_series(proj, bench_id):
+    """按 (strategy_version, candidate) 分组给出考生级成绩，并做同版本跨考生对照。
+
+    考生=外置执行者自报的 candidate（bench-run 写入场景集，出分时落到成绩行）；
+    缺省用 agent_id 兜底。同一版本下出现 ≥2 个考生时给出 mean_total 差值，
+    用于判断"这版资产是不是只对这一种考生有效"。
+    """
+    rows = [r for r in _load_bench_score_rows(paths.bench_scores_file(proj.name, bench_id))
+            if str(r.get("bench_ref") or "") == bench_id]
+    buckets = {}
+    for r in rows:
+        sv = str(r.get("strategy_version") or "").strip()
+        cand = str(r.get("candidate") or r.get("agent_id") or "").strip() or "-"
+        if not sv:
+            continue
+        b = buckets.setdefault((sv, cand), {"totals": [], "pass_rates": [], "suites": [],
+                                           "f1": 0})
+        if isinstance(r.get("mean_total"), (int, float)):
+            b["totals"].append(float(r["mean_total"]))
+        if isinstance(r.get("pass_rate"), (int, float)):
+            b["pass_rates"].append(float(r["pass_rate"]))
+        if r.get("suite_id"):
+            b["suites"].append(str(r["suite_id"]))
+        b["f1"] += int(r.get("f1_count") or 0)
+    out = []
+    for (sv, cand), b in sorted(buckets.items()):
+        out.append({
+            "strategy_version": sv, "candidate": cand,
+            "runs": len(b["totals"]),
+            "mean_total": (round(sum(b["totals"]) / len(b["totals"]), 2)
+                           if b["totals"] else None),
+            "pass_rate": (round(sum(b["pass_rates"]) / len(b["pass_rates"]), 4)
+                          if b["pass_rates"] else None),
+            "f1_count": b["f1"],
+            "suite_ids": b["suites"],
+        })
+    comparisons = []
+    for sv in sorted({r["strategy_version"] for r in out}):
+        peers = [r for r in out if r["strategy_version"] == sv
+                 and isinstance(r["mean_total"], (int, float))]
+        if len(peers) >= 2:
+            vals = [r["mean_total"] for r in peers]
+            comparisons.append({
+                "strategy_version": sv,
+                "candidates": [r["candidate"] for r in peers],
+                "spread": round(max(vals) - min(vals), 2),
+                "best": max(peers, key=lambda r: r["mean_total"])["candidate"],
+                "worst": min(peers, key=lambda r: r["mean_total"])["candidate"],
+                "single_candidate": False,
+            })
+        elif len(peers) == 1:
+            comparisons.append({"strategy_version": sv,
+                                "candidates": [peers[0]["candidate"]],
+                                "spread": None, "best": peers[0]["candidate"],
+                                "worst": peers[0]["candidate"], "single_candidate": True})
+    return out, comparisons
 
 
 def _bench_version_series(proj, bench_id):
@@ -4289,6 +4438,7 @@ def cmd_bench_trend(proj, args):
     except (TypeError, ValueError):
         die("eps 须为数字", "VALIDATION")
     series = _bench_version_series(proj, bench_id)
+    by_candidate, candidate_comparisons = _bench_candidate_series(proj, bench_id)
 
     wake_events = []
     # ① 缺陷模式跨版本命中：同一场景在 ≥2 个版本都吃到 F1/F2
@@ -4330,6 +4480,13 @@ def cmd_bench_trend(proj, args):
         vals = [s["mean_total"] for s in tail]
         spread = round(max(vals) - min(vals), 2)
         converged = spread <= eps and sum(s["f1_count"] for s in tail) == 0
+    gate_file = paths.project_bench_dir(proj.name) / f"{bench_id}.gate.json"
+    gate = None
+    if gate_file.is_file():
+        try:
+            gate = load_json(gate_file)
+        except (OSError, json.JSONDecodeError):
+            gate = None
     blocking = [e for e in wake_events if e["type"] in ("defect_recur", "score_regression")]
     mode = "guarded" if (converged and not blocking) else "training"
     reasons = []
@@ -4349,10 +4506,21 @@ def cmd_bench_trend(proj, args):
         "scores_file": str(paths.bench_scores_file(proj.name, bench_id)),
         "versions": len(series), "window": window, "eps": eps,
         "series": series,
+        "by_candidate": by_candidate,
+        "candidate_comparisons": candidate_comparisons,
         "convergence": {"converged": converged, "spread": spread,
                         "window_versions": [s["strategy_version"] for s in tail],
                         "f1_in_window": sum(s["f1_count"] for s in tail)},
         "wake_events": wake_events,
+        "gate": gate,
+        "gate_alignment": (None if gate is None else {
+            "decided": gate.get("mode"),
+            "suggested": mode,
+            "aligned": gate.get("mode") == mode,
+            "decided_at": gate.get("decided_at"),
+            "decided_by": gate.get("decided_by"),
+            "pr_id": gate.get("pr_id"),
+        }),
         "recommendation": {"mode": mode, "reasons": reasons,
                            "note": "建议值不改系统状态：转守护由人确认后改审批策略/巡检节奏"},
     }, ensure_ascii=False, indent=2))
@@ -4968,6 +5136,9 @@ def main():
                    help="标尺卷编号（如 BENCH-001；活项目 bench/ 清单）")
     p.add_argument("--run-id", dest="run_id", default="", help="本次基准运行标识")
     p.add_argument("--repeat", default="", help="重复序号（默认 1）")
+    p.add_argument("--candidate", default="",
+                   help="考生标识（谁在应考，≤40 字符；缺省取智能体身份）。"
+                        "隔离须由外置执行者保证：不同考生用不同令牌与不同 run_id 前缀")
     p.set_defaults(func=cmd_bench_run)
 
     p = sub.add_parser("bench-score",

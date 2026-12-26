@@ -1,5 +1,5 @@
 {
-  "version": "0.32.0",
+  "version": "0.33.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -503,6 +503,57 @@
         }
       }
     },
+    "converge": {
+      "summary": "收敛建议落成决策：把 bench-trend 的判定转成待人批准的守护状态（只写 gate，不碰活库）",
+      "approval": "human（不进规则白名单；项目策略需显式开启该 op）",
+      "required": [
+        "bench",
+        "mode",
+        "basis"
+      ],
+      "optional": [
+        "strategy_version",
+        "proposed_by",
+        "reason",
+        "client_ref"
+      ],
+      "example": {
+        "op": "converge",
+        "bench": "BENCH-006",
+        "mode": "guarded",
+        "strategy_version": "v3",
+        "basis": "最近 3 版极差 0.05 ≤ eps 0.10，窗口内无 F1",
+        "reason": "收敛后转守护，按变更事件唤醒"
+      },
+      "fields": {
+        "bench": {
+          "type": "string",
+          "required": true,
+          "desc": "标尺卷编号，须在活项目 bench/ 中存在",
+          "example": "BENCH-006"
+        },
+        "mode": {
+          "type": "string",
+          "required": true,
+          "desc": "guarded=转守护 / training=继续训练",
+          "enum": [
+            "guarded",
+            "training"
+          ]
+        },
+        "basis": {
+          "type": "string",
+          "required": true,
+          "desc": "依据，须引用 trend 的收敛窗口/极差/唤醒事件"
+        },
+        "strategy_version": {
+          "type": "string",
+          "required": true,
+          "desc": "本次判定针对的策略版本（可选）"
+        }
+      },
+      "note": "批准后只写 projects/<项目>/bench/<卷>.gate.json 与台账 converge_decided，不改场景/画像/判据——门控扩到「这版资产够不够好」，但活库写入入口不增加"
+    },
     "deprecate": {
       "summary": "软淘汰（状态置 deprecated，保留可查）",
       "approval": "human",
@@ -531,7 +582,7 @@
     }
   },
   "capabilities": {
-    "version": "0.32.0",
+    "version": "0.33.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -3043,8 +3094,12 @@
         "window",
         "eps",
         "series",
+        "by_candidate",
+        "candidate_comparisons",
         "convergence",
         "wake_events",
+        "gate",
+        "gate_alignment",
         "recommendation"
       ],
       "errors": [
@@ -3231,6 +3286,11 @@
             "required": true,
             "desc": "本次基准运行标识"
           },
+          "candidate": {
+            "type": "string",
+            "required": false,
+            "desc": "考生标识（谁在应考，≤40 字符；缺省取智能体身份）。隔离由外置执行者保证：不同考生用不同令牌与不同 run_id 前缀，系统只记录并按 (版本, 考生) 分组比较"
+          },
           "repeat": {
             "type": "integer",
             "required": false,
@@ -3248,6 +3308,7 @@
         "bench_ref",
         "bench_id",
         "run_id",
+        "candidate",
         "repeat",
         "members",
         "member_count",
@@ -3355,7 +3416,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.32.0",
+      "version": "0.33.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -7198,8 +7259,12 @@
                       "window",
                       "eps",
                       "series",
+                      "by_candidate",
+                      "candidate_comparisons",
                       "convergence",
                       "wake_events",
+                      "gate",
+                      "gate_alignment",
                       "recommendation"
                     ]
                   }
@@ -7520,6 +7585,7 @@
                       "bench_ref",
                       "bench_id",
                       "run_id",
+                      "candidate",
                       "repeat",
                       "members",
                       "member_count",
@@ -7568,6 +7634,10 @@
                     "run_id": {
                       "type": "string",
                       "description": "本次基准运行标识"
+                    },
+                    "candidate": {
+                      "type": "string",
+                      "description": "考生标识（谁在应考，≤40 字符；缺省取智能体身份）。隔离由外置执行者保证：不同考生用不同令牌与不同 run_id 前缀，系统只记录并按 (版本, 考生) 分组比较"
                     },
                     "repeat": {
                       "type": "integer",
@@ -7785,7 +7855,7 @@
         }
       }
     },
-    "x-sf-version": "0.32.0",
+    "x-sf-version": "0.33.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -8287,6 +8357,57 @@
           }
         }
       },
+      "converge": {
+        "summary": "收敛建议落成决策：把 bench-trend 的判定转成待人批准的守护状态（只写 gate，不碰活库）",
+        "approval": "human（不进规则白名单；项目策略需显式开启该 op）",
+        "required": [
+          "bench",
+          "mode",
+          "basis"
+        ],
+        "optional": [
+          "strategy_version",
+          "proposed_by",
+          "reason",
+          "client_ref"
+        ],
+        "example": {
+          "op": "converge",
+          "bench": "BENCH-006",
+          "mode": "guarded",
+          "strategy_version": "v3",
+          "basis": "最近 3 版极差 0.05 ≤ eps 0.10，窗口内无 F1",
+          "reason": "收敛后转守护，按变更事件唤醒"
+        },
+        "fields": {
+          "bench": {
+            "type": "string",
+            "required": true,
+            "desc": "标尺卷编号，须在活项目 bench/ 中存在",
+            "example": "BENCH-006"
+          },
+          "mode": {
+            "type": "string",
+            "required": true,
+            "desc": "guarded=转守护 / training=继续训练",
+            "enum": [
+              "guarded",
+              "training"
+            ]
+          },
+          "basis": {
+            "type": "string",
+            "required": true,
+            "desc": "依据，须引用 trend 的收敛窗口/极差/唤醒事件"
+          },
+          "strategy_version": {
+            "type": "string",
+            "required": true,
+            "desc": "本次判定针对的策略版本（可选）"
+          }
+        },
+        "note": "批准后只写 projects/<项目>/bench/<卷>.gate.json 与台账 converge_decided，不改场景/画像/判据——门控扩到「这版资产够不够好」，但活库写入入口不增加"
+      },
       "deprecate": {
         "summary": "软淘汰（状态置 deprecated，保留可查）",
         "approval": "human",
@@ -8601,6 +8722,65 @@
           "type": "object",
           "properties": {
             "op": {
+              "const": "converge",
+              "type": "string"
+            },
+            "proposed_by": {
+              "type": "string",
+              "description": "提交者标识（智能体名/人）",
+              "examples": [
+                "scenario-agent"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "description": "提案理由（审核可见）"
+            },
+            "client_ref": {
+              "type": "string",
+              "description": "客户端幂等键：同键重复提交返回已有提案",
+              "examples": [
+                "run-20261222-01"
+              ]
+            },
+            "bench": {
+              "type": "string",
+              "description": "标尺卷编号，须在活项目 bench/ 中存在",
+              "examples": [
+                "BENCH-006"
+              ]
+            },
+            "mode": {
+              "type": "string",
+              "description": "guarded=转守护 / training=继续训练",
+              "enum": [
+                "guarded",
+                "training"
+              ]
+            },
+            "basis": {
+              "type": "string",
+              "description": "依据，须引用 trend 的收敛窗口/极差/唤醒事件"
+            },
+            "strategy_version": {
+              "type": "string",
+              "description": "本次判定针对的策略版本（可选）"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "bench",
+            "mode",
+            "basis"
+          ],
+          "title": "converge",
+          "description": "收敛建议落成决策：把 bench-trend 的判定转成待人批准的守护状态（只写 gate，不碰活库）；审批要求：human（不进规则白名单；项目策略需显式开启该 op）"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
               "const": "deprecate",
               "type": "string"
             },
@@ -8645,7 +8825,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.32.0",
+      "version": "0.33.0",
       "contract_version": "1.0",
       "matrix": [
         {

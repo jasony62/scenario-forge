@@ -3257,6 +3257,163 @@ class TestMachineInvariants(ForgeTestBase):
             rp.write_text(keep, encoding="utf-8")
 
 
+class TestBenchCandidateAndGate(unittest.TestCase):
+    """v0.33.0：考生维度（candidate）与收敛建议入审批（converge op + gate 文件）。"""
+
+    PROJECT = "unittest-benchcand"
+    PDIR = DATA_ROOT / PROJECT
+    BENCH = "BENCH-001"
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        if cls.PDIR.exists():
+            shutil.rmtree(cls.PDIR)
+        benches = DATA_ROOT / "_benches"
+        if benches.is_dir():
+            for p in benches.glob(f"BENCH-*-{cls.PROJECT}"):
+                shutil.rmtree(p, ignore_errors=True)
+        rc, _, err = run("new-project", "--name", cls.PROJECT)
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "add-persona",
+                         "--name", "考生维度画像", "--anchor", "v0.33 测试")
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "set-grid", "--tasks", "T1:核心:5")
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "init-rubric", "--version", "rubric-v1")
+        assert rc == 0, err
+        for sid in ("SC-911", "SC-912"):
+            rc, out, err = run("--project", cls.PROJECT, "propose", "--json", json.dumps({
+                "op": "new_scenario", "proposed_by": "unittest-cand",
+                "scenario": {"id": sid, "persona_anchor": "P-001",
+                             "task": f"考生维度场景 {sid}", "expected_outcome": "可判定",
+                             "failure_modes": ["保存后刷新丢失草稿"],
+                             "acceptance_ref": "rubric-v1#D1", "status": "active",
+                             "task_axis": "T1"}}, ensure_ascii=False))
+            assert rc == 0, err
+            rc, _, err = run("--project", cls.PROJECT, "approve", "--pr", out["pr_id"])
+            assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "bench-freeze",
+                         "--bench-id", cls.BENCH, "--members", "SC-911,SC-912",
+                         "--rubric-ref", "rubric-v1", "--pass-line", "4.0",
+                         "--note", "v0.33 考生维度")
+        assert rc == 0, err
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.PDIR, ignore_errors=True)
+        benches = DATA_ROOT / "_benches"
+        if benches.is_dir():
+            for p in benches.glob(f"BENCH-*-{cls.PROJECT}"):
+                shutil.rmtree(p, ignore_errors=True)
+
+    @staticmethod
+    def sferr(err):
+        for line in err.splitlines():
+            if line.startswith("[SFERR]"):
+                return json.loads(line[len("[SFERR]"):])
+        raise AssertionError(f"缺少 [SFERR] 行: {err}")
+
+    def _scenario_snapshot(self):
+        return {p.name: p.read_bytes() for p in sorted((self.PDIR / "scenarios").glob("*.json"))}
+
+    def _run_and_score(self, candidate, agent_id, totals, sv="sv-cand"):
+        rc, out, err = run("--project", self.PROJECT, "bench-run",
+                           "--bench", self.BENCH, "--run-id", f"RUN-{candidate}",
+                           "--candidate", candidate)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["candidate"], candidate)
+        suite = out["suite_id"]
+        doc = json.loads((self.PDIR / "suites" / f"{suite}.json").read_text(encoding="utf-8"))
+        self.assertEqual(doc["candidate"], candidate)
+        rc, _, err = run("--project", self.PROJECT, "derive", "--suite", suite)
+        self.assertEqual(rc, 0, err)
+        dm = f"DM-{suite}"
+        for _ in range(2):
+            rc, _, err = run("--project", self.PROJECT, "demand-status",
+                             "--demand", dm, "--actor", "dev-agent")
+            self.assertEqual(rc, 0, err)
+        evals = [{"scenario_id": sid, "scores": {"D1": 4, "D2": 4, "D3": 4, "D4": 4, "D5": 4},
+                  "total": total, "failure_levels": [], "summary": "通过"}
+                 for sid, total in zip(("SC-911", "SC-912"), totals)]
+        ctx = {"actor_type": "agent", "actor_id": agent_id, "actor_name": agent_id,
+               "via": "mcp", "strategy_version": sv}
+        rc, _, err = run("--project", self.PROJECT, "report", "--demand", dm,
+                         "--evidence", json.dumps({"scenario_evals": evals}, ensure_ascii=False),
+                         env={"SF_ACTOR_JSON": json.dumps(ctx, ensure_ascii=False)})
+        self.assertEqual(rc, 0, err)
+        rc, score, err = run("--project", self.PROJECT, "bench-score",
+                             "--bench", self.BENCH, "--suite", suite)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(score["row"]["candidate"], candidate)
+        return suite, score["row"]
+
+    def test_01_candidate_isolation_and_comparison(self):
+        live_before = self._scenario_snapshot()
+        _s1, row_a = self._run_and_score("cand-a", "agt-cand-a", (4.8, 4.8))
+        _s2, row_b = self._run_and_score("cand-b", "agt-cand-b", (4.0, 4.0))
+        self.assertEqual((row_a["candidate"], row_b["candidate"]), ("cand-a", "cand-b"))
+        # 同版本两个考生：同名同分数也不算重复（candidate 进唯一键）
+        self.assertNotEqual(row_a["suite_id"], row_b["suite_id"])
+
+        rc, trend, err = run("--project", self.PROJECT, "bench-trend",
+                             "--bench", self.BENCH)
+        self.assertEqual(rc, 0, err)
+        peers = {(r["strategy_version"], r["candidate"]): r for r in trend["by_candidate"]}
+        self.assertEqual(peers[("sv-cand", "cand-a")]["mean_total"], 4.8)
+        self.assertEqual(peers[("sv-cand", "cand-b")]["mean_total"], 4.0)
+        comp = {c["strategy_version"]: c for c in trend["candidate_comparisons"]}["sv-cand"]
+        self.assertFalse(comp["single_candidate"])
+        self.assertEqual(comp["spread"], 0.8)
+        self.assertEqual((comp["best"], comp["worst"]), ("cand-a", "cand-b"))
+        # 只读：不改活库场景
+        self.assertEqual(self._scenario_snapshot(), live_before)
+
+    def test_02_converge_goes_through_approval(self):
+        live_before = self._scenario_snapshot()
+        payload = {"op": "converge", "bench": self.BENCH, "mode": "guarded",
+                   "strategy_version": "sv-cand",
+                   "basis": "最近 1 个版本极差 0.0 ≤ eps 0.10，窗口内无 F1",
+                   "proposed_by": "eval-agent"}
+        rc, pr, err = run("--project", self.PROJECT, "propose", "--json",
+                          json.dumps(payload, ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(pr["status"], "pending")     # 不进规则白名单，必须人批
+        self.assertEqual(pr["approval_required"], "human")
+        gate_file = self.PDIR / "bench" / f"{self.BENCH}.gate.json"
+        self.assertFalse(gate_file.exists())          # 未批准不生效
+
+        rc, appr, err = run("--project", self.PROJECT, "approve", "--pr", pr["pr_id"])
+        self.assertEqual(rc, 0, err)
+        gate = json.loads(gate_file.read_text(encoding="utf-8"))
+        self.assertEqual((gate["bench_ref"], gate["mode"]), (self.BENCH, "guarded"))
+        self.assertEqual(gate["decided_by"], "human")
+        self.assertEqual(gate["decided_at"] and True, True)
+
+        rc, trend, err = run("--project", self.PROJECT, "bench-trend", "--bench", self.BENCH)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(trend["gate"]["mode"], "guarded")
+        self.assertEqual(trend["gate_alignment"]["decided"], "guarded")
+        self.assertIn("aligned", trend["gate_alignment"])
+        # 门控扩到"资产够不够好"，但活库业务文件一字未动
+        self.assertEqual(self._scenario_snapshot(), live_before)
+
+    def test_03_converge_rejects_bad_payload(self):
+        for bad, code in (
+            ({"op": "converge", "mode": "guarded", "basis": "x"}, "MISSING_FIELD"),
+            ({"op": "converge", "bench": "BENCH-999", "mode": "guarded", "basis": "x"},
+             "NOT_FOUND"),
+            ({"op": "converge", "bench": self.BENCH, "mode": "sleep", "basis": "x"},
+             "VALIDATION"),
+            ({"op": "converge", "bench": self.BENCH, "mode": "guarded"}, "MISSING_FIELD"),
+        ):
+            rc, _, err = run("--project", self.PROJECT, "propose", "--json",
+                             json.dumps(bad, ensure_ascii=False))
+            self.assertNotEqual(rc, 0, bad)
+            self.assertEqual(self.sferr(err)["code"], code, bad)
+
+
 def cleanup_test_project():
     run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
 
