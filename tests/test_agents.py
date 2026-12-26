@@ -40,8 +40,28 @@ import _env  # noqa: E402  数据根隔离
 DATA_ROOT = _env.isolate("agents")
 AGENTS_FILE = DATA_ROOT / "_agents.json"
 EVENTS_FILE = DATA_ROOT / "_agent_events.jsonl"
+EVENTS_DIR = DATA_ROOT / "_events"
 PROMPTS_FILE = DATA_ROOT / "_agent_prompts.json"
 RUNS_FILE = DATA_ROOT / "_runs.json"
+
+
+def event_files():
+    """旧版轮转日志 + 按日归档（读侧兼容全部来源）。"""
+    files = [EVENTS_FILE, Path(str(EVENTS_FILE) + ".1")]
+    if EVENTS_DIR.is_dir():
+        files.extend(sorted(EVENTS_DIR.glob("*.jsonl")))
+    return files
+
+
+def read_events():
+    out = []
+    for f in event_files():
+        if not f.exists():
+            continue
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                out.append(json.loads(line))
+    return out
 
 EVENT_FIELDS = {"ts", "request_id", "agent_id", "agent_name", "role", "project", "tool",
                 "group", "target", "status", "error_code", "http_status",
@@ -123,10 +143,12 @@ def _cleanup_global_state():
         data["agents"] = [a for a in data["agents"]
                           if not str(a.get("name", "")).startswith("unittest-agt")]
         AGENTS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    if EVENTS_FILE.exists():
-        lines = [l for l in EVENTS_FILE.read_text(encoding="utf-8").splitlines()
+    for f in event_files():
+        if not f.exists():
+            continue
+        lines = [l for l in f.read_text(encoding="utf-8").splitlines()
                  if l.strip() and json.loads(l).get("project") != TEST_PROJECT]
-        EVENTS_FILE.write_text("".join(l + "\n" for l in lines), encoding="utf-8")
+        f.write_text("".join(l + "\n" for l in lines), encoding="utf-8")
     if PROMPTS_FILE.exists():
         store = json.loads(PROMPTS_FILE.read_text(encoding="utf-8"))
         for role_store in store.get("roles", {}).values():
@@ -152,7 +174,7 @@ class TestAgentsBase(unittest.TestCase):
         forge("new-project", "--name", TEST_PROJECT)
         forge("--project", TEST_PROJECT, "add-persona", "--name", "测试画像", "--anchor", "单测")
         forge("--project", TEST_PROJECT, "set-grid", "--tasks", "T1:核心:5")
-        forge("--project", TEST_PROJECT, "init-rubric")
+        forge("--project", TEST_PROJECT, "init-rubric", "--version", "rubric-v1")
         forge("--project", TEST_PROJECT, "propose", "--json", json.dumps({
             "op": "new_scenario", "proposed_by": "unittest",
             "scenario": {"id": "SC-701", "persona_anchor": "P-001", "task": "单测场景",
@@ -249,6 +271,54 @@ class TestAgentsBase(unittest.TestCase):
         self.assertEqual(r["agent"]["role"], "demand_flow")
         self.assertFalse(r["agent"]["role_drift"])
 
+    def test_04_strategy_version_field(self):
+        """strategy_version：可空字符串字段，创建/更新校验，脱敏视图透出，令牌仍只存 hash。"""
+        s, r = post("/api/agents/create", {
+            "name": "unittest-agt-sv", "role": "eval",
+            "scopes": {TEST_PROJECT: ["read", "eval"]}, "strategy_version": "pv-a"})
+        self.assertEqual(s, 200, r)
+        self.assertEqual(r["agent"]["strategy_version"], "pv-a")
+        self.assertNotIn("token_hash", r["agent"])
+        aid = r["agent"]["agent_id"]
+        raw = AGENTS_FILE.read_text(encoding="utf-8")
+        self.assertNotIn(r["token"], raw, "令牌明文不得落盘")
+        rec = [a for a in json.loads(raw)["agents"] if a["agent_id"] == aid][0]
+        self.assertEqual(rec["strategy_version"], "pv-a")
+        self.assertTrue(rec["token_hash"].startswith("sha256:"))
+        # 更新为字符串 / null / 非法类型
+        s, u = post("/api/agents/update", {"agent_id": aid,
+                                           "patch": {"strategy_version": "pv-b"}})
+        self.assertEqual((s, u["agent"]["strategy_version"]), (200, "pv-b"))
+        s, u = post("/api/agents/update", {"agent_id": aid,
+                                           "patch": {"strategy_version": None}})
+        self.assertEqual((s, u["agent"]["strategy_version"]), (200, None))
+        s, bad = post("/api/agents/update", {"agent_id": aid,
+                                             "patch": {"strategy_version": 123}})
+        self.assertEqual((s, bad["error"]["code"]), (400, "VALIDATION"))
+        s, bad = post("/api/agents/create", {
+            "name": "unittest-agt-sv-bad", "role": "eval",
+            "scopes": {TEST_PROJECT: ["read", "eval"]}, "strategy_version": ["x"]})
+        self.assertEqual((s, bad["error"]["code"]), (400, "VALIDATION"))
+        s, j = get("/api/agents?limit=100")
+        row = next(x for x in j["agents"] if x["agent_id"] == aid)
+        self.assertIsNone(row["strategy_version"])
+        self.assertTrue(all("token_hash" not in x for x in j["agents"]))
+
+    def test_05_contract_redlines_unchanged(self):
+        """红线快照：HUMAN_ONLY 工具、角色预设与能力组不被本改造改动。"""
+        self.assertEqual(C.HUMAN_ONLY_TOOLS, {
+            "sf_approve", "sf_reject", "sf_delete_project",
+            "sf_delete_persona", "sf_delete_demand", "sf_set_approval_policy",
+            "sf_init_rubric", "sf_canary", "sf_bench_freeze", "sf_bench_run",
+            "sf_bench_score"})
+        self.assertEqual(set(C.ROLE_PRESETS),
+                         {"scene_manage", "demand_flow", "eval", "custom"})
+        self.assertEqual(C.role_groups("eval"), ["read", "eval"])
+        self.assertEqual(C.role_groups("scene_manage"), ["read", "scenario_edit", "suite"])
+        self.assertEqual(C.role_groups("demand_flow"), ["read", "demand"])
+        self.assertEqual(set(C.TOOL_GROUPS),
+                         {"read", "scenario_edit", "suite", "demand", "eval", "admin"})
+
     # ------------------------------------------------ ③ scope 矩阵
     def test_10_scope_matrix(self):
         r = make_agent("unittest-agt-02", {TEST_PROJECT: ["read"]})
@@ -296,6 +366,14 @@ class TestAgentsBase(unittest.TestCase):
             ("/api/delete-demand", {"project": TEST_PROJECT, "demand_id": "DM-x"}),
             ("/api/delete-persona", {"project": TEST_PROJECT, "persona_id": "P-001"}),
             ("/api/set-approval-policy", {"project": TEST_PROJECT, "mode": "assisted"}),
+            ("/api/init-rubric", {"project": TEST_PROJECT, "version": "rubric-v2",
+                                  "from": "rubric-v1"}),
+            ("/api/canary", {"project": TEST_PROJECT}),
+            ("/api/bench-freeze", {"project": TEST_PROJECT, "bench_id": "BENCH-001"}),
+            ("/api/bench-run", {"project": TEST_PROJECT, "bench": "BENCH-001",
+                                "run_id": "unit"}),
+            ("/api/bench-score", {"project": TEST_PROJECT, "bench": "BENCH-001",
+                                  "suite": "SUITE-x"}),
         ]:
             s, j = post(path, body, headers=bearer(tok))
             self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"), f"{path} 应被人专属硬拦")
@@ -341,8 +419,7 @@ class TestAgentsBase(unittest.TestCase):
         post("/api/propose", {"project": TEST_PROJECT, "op": "status_change",
                               "scenario_id": "SC-701", "new_status": "deprecated"},
              headers=bearer(tok))
-        events = [json.loads(l) for l in
-                  EVENTS_FILE.read_text(encoding="utf-8").splitlines() if l.strip()]
+        events = read_events()
         mine_ok = [e for e in events
                    if e["project"] == TEST_PROJECT and e["status"] == "ok" and e["via"] == "mcp"]
         mine_denied = [e for e in events
@@ -355,25 +432,99 @@ class TestAgentsBase(unittest.TestCase):
             self.assertTrue(e["tool"])
         # 成功调用记 MCP 工具名（sf_list_scenarios）而非路径
         self.assertTrue(any(e["tool"] == "sf_list_scenarios" for e in mine_ok))
+        # 新事件按日归档到 _events/YYYY-MM-DD.jsonl（不再写旧版根文件）
+        self.assertTrue(any(EVENTS_DIR.glob("*.jsonl")), "事件应落入 _events 按日归档")
         # 不记请求正文
-        raw = EVENTS_FILE.read_text(encoding="utf-8")
+        raw = "\n".join(f.read_text(encoding="utf-8") for f in event_files() if f.exists())
         self.assertNotIn("new_status", raw.split("unittest-agt")[-1][:2000] if "unittest-agt" in raw else "")
 
     def test_41_event_rotation_in_process(self):
-        """轮转：超阈值转 .1（进程内直接调 _log_agent_event，注入临时文件）。"""
+        """按日归档切分 + 旧日志兼容 + 180 天惰性清理 + 并发追加（进程内注入临时目录）。"""
         spec = importlib.util.spec_from_file_location("srv_rot", SCRIPTS / "server.py")
         srv = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(srv)
         import tempfile
+        import threading
+        from datetime import datetime, timedelta
         with tempfile.TemporaryDirectory() as td:
-            f = Path(td) / "ev.jsonl"
-            srv.EVENTS_FILE = f
-            srv.EVENTS_ROTATE_BYTES = 64
+            root = Path(td)
+            srv.EVENTS_FILE = root / "_agent_events.jsonl"
+            srv.EVENTS_DIR = root / "_events"
+            srv.EVENTS_MAX_BYTES = 250
+            srv.EVENTS_DAY_MAX_BYTES = 250
+            srv.EVENTS_ROTATE_BYTES = 250
             for i in range(6):
-                srv._log_agent_event({"ts": f"2026-12-24T00:00:0{i}", "agent_id": "x",
-                                      "project": "p", "tool": "t", "status": "ok"})
-            self.assertTrue(f.with_suffix(".jsonl.1").exists(), "超阈值应轮转")
-            self.assertLess(f.stat().st_size, 320)
+                ev = {"ts": f"2026-12-24T00:00:0{i}", "agent_id": "x",
+                      "project": "p", "tool": f"t{i}", "status": "ok"}
+                if i == 0:
+                    ev.update({"section": "endpoints", "endpoint": "propose"})
+                srv._log_agent_event(ev)
+            day_file = srv.paths.events_day_file("2026-12-24", 1, base_dir=srv.EVENTS_DIR)
+            shard2 = srv.paths.events_day_file("2026-12-24", 2, base_dir=srv.EVENTS_DIR)
+            shard3 = srv.paths.events_day_file("2026-12-24", 3, base_dir=srv.EVENTS_DIR)
+            self.assertTrue(day_file.exists(), "主分片应为 YYYY-MM-DD.jsonl")
+            self.assertTrue(shard2.exists() and shard3.exists(), "超阈值应切分 -02/-03")
+            self.assertFalse(day_file.with_suffix(".jsonl.1").exists(), "不再使用旧版 .1 轮转")
+            self.assertLessEqual(day_file.stat().st_size, 250)
+            self.assertLessEqual(shard2.stat().st_size, 250)
+            self.assertFalse(srv.paths.events_day_file(
+                "2026-12-24", 4, base_dir=srv.EVENTS_DIR).exists())
+            # 旧版轮转日志继续读取且排在新归档之前；两文件都保留
+            legacy1 = root / "_agent_events.jsonl.1"
+            legacy2 = root / "_agent_events.jsonl"
+            legacy1.write_text(json.dumps({
+                "ts": "2026-12-23T00:00:00", "agent_id": "legacy1",
+                "project": "p", "tool": "legacy1", "status": "ok"}) + "\n", encoding="utf-8")
+            legacy2.write_text(json.dumps({
+                "ts": "2026-12-23T00:00:01", "agent_id": "legacy2",
+                "project": "p", "tool": "legacy2", "status": "ok"}) + "\n", encoding="utf-8")
+            # 惰性清理：180 天前归档被删，179 天前与旧版日志保留
+            today = datetime.now().astimezone().date()
+            old_day = (today - timedelta(days=181)).isoformat()
+            recent_day = (today - timedelta(days=179)).isoformat()
+            old_file = srv.paths.events_day_file(old_day, 1, base_dir=srv.EVENTS_DIR)
+            recent_file = srv.paths.events_day_file(recent_day, 1, base_dir=srv.EVENTS_DIR)
+            old_file.write_text(json.dumps({
+                "ts": old_day + "T00:00:00", "agent_id": "cleanup-old",
+                "project": "p", "tool": "old", "status": "ok"}) + "\n", encoding="utf-8")
+            recent_file.write_text(json.dumps({
+                "ts": recent_day + "T00:00:00", "agent_id": "cleanup-recent",
+                "project": "p", "tool": "recent", "status": "ok"}) + "\n",
+                encoding="utf-8")
+            events = list(srv._iter_events())
+            self.assertFalse(old_file.exists(), "超过 180 天归档应被惰性清理")
+            self.assertTrue(recent_file.exists(), "保留期内归档不应被删")
+            self.assertTrue(legacy1.exists() and legacy2.exists(), "旧版日志不在清理范围")
+            ordered = [e for e in events if e.get("agent_id") in ("legacy1", "legacy2", "x")]
+            self.assertEqual([e["agent_id"] for e in ordered[:2]], ["legacy1", "legacy2"])
+            x_events = [e for e in ordered if e["agent_id"] == "x"]
+            self.assertEqual([e["tool"] for e in x_events], [f"t{i}" for i in range(6)])
+            self.assertEqual((x_events[0].get("section"), x_events[0].get("endpoint")),
+                             ("endpoints", "propose"), "可选 section/endpoint 应原样透传")
+            # 并发追加 + 分片：多线程同时写同一日，不丢事件、行仍为合法 JSON
+            errors = []
+
+            def writer(n):
+                try:
+                    for i in range(10):
+                        srv._log_agent_event({
+                            "ts": "2026-12-25T00:00:00", "agent_id": "conc",
+                            "project": "p", "tool": f"c{n}-{i}", "status": "ok"})
+                except Exception as e:  # pragma: no cover - 失败时给出原因
+                    errors.append(e)
+            threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors, [])
+            conc = [e for e in srv._iter_events() if e.get("agent_id") == "conc"]
+            self.assertEqual(len(conc), 40)
+            self.assertEqual({e["tool"] for e in conc},
+                             {f"c{n}-{i}" for n in range(4) for i in range(10)})
+            self.assertTrue(srv.paths.events_day_file(
+                "2026-12-25", 2, base_dir=srv.EVENTS_DIR).exists(),
+                "并发写入超阈值同样应切分")
 
     # ------------------------------------------------ ⑦ 提示词
     def test_50_prompts_versions(self):
@@ -432,17 +583,231 @@ class TestAgentsBase(unittest.TestCase):
                    headers={"Authorization": "Bearer " + r["token"]})[:2]
         self.assertEqual((s, j["error"]["code"]), (403, "FORBIDDEN_SCOPE"))
 
+    def test_52_report_coordinates_token_mapped(self):
+        """报告坐标：令牌映射 strategy_version 不可由载荷伪造；bench 缺版本 VALIDATION。"""
+        forge("--project", TEST_PROJECT, "approve", "--pr", "PR-0001", must=True)
+        suite_out = json.loads(forge("--project", TEST_PROJECT, "build-suite",
+                                     "--iteration-ref", "unit-sv", must=True))
+        suite_id = suite_out["suite_id"]
+        self.addCleanup(forge, "--project", TEST_PROJECT, "close-suite", "--suite", suite_id)
+        derived = json.loads(forge("--project", TEST_PROJECT, "derive",
+                                   "--suite", suite_id, must=True))
+        dm = derived["demands"][0]
+        for _ in range(2):
+            forge("--project", TEST_PROJECT, "demand-status", "--demand", dm,
+                  "--actor", "dev-agent", must=True)
+        det = json.loads(forge("--project", TEST_PROJECT, "demand-detail",
+                               "--demand", dm, must=True))
+        evals = [{"scenario_id": s["scenario_id"],
+                  "scores": {"D1": 5, "D2": 4, "D3": 4, "D4": 4, "D5": 4},
+                  "total": 4.5, "failure_levels": [], "summary": "sv 坐标"}
+                 for s in det["demand"]["scenarios"]]
+        r = make_agent("unittest-agt-eval-sv", {TEST_PROJECT: ["read", "eval"]},
+                       role="eval", strategy_version="pv-token-1")
+        tok = r["token"]
+        # 载荷试图伪造 actor / strategy_version 均被忽略
+        s, rep = post("/api/report", {
+            "project": TEST_PROJECT, "demand_id": dm,
+            "actor": "spoofed-actor", "strategy_version": "spoofed-top",
+            "bench_ref": "BENCH-001",
+            "evidence": {"scenario_evals": evals,
+                         "actor": "spoofed-evidence-actor",
+                         "strategy_version": "spoofed-evidence"}},
+            headers=bearer(tok))
+        self.assertEqual(s, 200, rep)
+        self.assertEqual((rep["bench_ref"], rep["strategy_version"]),
+                         ("BENCH-001", "pv-token-1"))
+        s, detail = get(f"/api/reports?project={TEST_PROJECT}&demand={dm}")
+        self.assertEqual(s, 200, detail)
+        rpt = detail["report"]
+        self.assertEqual(rpt["bench_ref"], "BENCH-001")
+        self.assertEqual(rpt["strategy_version"], "pv-token-1")
+        self.assertEqual(rpt["actor"], "unittest-agt-eval-sv")
+        self.assertIn("evaluated_at", rpt)
+        self.assertNotIn("run_at", rpt)
+        s, reps = get(f"/api/reports?project={TEST_PROJECT}&limit=500")
+        row = next(x for x in reps["reports"] if x["demand_id"] == dm)
+        self.assertEqual((row["bench_ref"], row["strategy_version"]),
+                         ("BENCH-001", "pv-token-1"))
+        s, dems = get(f"/api/demands?project={TEST_PROJECT}&limit=500")
+        drow = next(x for x in dems["demands"] if x["demand_id"] == dm)
+        self.assertEqual((drow["report"]["bench_ref"], drow["report"]["strategy_version"]),
+                         ("BENCH-001", "pv-token-1"))
+        # 令牌未登记 strategy_version：bench_ref 非空必须 VALIDATION，载荷自报无效
+        r2 = make_agent("unittest-agt-eval-nosv", {TEST_PROJECT: ["read", "eval"]},
+                        role="eval")
+        s, bad = post("/api/report", {
+            "project": TEST_PROJECT, "demand_id": dm, "actor": "spoofed-actor",
+            "strategy_version": "spoofed-top", "bench_ref": "BENCH-001",
+            "evidence": {"scenario_evals": evals,
+                         "strategy_version": "spoofed-evidence"}},
+            headers=bearer(r2["token"]))
+        self.assertEqual((s, bad["error"]["code"]), (400, "VALIDATION"))
+        s, detail2 = get(f"/api/reports?project={TEST_PROJECT}&demand={dm}")
+        self.assertEqual(detail2["report"]["strategy_version"], "pv-token-1")
+
+    def test_53_friction_admin_endpoint_permissions(self):
+        """摩擦指标管理员端点：智能体 403，管理员/本机可调；/health 不含绕行巡检。"""
+        r = make_agent("unittest-agt-friction", {TEST_PROJECT: ["read"]})
+        tok = r["token"]
+        s, j = get(f"/api/friction?project={TEST_PROJECT}", headers=bearer(tok))
+        self.assertEqual((s, j["error"]["code"]), (403, "FORBIDDEN_SCOPE"))
+        # sf_contract 调用事件记录可选 section/endpoint（供自省返工率聚合）
+        s, _c1 = get("/api/contract?section=all", headers=bearer(tok))
+        self.assertEqual(s, 200)
+        s, _c2 = get("/api/contract?endpoint=propose", headers=bearer(tok))
+        self.assertEqual(s, 200)
+        cevs = [e for e in read_events()
+                if e.get("project") == TEST_PROJECT and e.get("tool") == "sf_contract"]
+        self.assertTrue(any(e.get("section") == "all" for e in cevs), cevs)
+        self.assertTrue(any(e.get("endpoint") == "propose" for e in cevs), cevs)
+        # 管理员通道（无 --token 的本机控制台/CLI）可调
+        s, j = get(f"/api/friction?project={TEST_PROJECT}&days=30")
+        self.assertEqual(s, 200, j)
+        for k in ("error_rate", "call_density", "self_rework_rate", "offbook_rate",
+                  "metrics", "counts"):
+            self.assertIn(k, j)
+        self.assertIsNone(j["offbook_check"])
+        # 非法窗口参数走统一 VALIDATION
+        s, j = get(f"/api/friction?project={TEST_PROJECT}&days=abc")
+        self.assertEqual((s, j["error"]["code"]), (400, "VALIDATION"))
+        # 显式 offbook=1 才执行绕行巡检并建立基线
+        s, j = get(f"/api/friction?project={TEST_PROJECT}&offbook=1")
+        self.assertEqual(s, 200, j)
+        self.assertTrue(j["offbook_check"]["ran"])
+        self.assertTrue(j["offbook_check"]["baseline"])
+        # /health 免鉴权且不做绕行巡检（不暴露 friction/offbook 字段）
+        s, h = get("/health")
+        self.assertEqual(s, 200)
+        self.assertNotIn("offbook", json.dumps(h, ensure_ascii=False))
+
+    def test_54_canary_human_only_and_admin_endpoint(self):
+        """3c：/api/canary 人专属（智能体 403 HUMAN_ONLY）且管理员通道返回金丝雀结果。"""
+        tok = make_agent("unittest-agt-canary", {TEST_PROJECT: ["read"]})["token"]
+        for method, path, body in [
+            ("POST", "/api/canary", {"project": TEST_PROJECT}),
+            ("GET", f"/api/canary?project={TEST_PROJECT}", None),
+        ]:
+            s, j = req(BASE, method, path, body=body, headers=bearer(tok))[:2]
+            self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"),
+                             f"{method} {path} 应为人专属硬拦")
+        s, j = post("/api/canary", {"project": TEST_PROJECT})
+        self.assertEqual(s, 200, j)
+        self.assertTrue(j["ok"], j)
+        self.assertEqual(set(j["known_gaps"]), set())
+        self.assertEqual(j["summary"]["detectable"], 5)
+        self.assertEqual(j["catch_rate"], 1.0)
+        self.assertEqual(j["raw_coverage"], 1.0)
+        self.assertTrue(j["gate"]["passed"])
+        result = DATA_ROOT / TEST_PROJECT / "bench" / "CANARY-RESULT.json"
+        self.assertTrue(result.exists(), "金丝雀结果应写 <项目>/bench/CANARY-RESULT.json")
+        # 智能体不可见 sf_canary（HUMAN_ONLY 剔除）
+        s, who = get("/api/whoami", headers=bearer(tok))
+        self.assertNotIn("sf_canary", who["allowed_tools"])
+
+    def test_55_bench_freeze_human_only_and_admin_endpoint(self):
+        """4a：/api/bench-freeze 人专属（智能体 403 HUMAN_ONLY），管理员可冻结标尺卷。"""
+        tok = make_agent("unittest-agt-bench", {TEST_PROJECT: ["read"]})["token"]
+        s, j = post("/api/bench-freeze", {"project": TEST_PROJECT,
+                                          "bench_id": "BENCH-070"}, headers=bearer(tok))
+        self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"))
+        s, j = post("/api/bench-freeze", {
+            "project": TEST_PROJECT, "bench_id": "BENCH-071",
+            "members": ["SC-701"], "rubric_ref": "rubric-v1",
+            "pass_line": 4.0, "note": "HTTP 冻结", "frozen_by": "unittest-human"})
+        self.assertEqual(s, 200, j)
+        self.assertTrue(j["ok"])
+        self.assertEqual(j["bench_id"], "BENCH-071")
+        self.assertEqual(j["members"], ["SC-701"])
+        self.assertTrue(j["members_hash"].startswith("sha256:"))
+        manifest = DATA_ROOT / TEST_PROJECT / "bench" / "BENCH-071.json"
+        snapshot = DATA_ROOT / "_benches" / f"BENCH-071-{TEST_PROJECT}"
+        self.assertTrue(manifest.exists())
+        self.assertTrue((snapshot / "grid.json").is_file())
+        self.assertTrue((snapshot / "rubrics" / "rubric-v1.json").is_file())
+        # 重复冻结同一卷号 → CONFLICT
+        s, j2 = post("/api/bench-freeze", {
+            "project": TEST_PROJECT, "bench_id": "BENCH-071",
+            "members": ["SC-701"]})
+        self.assertEqual((s, j2["error"]["code"]), (409, "CONFLICT"))
+        # 智能体不可见 sf_bench_freeze
+        s, who = get("/api/whoami", headers=bearer(tok))
+        self.assertNotIn("sf_bench_freeze", who["allowed_tools"])
+
+    def test_56_bench_run_score_human_only_and_admin_endpoint(self):
+        """4b：/api/bench-run 与 /api/bench-score 人专属 403，管理员可用且不改活库台账。"""
+        tok = make_agent("unittest-agt-benchrun", {TEST_PROJECT: ["read"]})["token"]
+        for path, body in (
+            ("/api/bench-run", {"project": TEST_PROJECT, "bench": "BENCH-071",
+                                "run_id": "unit-run"}),
+            ("/api/bench-score", {"project": TEST_PROJECT, "bench": "BENCH-071",
+                                  "suite": "SUITE-x"}),
+        ):
+            s, j = post(path, body, headers=bearer(tok))
+            self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"), path)
+        s, before = get(f"/api/ledger?project={TEST_PROJECT}&limit=1")
+        s, j = post("/api/bench-run", {
+            "project": TEST_PROJECT, "bench": "BENCH-071",
+            "run_id": "unit-run", "repeat": 1})
+        self.assertEqual(s, 200, j)
+        self.assertTrue(j["ok"])
+        self.assertEqual(j["bench_ref"], "BENCH-071")
+        self.assertEqual(j["snapshot_project"],
+                         f"_benches/BENCH-071-{TEST_PROJECT}")
+        self.assertTrue(j["suite_id"].startswith("SUITE-"))
+        self.assertTrue((DATA_ROOT / TEST_PROJECT / "suites" /
+                         f"{j['suite_id']}.json").is_file())
+        s, after = get(f"/api/ledger?project={TEST_PROJECT}&limit=1")
+        self.assertEqual(after["total"], before["total"], "bench-run 不写活库台账")
+        s, bad = post("/api/bench-score", {
+            "project": TEST_PROJECT, "bench": "BENCH-071",
+            "suite": j["suite_id"], "repeat": 1})
+        self.assertEqual(s, 404)
+        self.assertEqual(bad["error"]["code"], "NOT_FOUND")
+        s, who = get("/api/whoami", headers=bearer(tok))
+        self.assertNotIn("sf_bench_run", who["allowed_tools"])
+        self.assertNotIn("sf_bench_score", who["allowed_tools"])
+
     # ------------------------------------------------ ⑧ MCP 映射快照与代理
     def test_60_mcp_mapping_snapshot(self):
         mcp = load_mcp({"SF_SERVER_URL": BASE, "SF_AGENT_TOKEN": "unused",
                         "SF_LEGACY_CLI": "1"}, "mcp_snap")
         names = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(names), 42, "工具总数 39+3")
+        self.assertEqual(len(names), 46, "工具总数 43+3")
         for t in C.AGENT_META_TOOLS:
             self.assertIn(t, names)
-        # 39 个业务工具全部有 HTTP 映射
+        # 43 个业务工具全部有 HTTP 映射
         business = {c[3] for c in C.CAPABILITIES}
         self.assertEqual(set(mcp.TOOL_HTTP), business, "TOOL_HTTP 应恰好覆盖全部业务工具")
+        self.assertIn("sf_canary", names)
+        self.assertEqual(mcp.tool_for("sf_canary")["annotate"], "human")
+        self.assertEqual(mcp.TOOL_HTTP["sf_canary"][:2], ("POST", "/api/canary"))
+        self.assertIn("sf_canary", C.HUMAN_ONLY_TOOLS)
+        self.assertIn("sf_canary", C.TOOL_GROUPS["admin"])
+        self.assertIn("sf_bench_freeze", names)
+        self.assertEqual(mcp.tool_for("sf_bench_freeze")["annotate"], "human")
+        self.assertEqual(mcp.TOOL_HTTP["sf_bench_freeze"][:2],
+                         ("POST", "/api/bench-freeze"))
+        self.assertIn("sf_bench_freeze", C.HUMAN_ONLY_TOOLS)
+        self.assertIn("sf_bench_freeze", C.TOOL_GROUPS["admin"])
+        for name, path in (("sf_bench_run", "/api/bench-run"),
+                           ("sf_bench_score", "/api/bench-score")):
+            self.assertIn(name, names)
+            self.assertEqual(mcp.tool_for(name)["annotate"], "human")
+            self.assertEqual(mcp.TOOL_HTTP[name][:2], ("POST", path))
+            self.assertIn(name, C.HUMAN_ONLY_TOOLS)
+            self.assertIn(name, C.TOOL_GROUPS["admin"])
+        # 受审计判据集初始化：admin 组 + HUMAN_ONLY + annotate=human
+        self.assertIn("sf_init_rubric", names)
+        init_tool = mcp.tool_for("sf_init_rubric")
+        self.assertEqual(init_tool["annotate"], "human")
+        self.assertIn("version", init_tool["inputSchema"]["properties"])
+        self.assertIn("version", init_tool["inputSchema"].get("required", []))
+        self.assertEqual(mcp.TOOL_HTTP["sf_init_rubric"][:2],
+                         ("POST", "/api/init-rubric"))
+        self.assertIn("sf_init_rubric", C.HUMAN_ONLY_TOOLS)
+        self.assertIn("sf_init_rubric", C.TOOL_GROUPS["admin"])
+        self.assertNotIn("sf_init_rubric", C.TOOL_GROUPS["scenario_edit"])
         # 方法与路径和契约一致
         endpoint_of = {e["path"]: e["method"] for e in C.ENDPOINTS}
         for tool, (method, path, _b) in mcp.TOOL_HTTP.items():
@@ -527,6 +892,122 @@ class TestTokenMode(unittest.TestCase):
             # 某些环境会吞掉 SIGTERM（如受限沙箱），兜底强杀，避免占端口污染下一轮
             cls.proc.kill()
             cls.proc.wait(timeout=5)
+
+    def test_00_friction_requires_admin_credential(self):
+        """/api/friction 在 --token 模式下：无凭据 401，管理员 200，智能体 403。"""
+        s, j, _ = req(TOKEN_BASE, "GET", "/api/friction?project=default")
+        self.assertEqual((s, j["error"]["code"]), (401, "UNAUTHORIZED"))
+        s, j, _ = req(TOKEN_BASE, "GET", "/api/friction?project=default",
+                      headers={"X-SF-Token": ADMIN_TOKEN})
+        self.assertEqual(s, 200, j)
+        self.assertIn("metrics", j)
+        cr = req(TOKEN_BASE, "POST", "/api/agents/create", {
+            "name": "unittest-agt-tk-friction", "role": "custom",
+            "scopes": {"default": ["read"]}},
+            headers={"X-SF-Token": ADMIN_TOKEN})
+        self.assertEqual(cr[0], 200, cr[1])
+        aid, tok = cr[1]["agent"]["agent_id"], cr[1]["token"]
+        try:
+            s, j, _ = req(TOKEN_BASE, "GET", "/api/friction?project=default",
+                          headers=bearer(tok))
+            self.assertEqual((s, j["error"]["code"]), (403, "FORBIDDEN_SCOPE"))
+        finally:
+            req(TOKEN_BASE, "POST", "/api/agents/delete", {"agent_id": aid},
+                headers={"X-SF-Token": ADMIN_TOKEN})
+
+    def test_00b_canary_requires_human_credential(self):
+        """金丝雀巡检在 --token 模式下：无凭据 401，管理员 200，智能体 403 HUMAN_ONLY。"""
+        s, j, _ = req(TOKEN_BASE, "POST", "/api/canary", {"project": "default"})
+        self.assertEqual((s, j["error"]["code"]), (401, "UNAUTHORIZED"))
+        s, j, _ = req(TOKEN_BASE, "POST", "/api/canary", {"project": "default"},
+                      headers={"X-SF-Token": ADMIN_TOKEN})
+        self.assertEqual(s, 200, j)
+        self.assertIn("known_gaps", j)
+        cr = req(TOKEN_BASE, "POST", "/api/agents/create", {
+            "name": "unittest-agt-tk-canary", "role": "custom",
+            "scopes": {"default": ["read"]}},
+            headers={"X-SF-Token": ADMIN_TOKEN})
+        self.assertEqual(cr[0], 200, cr[1])
+        aid, tok = cr[1]["agent"]["agent_id"], cr[1]["token"]
+        try:
+            s, j, _ = req(TOKEN_BASE, "POST", "/api/canary", {"project": "default"},
+                          headers=bearer(tok))
+            self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"))
+        finally:
+            req(TOKEN_BASE, "POST", "/api/agents/delete", {"agent_id": aid},
+                headers={"X-SF-Token": ADMIN_TOKEN})
+
+    def test_00c_bench_freeze_requires_human_credential(self):
+        """标尺卷冻结在 --token 模式下：无凭据 401，智能体 403 HUMAN_ONLY。"""
+        s, j, _ = req(TOKEN_BASE, "POST", "/api/bench-freeze",
+                      {"project": "default", "bench_id": "BENCH-080"})
+        self.assertEqual((s, j["error"]["code"]), (401, "UNAUTHORIZED"))
+        cr = req(TOKEN_BASE, "POST", "/api/agents/create", {
+            "name": "unittest-agt-tk-bench", "role": "custom",
+            "scopes": {"default": ["read"]}},
+            headers={"X-SF-Token": ADMIN_TOKEN})
+        self.assertEqual(cr[0], 200, cr[1])
+        aid, tok = cr[1]["agent"]["agent_id"], cr[1]["token"]
+        try:
+            s, j, _ = req(TOKEN_BASE, "POST", "/api/bench-freeze",
+                          {"project": "default", "bench_id": "BENCH-080"},
+                          headers=bearer(tok))
+            self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"))
+        finally:
+            req(TOKEN_BASE, "POST", "/api/agents/delete", {"agent_id": aid},
+                headers={"X-SF-Token": ADMIN_TOKEN})
+
+    def test_00d_bench_run_score_requires_human_credential(self):
+        """4b：bench-run / bench-score 在 --token 模式下无凭据 401、智能体 403 HUMAN_ONLY。"""
+        for path, body in (
+            ("/api/bench-run", {"project": "default", "bench": "BENCH-080",
+                                "run_id": "x"}),
+            ("/api/bench-score", {"project": "default", "bench": "BENCH-080",
+                                  "suite": "SUITE-x"}),
+        ):
+            s, j, _ = req(TOKEN_BASE, "POST", path, body)
+            self.assertEqual((s, j["error"]["code"]), (401, "UNAUTHORIZED"), path)
+        cr = req(TOKEN_BASE, "POST", "/api/agents/create", {
+            "name": "unittest-agt-tk-benchrun", "role": "custom",
+            "scopes": {"default": ["read"]}},
+            headers={"X-SF-Token": ADMIN_TOKEN})
+        self.assertEqual(cr[0], 200, cr[1])
+        aid, tok = cr[1]["agent"]["agent_id"], cr[1]["token"]
+        try:
+            for path, body in (
+                ("/api/bench-run", {"project": "default", "bench": "BENCH-080",
+                                    "run_id": "x"}),
+                ("/api/bench-score", {"project": "default", "bench": "BENCH-080",
+                                      "suite": "SUITE-x"}),
+            ):
+                s, j, _ = req(TOKEN_BASE, "POST", path, body, headers=bearer(tok))
+                self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"), path)
+        finally:
+            req(TOKEN_BASE, "POST", "/api/agents/delete", {"agent_id": aid},
+                headers={"X-SF-Token": ADMIN_TOKEN})
+
+    def test_00e_init_rubric_requires_human_credential(self):
+        """受审计 init-rubric：无凭据 401、智能体 403 HUMAN_ONLY（即使手改注入 admin 组）。"""
+        s, j, _ = req(TOKEN_BASE, "POST", "/api/init-rubric",
+                      {"project": "default", "version": "rubric-v2",
+                       "from": "rubric-v1"})
+        self.assertEqual((s, j["error"]["code"]), (401, "UNAUTHORIZED"))
+        cr = req(TOKEN_BASE, "POST", "/api/agents/create", {
+            "name": "unittest-agt-tk-rubric", "role": "custom",
+            "scopes": {"default": ["read", "scenario_edit"]}},
+            headers={"X-SF-Token": ADMIN_TOKEN})
+        self.assertEqual(cr[0], 200, cr[1])
+        aid, tok = cr[1]["agent"]["agent_id"], cr[1]["token"]
+        try:
+            s, j, _ = req(TOKEN_BASE, "POST", "/api/init-rubric",
+                          {"project": "default", "version": "rubric-v2",
+                           "from": "rubric-v1"}, headers=bearer(tok))
+            self.assertEqual((s, j["error"]["code"]), (403, "HUMAN_ONLY"))
+            s, j, _ = req(TOKEN_BASE, "GET", "/api/whoami", headers=bearer(tok))
+            self.assertNotIn("sf_init_rubric", j["allowed_tools"])
+        finally:
+            req(TOKEN_BASE, "POST", "/api/agents/delete", {"agent_id": aid},
+                headers={"X-SF-Token": ADMIN_TOKEN})
 
     def test_token_mode_flow(self):
         # 无凭据 → 401；免鉴权路径可用

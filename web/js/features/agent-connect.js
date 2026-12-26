@@ -174,7 +174,7 @@ registerAction('agents:kit-test', async () => {
   const agent = j.agent || {};
   const toolCount = (j.allowed_tools || []).length;
   if (j.ok) {
-    if (box) box.innerHTML = `<span class="ok-line">✅ 已连接</span> · 身份 <b>${esc(agent.display_name || agent.name)}</b> · 角色 ${esc(ROLE_CN[agent.role] || agent.role)} · 可访问项目 ${esc(Object.keys(agent.scopes || {}).join('、') || '—')} · 可用工具 ${toolCount}/38 · 延迟 ${esc(j.latency_ms)}ms`;
+    if (box) box.innerHTML = `<span class="ok-line">✅ 已连接</span> · 身份 <b>${esc(agent.display_name || agent.name)}</b> · 角色 ${esc(ROLE_CN[agent.role] || agent.role)} · 可访问项目 ${esc(Object.keys(agent.scopes || {}).join('、') || '—')} · 可用工具 ${toolCount}/46 · 延迟 ${esc(j.latency_ms)}ms`;
     return;
   }
   // 失败提示表（§7.2）

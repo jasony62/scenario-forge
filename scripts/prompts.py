@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR）
+import clock  # noqa: E402  当前时间单点（SF_NOW 可冻结）
 
 ROOT = paths.ROOT
 PROMPTS_FILE = paths.projects_dir() / "_agent_prompts.json"
@@ -159,7 +160,7 @@ def save_prompt(role, project, md, saved_by="console"):
     prev = overrides.get(project, {})
     version = int(prev.get("version", 0)) + 1
     entry = {"version": version,
-             "saved_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+             "saved_at": clock.now().isoformat(timespec="seconds"),
              "saved_by": saved_by, "md": md}
     overrides[project] = entry
     hist = role_store.setdefault("history", [])

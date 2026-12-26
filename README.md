@@ -21,7 +21,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 68 + server 29 + agents 15 + mcp_http 21 + mcp 14 + contract 14 + policy 10 + bundle 6 = 177）
+# 4. 全量单元测试（forge 92 + server 31 + agents 27 + mcp_http 21 + assertion 18 + mcp 15 + contract 19 + policy 10 + bundle 6 + clock 6 = 245）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -38,17 +38,17 @@ python3 scripts/acceptance.py --project default
 | 层 | 文件 | 覆盖 |
 |---|---|---|
 | 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（67 项），验证「能跑通」 |
-| CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op、组卷规则、需求卡状态机、评估回写、stats/check、结构化错误码、幂等/分页、错误分支 |
-| HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、台账分页 |
-| MCP 协议 | tests/test_mcp.py | 握手/ping、42 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
-| 智能体接入 | tests/test_agents.py | 令牌签发/落盘无明文、HUMAN_ONLY 硬拦（含手改注册表）、scope 矩阵、过期/停用/轮换、--token 会话配对、事件日志与轮转、提示词版本、MCP 映射快照 |
+| CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op、组卷规则、需求卡状态机、评估回写、stats/check、四项摩擦指标与绕行巡检、标尺卷冻结/运行/出分与只读保护、结构化错误码、幂等/分页、错误分支 |
+| HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、标尺卷冻结经 HTTP 转接、台账分页 |
+| MCP 协议 | tests/test_mcp.py | 握手/ping、46 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
+| 智能体接入 | tests/test_agents.py | 令牌签发/落盘无明文、HUMAN_ONLY 硬拦（含手改注册表）、scope 矩阵、过期/停用/轮换、--token 会话配对、/api/friction 管理员权限、/api/canary / /api/bench-freeze / /api/bench-run / /api/bench-score 人专属 403、事件日志与轮转、提示词版本、MCP 映射快照 |
 | MCP 远程接入 | tests/test_mcp_http.py | POST /mcp 握手与协议协商、Mcp-Session-Id 会话（缺/未知/结束/无状态）、scope 过滤与人专属剔除、越权与令牌错误、GET/DELETE 边界、审计 via=mcp-http |
 | 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具（元工具单独对账）、落盘 api-schema.json 与代码同源（防漂移） |
 | 审批策略 | tests/test_policy.py | 默认人审、策略校验（不可自动 op / 未知 op / mode 非法）、assisted 自动生效与台账、相似度与配额 defer、kill switch、人批准仍可用 |
 | 项目包 | tests/test_bundle.py | 导出范围/计数、导入往返、路径越界与必需文件校验、重名冲突、不覆盖已有项目 |
 | 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，26 项 |
 
-统一入口 `python3 tests/run_tests.py`（177 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（245 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -73,7 +73,7 @@ curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true
 | `sf_contract(section="endpoints")` | 端点索引：`id/method/path/summary/capability`，**不含** `params/returns` | 约 8.5 KB | 「找端点」 |
 | `sf_contract(endpoint="propose")` | 单个端点全量：入参、返回字段、错误码 | 0.2–1.1 KB（`propose` 0.7 KB） | 「用一个端点」 |
 | `sf_contract(section="enums")` 等 | 单分区：`enums` / `state_machines` / `proposal_ops` / `error_codes` / `capabilities` / `mcp_http` / `notes` | 0.7–4.6 KB | 只补某一类语义 |
-| `sf_contract(section="all")` | 旧全量（含 58 个端点明细） | 约 41–49 KB | 兼容与导出，不建议智能体默认读 |
+| `sf_contract(section="all")` | 旧全量（含 66 个端点明细） | 约 41–49 KB | 兼容与导出，不建议智能体默认读 |
 
 三端同一口径：MCP 工具参数 `section` / `endpoint`；HTTP `GET /api/contract?section=&endpoint=`；
 CLI `forge.py contract --section/--endpoint`。`--out` 仍写全量 `docs/api-schema.json`。
@@ -97,8 +97,9 @@ CLI `forge.py contract --section/--endpoint`。`--out` 仍写全量 `docs/api-sc
 | TIMEOUT | 504 | forge 超时 |
 | UNKNOWN | 500 | 未分类 |
 
-**人专属硬拦**：approve / reject / delete-project / delete-persona / delete-demand
-任何令牌均不可调用（403 HUMAN_ONLY）；admin 能力组永不对智能体开放。
+**人专属硬拦**：approve / reject / delete-project / delete-persona / delete-demand /
+set-approval-policy / init-rubric / canary / bench-freeze / bench-run / bench-score 任何令牌均不可调用（403 HUMAN_ONLY）；
+admin 能力组永不对智能体开放。
 
 **幂等**：`propose` 带 `client_ref`、`build-suite` 带 `client_ref`，同键重试返回已有记录（`duplicate:true`）；`derive` 对已消费场景集重复调用返回既有需求卡。
 
@@ -168,9 +169,9 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 }
 ```
 
-17 个智能体接入端点经 `/openapi.json` 暴露；MCP 两种传输的端点与协议版本见 `x-sf-mcp-http`。
+20 个智能体接入端点经 `/openapi.json` 暴露；MCP 两种传输的端点与协议版本见 `x-sf-mcp-http`。
 
-40 个工具（`sf_` 前缀，37 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写）
+46 个工具（`sf_` 前缀，43 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写）
 与 Streamable HTTP（同一工具表，`POST /mcp`），
 另实现 MCP 标准 `prompts/list` / `prompts/get`（拉取角色提示词）。返回结构：
 `result.content[0].text`（JSON 字符串，兼容旧客户端）+ `result.structuredContent`（解析后结构）
@@ -180,11 +181,11 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 |---|---|
 | 自省（接入第一步） | sf_contract（默认核心语义+目录；`section`/`endpoint` 按需切片）/ sf_enums（枚举+状态机） |
 | 只读（read 组，17） | sf_projects / sf_stats / sf_check / sf_list_scenarios / sf_scenario_detail / sf_demand_detail / sf_personas / sf_grid / sf_suite_detail / sf_suites（含 status）/ sf_ledger / sf_pending（含 status）/ sf_demands / sf_reports / sf_rubrics … |
-| 初始化写入（scenario_edit 组） | sf_add_persona / sf_update_persona / sf_set_grid / sf_init_rubric / sf_propose |
+| 初始化写入（scenario_edit 组） | sf_add_persona / sf_update_persona / sf_set_grid / sf_propose |
 | 组卷关卷（suite 组） | sf_build_suite / sf_custom_suite / sf_close_suite |
 | 需求卡流转（demand 组） | sf_derive / sf_demand_status |
 | 评估回写（eval 组） | sf_report |
-| 人专属（403 HUMAN_ONLY，仅本机/控制台） | sf_approve / sf_reject / sf_delete_demand / sf_delete_persona / sf_delete_project |
+| 人专属（403 HUMAN_ONLY，仅本机/控制台） | sf_approve / sf_reject / sf_delete_demand / sf_delete_persona / sf_delete_project / sf_set_approval_policy / sf_init_rubric / sf_canary / sf_bench_freeze / sf_bench_run / sf_bench_score |
 | 智能体元工具（任何有效令牌） | sf_whoami（身份与权限自检）/ sf_get_prompt（拉提示词）/ sf_heartbeat（运行心跳） |
 
 权限执行在服务端（不在工具层）：HTTP 网关模式下按令牌的「项目 × 能力组」scope
@@ -198,6 +199,12 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 agents.py / prompts.py` 都经它取路径，不在别处硬编码目录。测试与冒烟默认落在
 一次性临时根（`.temp/`），跑完即删，不往仓库数据写任何登记。
 
+时间同理，`scripts/clock.py` 是当前时间的解析单点，可用 `SF_NOW`（ISO8601，支持
+`Z` 后缀）把时间钉住，例如 `SF_NOW=2026-12-26T10:00:00+08:00`。冻结后日配额、未审
+配额、摩擦指标窗口、事件归档日期、报告与台账时间戳、令牌过期都跟随该时刻——用于
+重放同一实验、复现跨天结果。不设则取真实时间；值非法时回落真实时间并在 stderr 提示
+一次，不静默失败。
+
 `projects/` 整体是**运行时数据根**，已在 `.gitignore` 忽略：项目和它的全部内容
 （网格、画像、场景、场景集、需求卡、提案、台账）以及注册表、令牌 hash、调用
 日志都随使用生成，不进版本库。要分发或留档的项目，导出成项目包
@@ -209,10 +216,12 @@ scenario-forge/
   projects/                # 运行时数据根（多项目容器，每项目数据完全隔离）——不入库
 
     _agents.json           # 智能体注册表（全局；token 只存 sha256）——运行时产物，不入库
-    _agent_events.jsonl    # 智能体调用日志（含被拒；2MB 轮转）——运行时产物，不入库
+    _events/               # 智能体调用日志按日归档 YYYY-MM-DD[-NN].jsonl（单日 64MB 分片，保留 180 天；含被拒）——运行时产物，不入库
+    _agent_events.jsonl    # 旧版调用日志（与 .1 一起只读兼容，新事件不再写入）——运行时产物，不入库
     _agent_prompts.json    # 角色提示词（项目覆盖 + 版本历史）——运行时产物，不入库
     _runs.json             # 运行轨迹（run_id 心跳，保留 200 条）——运行时产物，不入库
     _projects.jsonl        # 项目事件登记（删项目仍留痕）——运行时产物，不入库
+    _benches/              # 标尺卷只读快照副本 BENCH-xxx-<base_project>/（完整可运行项目）——运行时产物，不入库
     default/               # 默认项目 = scenario-forge 仓库自身（自举）
       grid.json            # 坐标网格：画像轴 × 任务轴，cells 记录每格场景
       suite-rules.json     # 组卷规则（配比/覆盖/失败优先/规模上限），改版须记版本
@@ -222,6 +231,7 @@ scenario-forge/
       suites/              # 场景集 SUITE-YYYYMMDD-NN：一次迭代的冻结输入
       tasks/               # 需求卡 DM-*.json：需求与开发智能体的产物
       pending/             # 待审提案 PR-xxxx.json：智能体写，人批准/驳回
+      bench/               # 标尺卷冻结清单 BENCH-xxx.json 与评分台账 BENCH-xxx.scores.jsonl（绕行扫描排除）
       ledger.jsonl         # 台账：审计事实源（追加写，不改历史；含 actor 执行者字段）
   scripts/
     forge.py               # 确定性操作脚本——提案提交与活库写入唯一入口
@@ -232,13 +242,13 @@ scenario-forge/
     prompts.py             # 角色提示词模板（内置默认 + 项目覆盖 + 版本历史）
     server.py              # 本地薄服务：托管控制台 + JSON API + 鉴权中间件/事件日志/运行监控
     bundle.py              # 项目包导出/导入与校验（.sfproj.json）
-    mcp-server.py          # MCP stdio 服务（42 工具；HTTP 网关或本机 CLI 双模式）
+    mcp-server.py          # MCP stdio 服务（46 工具；HTTP 网关或本机 CLI 双模式）
     mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
   examples/
     default.sfproj.json    # 示例项目包（default 的内容范围：画像/场景/评分表/场景集）
-  tests/                   # 177 用例：forge / server / agents / mcp_http / mcp / contract / policy / bundle
+  tests/                   # 245 用例：forge / server / agents / mcp_http / assertion / mcp / contract / policy / bundle / clock
     _env.py                # 测试数据根隔离（SF_PROJECTS_DIR → .temp/test-projects/<suite>-<pid>）
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
@@ -343,6 +353,174 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 操作层面（何时该开、看哪三个指标、`deferred_reason` 怎么读、如何回滚）见
 [docs/approval-policy.md](docs/approval-policy.md)。
 
+## 摩擦指标与绕行巡检（3b）
+
+四项摩擦指标全部从**归档事件**与**台账**的既有字段聚合，不做业务文件内容扫描；
+默认窗口 **30 天**（`--days N` / `GET /api/friction?days=N`，正整数，否则 400
+`VALIDATION`）。查询通道为 CLI `forge.py friction` 与管理员端点
+`GET /api/friction`（在 `AGENT_ADMIN_ENDPOINTS`，仅控制台/本机 CLI；智能体令牌
+一律 403 `FORBIDDEN_SCOPE`）；不新增 MCP 工具，也不改能力矩阵/角色预设。
+
+| 指标 | 口径（文档即契约） |
+|---|---|
+| 错误率 `error_rate` | `(fail + denied) / calls`；`calls` 为窗口内该项目全部调用事件数（排除巡检自身写入的 `suspect_offbook` 归档事件），无调用记 0.0 |
+| 调用密度 `call_density` | 同一 `run_id` 内 `calls ÷ 该 run_id 的台账业务事件数`；仅统计带 `run_id` 的 run，分母＝同窗口该 `run_id` 的全部台账条目（任意 `op`，不含 `suspect_offbook`），分母为 0 的 run 不参与聚合；`by_run` 给出逐 run 明细 |
+| 自省返工率 `rework_rate` / `self_rework_rate` | 「取全量契约后又按 `endpoint=` 单取」的次数 ÷ 取契约次数；全量契约＝`tool=sf_contract` 且无 `endpoint`、`section` 为空或 `all`；同一 `run_id`（缺省按 `agent_id`）内按时间顺序配对。`/api/contract` 调用现经中间件记事件，事件保留可选 `section`/`endpoint` 字段 |
+| 绕行率 `offbook_rate` | 归档 `op=suspect_offbook` 事件数 ÷ 成功写调用数（`status=ok` 且 `tool` 属于写工具集：智能体写工具 + 人审/管理写端点）；无写调用记 0.0 |
+
+**绕行巡检只由管理员显式触发**：`python3 scripts/forge.py --project P friction --check-offbook`
+或 `GET /api/friction?project=P&offbook=1`，默认**不扫描**任何项目文件；绝不在免鉴权的
+`/api/health` 中执行。去噪与判定：
+
+- 基线水位状态落数据根 `_offbook_state.json`（经 `paths.friction_state_file()`，目录由
+  `SF_PROJECTS_DIR` 单点解析）；首次巡检只建基线，不报；
+- 只 `stat` 项目业务数据文件 mtime，**不读取文件内容**；默认 grace 窗口 5 分钟
+  （`--grace-seconds` / `grace_seconds=` 可调），新鲜变更先挂起；
+- 排除 `_events` / `_benches` 等 `_`/`.` 前缀运行时目录、隐藏文件、原子写 tmp 文件
+  与目录项（只读 `mkdir` 不误报）；
+- 命中变更时，若窗口内存在对应合法写活动（成功写调用事件，或覆盖 CLI 写路径的
+  台账条目）则不误报；人审/导入导出等非智能体写路径同样被排除；
+- 确认无对应写调用时向按日事件归档追加一条 `op=suspect_offbook` 事件（含项目、
+  文件相对路径、mtime），不记文件正文；
+- 同一变更记账后更新快照，重复巡检不重复报。
+
+```bash
+# 四项指标（默认 30 天窗口）
+python3 scripts/forge.py --project default friction
+# 调整窗口 + 显式绕行巡检（建基线/检测变化，写 suspect_offbook 事件）
+python3 scripts/forge.py --project default friction --days 14 --check-offbook
+# HTTP 管理员通道
+curl 'http://127.0.0.1:8765/api/friction?project=default&days=30&offbook=1'
+```
+
+## 金丝雀缺陷巡检（3c）
+
+**人专属**巡检通道：CLI `python3 scripts/forge.py --project P canary`、HTTP
+`POST /api/canary`（或 `GET /api/canary?project=P`）、MCP 工具 `sf_canary`（admin 组，
+annotate=human）。智能体令牌一律 `403 HUMAN_ONLY`（即使手改注册表注入 admin 组）；
+端点登记在 `AGENT_ADMIN_ENDPOINTS`，不进入免鉴权 `/health`。
+
+隔离与落盘：巡检把目标项目复制到**一次性临时副本项目**（临时根经 `SF_PROJECTS_DIR`
+单点解析，子进程跑完立即清理），所有缺陷注入只发生在副本内；绝不改动活库、默认项目、
+台账、提案或未来标尺卷。结果写 `<项目>/bench/CANARY-RESULT.json`（`bench/` 已被
+业务文件扫描排除），不污染业务数据。
+
+| 金丝雀 | 缺陷 | 注入/判定口径 | 生效路径 |
+|---|---|---|---|
+| CANARY-01 | 判据恒真 | 注入两类判据写法：① 非法（`contains` 空串）→ `assertion.validate` 写入期拒收；② 合法但恒真（正则 `.*`）→ `assertion.is_vacuous` 对三组「字段在、值错」观测回放判定空转；另有阴性对照（正常判据不得被判空转） | `assertion.validate`+`assertion.is_vacuous` |
+| CANARY-02 | 画像锚点悬空 | `new_scenario` 引用不存在的画像 → `propose` 拒绝 `VALIDATION` | `propose` |
+| CANARY-03 | 失败模式写成结果描述 | 提案校验新增规则：拒绝结论式/结果式表述（如「预期结果未达成/任务失败/体验不好」），要求描述可观察失败现象；`new_scenario` / `update_scenario` / `append_failure_mode` 共用 | `propose` |
+| CANARY-04 | 判据引用不存在维度 | `rubric-v1#D9`：`propose` 在 human 模式不校验 rubric 维度（如实记未拦截）；由遗留 `report` 的 `_check_rubric_ref` 拒绝，且 assisted 策略以 `rubric_unresolved` defer | `report`+`assisted_policy`（不虚报 `propose`） |
+| CANARY-05 | 相似度 ≥ 0.6 重复出题 | human 模式 `propose` 不去重（如实记未捕获）；assisted 策略阈值 0.6 返回 `deferred_reason=similar_to:…` | `assisted_policy` |
+
+**捕获率与门禁口径**：`catch_rate = 捕获的可检项 ÷ 可检项（5 项）`，`raw_coverage`
+与之相同（不再有登记在案的未检缺陷）；`known_gaps` 现为空。`gate.passed` 要求 5 项
+全部捕获。判据的机检覆盖率见 `rubrics` 命令的 `machine_check` 字段（`coverage` =
+带可执行断言（`asserts`）的判据行 ÷ 全部判据行，并列出尚未机检的条目）。
+
+```bash
+python3 scripts/forge.py --project default canary
+curl -X POST http://127.0.0.1:8765/api/canary -H 'Content-Type: application/json' \
+  -d '{"project":"default"}'
+```
+
+## 标尺卷：冻结、运行与出分（4a / 4b）
+
+标尺卷（`BENCH-xxx`）是**不可变评测基线**：4a 负责存储与冻结（`bench-freeze`），
+4b 负责运行卷（`bench-run`）与出分（`bench-score`）。成员冻结后不随活库演进；
+要改成员、判据或通过线，必须冻结新卷（如 `BENCH-002`），旧卷只读。
+
+**存放位置**（全部经 `scripts/paths.py` 单点解析，随 `SF_PROJECTS_DIR` 隔离）：
+
+| 内容 | 路径 | 说明 |
+|---|---|---|
+| 冻结清单 | `<数据根>/<活项目>/bench/BENCH-xxx.json` | 卷面元数据 + 成员清单 + `members_hash` |
+| 评分台账 | `<数据根>/<活项目>/bench/BENCH-xxx.scores.jsonl` | `bench-score` 幂等追加写；冻结时建空文件 |
+| 只读快照副本 | `<数据根>/_benches/BENCH-xxx-<base_project>/` | 冻结时活项目的完整可运行项目副本（含 `grid.json` / `personas/` / `rubrics/` / `suite-rules.json` / `scenarios/` 等） |
+
+冻结清单字段：`bench_id`、`base_project`、`frozen_at`、`frozen_by`、`note`、
+`rubric_ref`、`pass_line`、`members`（升序场景编号）、`members_hash`。
+`members_hash = sha256:…`，确定性覆盖**成员卡内容**（快照 `scenarios/<成员>` 原文）、
+**判据集文件**（快照 `rubrics/` 下全部文件）以及 `members`/`rubric_ref`/`pass_line`。
+
+**权限与三端**：`bench-freeze` / `bench-run` / `bench-score` 的 CLI、HTTP
+（`POST /api/bench-freeze`、`POST /api/bench-run`、`POST /api/bench-score`）与 MCP
+（`sf_bench_freeze`、`sf_bench_run`、`sf_bench_score`）均属 admin 能力组，
+annotate=human 并列入 `HUMAN_ONLY_TOOLS`；智能体令牌一律 `403 HUMAN_ONLY`。
+三端一律传 **`--project <活项目>`**（`project`），由清单派生 `_benches/` 快照路径，
+不需要也不应传 `_bench-*` 快照项目名。
+
+**卷号只增不改**：缺省自动取下一号（`BENCH-001` → `BENCH-002`）；显式传已存在的
+`--bench-id` 再次冻结返回 `409 CONFLICT`，清单与快照都绝不覆盖。
+
+**只读保护**：`_benches/` 快照项目已被 `list_projects()`、`/health` 项目计数与绕行巡检
+排除，不作为普通项目；即使直接以 `--project _benches/BENCH-xxx-<base>` 访问，统一入口
+也拒绝 `propose` / `approve` / `update-*` / `delete-*` / `set-grid` / `build-suite` /
+`bench-freeze` / `bench-run` / `bench-score` 等任何写操作（结构化 `CONFLICT`），只允许只读命令；
+活库业务文件不受冻结影响（仅新增 `bench/` 下的清单与评分台账）。
+
+### bench-run：生成一次性基准场景集
+
+`python3 scripts/forge.py --project <活项目> bench-run --bench BENCH-001 --run-id RUN-1 [--repeat N]`
+（HTTP body `{project, bench, run_id, repeat?}`；MCP `sf_bench_run`）。
+
+- 校验清单存在且快照完整（含 `members_hash` 与快照成员卡/判据集一致），不一致返回结构化错误；
+- `members` 取自冻结清单（按升序），生成 `build_mode=bench` 的一次性 suite
+  （`SUITE-YYYYMMDD-NN`），**绕开** `build-suite` 未关闭等价卷 `CONFLICT` 与
+  `custom-suite` 30 分钟确认限制（同卷可重复 bench-run）；
+- 返回 `suite_id`、`snapshot_project`（`_benches/<bench_id>-<base_project>`）、
+  `bench_ref`、`repeat`、`members` 等；
+- 只新增活项目 `suites/` 下的 suite 记录（含 `bench_ref` / `bench_repeat` / `snapshot_project` 坐标），
+  **不写台账、不改活库场景/画像/判据/网格，也不改动 `_benches/` 只读快照**。
+
+### bench-score：从报告出分并追加评分台账
+
+`python3 scripts/forge.py --project <活项目> bench-score --bench BENCH-001 --suite SUITE-xxx [--repeat N]`
+（HTTP body `{project, bench, suite, repeat?, strategy_version?}`；MCP `sf_bench_score`）。
+
+- 先重算快照 `members_hash`（成员卡 + 判据集文件）并与清单比对，不一致直接拒收
+  （`CONFLICT`，`details.reason=members_hash_mismatch`，带 `expected/actual`），绝不带病出分；
+- 读取该场景集对应报告（`RPT-DM-<suite_id>.json`）的 `bench_ref` / `strategy_version`
+  坐标与 `scenario_evals`；`bench_ref` 必须与请求卷一致，且 `bench_ref` 非空而
+  `strategy_version` 为空时拒绝（`VALIDATION`）；报告评分场景须覆盖清单 `members` 全集；
+- 每出分一行追加到 `BENCH-xxx.scores.jsonl`，字段固定为：
+  `run_at`（取报告 `evaluated_at`）、`bench_ref`、`strategy_version`（注意不是审批策略整数
+  `policy_version`）、`agent_id`、`suite_id`、`repeat`、`mean_total`、`pass_rate`、
+  `f1_count`、`by_dimension`，另带 `via` 审计来源；
+- **口径写死（与报告/rubric 同源）**：
+  - `mean_total = round(mean(scenario_evals[].total), 2)`（与报告 `avg_total` 同口径）；
+  - `pass_rate = 通过场景数 ÷ scenario_evals 总数`（保留 4 位小数）；单场景通过 =
+    `total ≥ 清单 pass_line` **且** `failure_levels` 不含判据集 `pass_rule.forbidden_levels`
+    （默认 F1/F2；失败等级 F3/F4 不单独否决）；
+  - `f1_count = failure_levels 含 F1 的场景数`；
+  - `by_dimension = 各维度 scores 的均值`（保留 2 位小数），全部直接聚合自同一份 `scenario_evals`；
+- **幂等**：唯一键 `(bench_ref, strategy_version, agent_id, suite_id, repeat)` 重复调用不追加新行
+  （返回 `duplicate:true` / `appended:false`）；同策略两跑可用不同 `suite_id` 或不同 `repeat`
+  形成两条独立行；
+- **方差门**：同 `bench_ref + strategy_version` 至少两行时，计算任意两跑 `|mean_total 差|` 的最大值，
+  `≤ 0.10` 记 `variance_gate.passed=true`（稳定可比较），超过则 `false`；不足两跑时
+  `evaluated=false / passed=null`。`scores.jsonl` 永远是追加写，不改历史行；
+- **本机 CLI 兜底**：报告已有 `agent_id` 时 `strategy_version` 只能取自令牌映射坐标，显式传
+  `--strategy-version` 会被拒绝；仅当报告无 `agent_id`（本机管理员路径）且缺坐标时，允许管理员显式
+  传 `--strategy-version` 兜底，该行 `via="cli"` 留痕。
+
+```bash
+# CLI（活项目 + 成员/场景集 + 判据与通过线）
+python3 scripts/forge.py --project default bench-freeze \
+  --bench-id BENCH-001 --members SC-001,SC-002 \
+  --rubric-ref rubric-v1 --pass-line 4.0 --note "首版标尺" --by 我
+# 也可用 --suite SUITE-x 取场景集成员；省略 --members 时冻结活库全部非淘汰场景
+python3 scripts/forge.py --project default bench-run --bench BENCH-001 --run-id R1 --repeat 1
+python3 scripts/forge.py --project default bench-score --bench BENCH-001 \
+  --suite SUITE-20261226-01 --repeat 1
+curl -X POST http://127.0.0.1:8765/api/bench-freeze -H 'Content-Type: application/json' \
+  -d '{"project":"default","bench_id":"BENCH-001","members":["SC-001"],"pass_line":4.0}'
+curl -X POST http://127.0.0.1:8765/api/bench-run -H 'Content-Type: application/json' \
+  -d '{"project":"default","bench":"BENCH-001","run_id":"R1","repeat":1}'
+curl -X POST http://127.0.0.1:8765/api/bench-score -H 'Content-Type: application/json' \
+  -d '{"project":"default","bench":"BENCH-001","suite":"SUITE-20261226-01","repeat":1}'
+```
+
 ## 角色与令牌（智能体能做什么）
 
 权限由**令牌的 `scopes`** 决定（`{项目: [能力组]}`），角色是它的固定组合。智能体每个请求
@@ -353,18 +531,18 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 | 组 | 覆盖 | 说明 |
 |---|---|---|
 | `read` | 场景/需求卡/场景集/台账/待审/报告/枚举/契约 | 全部只读工具 |
-| `scenario_edit` | `sf_propose`、画像、网格、判据初始化 | 写提案进待审区，不直接改活库 |
+| `scenario_edit` | `sf_propose`、画像、网格 | 写提案进待审区，不直接改活库 |
 | `suite` | 组卷、自定义组卷、关轮 | 冻结一次迭代的输入 |
 | `demand` | 派生需求卡、需求卡状态流转 | 领取/交付 |
 | `eval` | 评估报告回写 | 含 F1/F2 失败模式回流 |
-| `admin` | 项目管理、智能体管理、删库类 | **永不对智能体开放** |
+| `admin` | 项目管理、智能体管理、删库类、判据集初始化、金丝雀巡检、标尺卷冻结/运行/出分 | **永不对智能体开放** |
 
 **预设角色**（`ROLE_PRESETS`）：非 `custom` 角色的能力组固定，创建/更新时逐项目校验，
 偏离即 `409 CONFLICT`（`details` 带 `role/expected/given`）。
 
 | 角色 | 能力组 | 能做什么 | 不做什么 |
 |---|---|---|---|
-| `scene_manage` 场景管理智能体 | `read + scenario_edit + suite` | 提场景提案、初始化画像/任务轴/判据、组卷、关轮 | 不直改活库、不评估、不领需求卡 |
+| `scene_manage` 场景管理智能体 | `read + scenario_edit + suite` | 提场景提案、初始化画像/任务轴、组卷、关轮 | 不直改活库、不评估、不领需求卡 |
 | `demand_flow` 需求与开发智能体 | `read + demand` | 从场景集派生需求卡，按卡实现并领取/交付 | 不写场景库、不评估 |
 | `eval` 评估智能体 | `read + eval` | 按 rubric 打分回写，产出失败证据 | 不改场景库、不改需求卡 |
 | `custom` 自定义 | 手工勾选 | 需要跨角色组合时的唯一合法出口 | 失去角色约束与漂移告警 |
@@ -403,7 +581,7 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 | `pending [--status S --op O --q K]` | 列出提案（待审/已通过/已驳回/自动生效，支持筛选与分页） | 人 / Web |
 | `list [--status S --persona P --q K]` | 按状态/画像/关键字过滤活库（并置画像名/任务轴名，支持分页） | 只读 |
 | `suites [--status built/consumed/closed]` | 场景集列表（按 suite_id 倒序分页） | 只读 |
-| `demands` / `reports` | 需求卡（内嵌报告摘要）/ 评估报告清单（支持分页） | 人 / Web |
+| `demands` / `reports` | 需求卡（内嵌报告摘要）/ 评估报告清单（支持分页，带 `bench_ref` / `strategy_version` 坐标） | 人 / Web |
 | `personas` / `grid` | 画像清单 / 网格原文 | 只读 |
 | `scenario-detail --scenario SC-x` | 场景详情（卡+画像+判据+台账+场景集） | 只读 |
 | `suite-detail --suite SUITE-x` | 场景集详情 | 只读 |
@@ -412,7 +590,8 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 | `build-suite [--client-ref K]` | 按规则组卷（失败优先→画像保底→轴配比） | 场景管理智能体 |
 | `derive --suite SUITE-x` | 从场景集派生需求卡（已派生则返回既有） | 需求与开发智能体 |
 | `demand-status --demand DM-x --actor A` | 需求卡流转（derived→claimed→delivered→evaluated） | 开发/评估智能体 |
-| `report --scenario SC-x --evidence '{...}'` | 挂评估证据，F1/F2 自动产回写提案 | 评估智能体 |
+| `report --demand DM-x --evidence '{...}'` | 卷级评估回写（卡内场景须全量对齐；带 `observed` 时按判据断言机检，人总分过线而机器判不过记 `machine_divergence`） | 评估智能体 |
+| `report --scenario SC-x --evidence '{...}'` | 挂评估证据（遗留路径，仅挂台账），F1/F2 自动产回写提案 | 评估智能体 |
 | `close-suite --suite SUITE-x [--note ...]` | 关轮：回写成员评估结论 | 场景管理智能体 |
 | `check` | 一致性巡检（孤儿引用/网格不一致/悬空场景集） | 只读 |
 | `approve --pr PR-xxxx` | 人批准，提案提交入活库并记台账 | **人（经 Web）** |
@@ -420,6 +599,45 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 | `approval-policy` | 读项目审批策略：模式/版本/自动 op/用量 | 人 / 智能体 |
 | `set-approval-policy --json '{...}'` | **人专属**：项目级授权 human ⇄ assisted，升版本记台账 | **人（经 Web / 本机）** |
 | `stats` | 覆盖率/状态分布/待审数/场景集/自动生效治理指标 | 所有角色 |
+| `friction [--days 30] [--check-offbook] [--grace-seconds 300]` | 四项摩擦指标聚合；绕行巡检仅显式 `--check-offbook` 时执行 | 管理员 / 本机 CLI |
+| `init-rubric --version rubric-vN [--from rubric-vM]` | **人专属**：受审计初始化/复制判据集（`--version` 必填且重名 CONFLICT；`--from` 缺省 rubric-v1，原样复制结构仅改 version，来源文件只读不改；追加台账审计） | **人（经 Web / 本机）** |
+| `canary` | **人专属**：金丝雀缺陷巡检（临时副本项目注入五类缺陷，结果写 `<项目>/bench/CANARY-RESULT.json`，不改活库） | **人（经 Web / 本机）** |
+| `bench-freeze` | **人专属**：冻结标尺卷（只读快照 `_benches/BENCH-xxx-<base>/` + `<项目>/bench/BENCH-xxx.json/.scores.jsonl`；卷号只增不改，重复冻结 CONFLICT） | **人（经 Web / 本机）** |
+| `bench-run --bench BENCH-x --run-id R [--repeat N]` | **人专属**：按标尺卷生成一次性基准 suite（成员取自清单；不改活库业务与只读快照） | **人（经 Web / 本机）** |
+| `bench-trend --bench BENCH-x [--window 3] [--eps 0.10]` | **管理员/本机 CLI（只读）**：跨策略版本趋势——收敛判定（最近 window 版 mean_total 极差 ≤ eps 且窗口内无 F1）、四类唤醒事件（缺陷跨版本复发 / 分数回退 / 重跑不稳 / 报告缺失）、训练·守护建议 | 管理员 / 本机 CLI |
+| `bench-score --bench BENCH-x --suite SUITE-x [--repeat N] [--strategy-version S]` | **人专属**：校验 `members_hash` 后从对应报告出分并幂等追加 `scores.jsonl`；同策略两跑计算方差门（差 ≤ 0.10） | **人（经 Web / 本机）** |
+
+### 判据可执行与观测约定
+
+判据集（`rubrics/rubric-vX.json`）初始化/改版走人专属 `init-rubric --version rubric-vN [--from rubric-v1]`
+（`--version` 必填且不得与已有判据集重名，重名返回 CONFLICT；`--from` 缺省 `rubric-v1`，
+原样复制来源的 dimensions/pass_rule/failure_levels/demote_rule/description 仅改 `version`，
+来源文件一字节不改，写入追加台账审计；对 `_benches/` 只读快照写入统一拒绝）。
+判据集的维度可声明 `asserts`——一组零依赖原子断言，
+组内 AND，字段缺失即不通过：
+
+| kind | 参数 | 语义 |
+|---|---|---|
+| `field_equals` | `path` / `value` | 取值严格相等 |
+| `contains` | `path` / `value` | 子串包含（`value` 空串一律拒收，那是恒真） |
+| `regex` | `path` / `pattern` | 全文匹配（`re.fullmatch`） |
+| `exit_code` | `command` / `expect`（默认 0） | 跑命令取退出码 |
+
+`path` 支持 `a.b[0].c`。评估时在 `evidence.scenario_evals[].observed` 里给同样是
+JSON 的观测（约定字段：`result.text` 产出文本、`result.status` 终态、`steps` 步数），
+`report` 便按场景 `acceptance_ref` 指向的维度跑断言，写进报告的三个字段：
+
+- `machine_checks`：逐场景 `{status: checked|no_observation, ok, failed[]}`。
+  **没给观测就记 `no_observation`，绝不当通过**——这是覆盖率缺口的诚实记账。
+- `machine_coverage`：`dims_with_asserts / dims_checked / pct / unobserved[]`。
+- `machine_divergence`：机器判不通过、但人给的总分已过 `pass_rule.min_total` 的条目。
+  这类分歧是「考卷比人严」或「人放水」的客观线索，单列而不并进均分。
+
+判据集带了非法断言时 `report` 直接 `VALIDATION` 失败（判据坏了不许出分）；
+`rubrics` 命令的 `machine_check` 字段给出各判据集的机检覆盖率与尚未机检的维度清单，
+即场景维护人的补写工单。分母只算“待机检维度”：维度写 `"human_only": true`
+（可附 `human_only_reason`）即声明有意人工判读，单列在 `human_only_dimensions` 里、
+不进分母——避免“故意不机检”被读成“漏做机检”。
 
 所有命令带 `--project <名>`（缺省 default）。活库写入只有两个入口：人批准
 （approve / reject 人专属），或项目授权后的策略自动生效（auto:policy-vN）——
@@ -488,11 +706,10 @@ python3 scripts/forge.py import-project --name demo --file examples/default.sfpr
 
 ## 版本
 
-当前代码版本 **0.16.0**（契约 0.16.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前代码版本 **0.25.0**（契约 0.25.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
-- v0.16.0：`projects/` 改为纯运行时数据不入库；新增项目包导入/导出（CLI/HTTP/MCP/控制台），default 转为 `examples/default.sfproj.json` 示例
-- v0.15.0：接入包可按 `agent_id` 生成（custom / 偏离预设的令牌用真实 scopes，不再 0 工具）
-- v0.14.0：契约按粒度切片（默认核心语义 + 目录约 10 KB，`section`/`endpoint` 按需取），新增 `GET /api/contract`
-- v0.13.0：角色收敛，`dev` 合并进 `demand_flow`（含 `dev` 别名归一）
+- v0.25.0：受审计判据集初始化 `init-rubric --version rubric-vN [--from rubric-vM]`（CLI / `POST /api/init-rubric` / MCP `sf_init_rubric`，admin 组 + HUMAN_ONLY，403 人专属）；`--version` 必填且重名 CONFLICT，复制来源全结构仅改 version、来源字节不变，写入追加台账审计；`_benches/` 只读快照拒绝写入
+- v0.24.1：机检覆盖率区分「漏做」与「有意不机检」（`human_only` 声明与 `human_only_dimensions`，分母只算待机检维度）
+- v0.24.0：收敛与唤醒（只读）`bench-trend` 与 `GET /api/bench-trend`：按 strategy_version 聚合 scores.jsonl，输出 series/convergence/四类 wake_events/recommendation
 
 > AI生成

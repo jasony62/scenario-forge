@@ -276,6 +276,161 @@ class TestContractConsistency(unittest.TestCase):
             for key, value in expected_keys.items():
                 self.assertEqual(str(q.get(key)), value, f"{tool_name} HTTP 映射 {key}")
 
+    def test_friction_admin_endpoint_contract(self):
+        """3b：/api/friction 登记为管理员端点，不进能力矩阵/工具组/MCP/人专属集。"""
+        eps = [ep for ep in C.ENDPOINTS if ep["id"] == "friction"]
+        self.assertEqual(len(eps), 1)
+        self.assertEqual((eps[0]["method"], eps[0]["path"]), ("GET", "/api/friction"))
+        self.assertIn("/api/friction", [e["path"] for e in C.AGENT_ADMIN_ENDPOINTS])
+        self.assertFalse(any(c[2] == "GET /api/friction" for c in C.CAPABILITIES))
+        self.assertNotIn("sf_friction", mcp_tool_names())
+        self.assertNotIn("sf_friction",
+                         [t for ts in C.TOOL_GROUPS.values() for t in ts])
+        self.assertNotIn("sf_friction", C.HUMAN_ONLY_TOOLS)
+        api = C.openapi()
+        self.assertIn("/api/friction", api["paths"])
+        self.assertIn("/api/friction",
+                      api["x-sf-agent-endpoints"]["admin_only"])
+        self.assertEqual(C.describe(endpoint="friction")["endpoint"]["id"], "friction")
+
+    def test_canary_contract_three_ends(self):
+        """3c：canary 三端对齐（CLI/HTTP/MCP），admin 组 + HUMAN_ONLY。"""
+        eps = [ep for ep in C.ENDPOINTS if ep["id"] == "canary"]
+        self.assertEqual(len(eps), 1)
+        self.assertEqual((eps[0]["method"], eps[0]["path"]), ("POST", "/api/canary"))
+        self.assertIn("/api/canary", [e["path"] for e in C.AGENT_ADMIN_ENDPOINTS])
+        cap = next(c for c in C.CAPABILITIES if c[0] == "canary")
+        self.assertEqual(cap, ("canary", "canary", "POST /api/canary", "sf_canary"))
+        self.assertIn("sf_canary", C.TOOL_GROUPS["admin"])
+        self.assertIn("sf_canary", C.HUMAN_ONLY_TOOLS)
+        self.assertEqual(C.TOOL_TO_GROUP["sf_canary"], "admin")
+        mcp = load_mcp_module()
+        tools = [t["name"] for t in mcp.TOOLS]
+        self.assertEqual(len(tools), 46, "工具总数 43 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 43)
+        self.assertEqual(len(C.AGENT_META_TOOLS), 3)
+        canary_tool = next(t for t in mcp.TOOLS if t["name"] == "sf_canary")
+        self.assertEqual(canary_tool["annotate"], "human")
+        self.assertEqual(mcp.TOOL_HTTP["sf_canary"][:2], ("POST", "/api/canary"))
+        api = C.openapi()
+        self.assertIn("/api/canary", api["paths"])
+        self.assertIn("/api/canary",
+                      api["x-sf-agent-endpoints"]["admin_only"])
+        self.assertEqual(C.describe(endpoint="canary")["endpoint"]["id"], "canary")
+        # 不扩写 notes：默认 sf_contract 仍在 10KB 预算内
+        default = C.describe()
+        self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
+
+    def test_bench_freeze_contract_three_ends(self):
+        """4a：bench-freeze 三端对齐，admin 组 + HUMAN_ONLY。"""
+        eps = [ep for ep in C.ENDPOINTS if ep["id"] == "bench-freeze"]
+        self.assertEqual(len(eps), 1)
+        self.assertEqual((eps[0]["method"], eps[0]["path"]),
+                         ("POST", "/api/bench-freeze"))
+        self.assertIn("/api/bench-freeze",
+                      [e["path"] for e in C.AGENT_ADMIN_ENDPOINTS])
+        cap = next(c for c in C.CAPABILITIES if c[0] == "bench-freeze")
+        self.assertEqual(cap, ("bench-freeze", "bench-freeze",
+                               "POST /api/bench-freeze", "sf_bench_freeze"))
+        self.assertIn("sf_bench_freeze", C.TOOL_GROUPS["admin"])
+        self.assertIn("sf_bench_freeze", C.HUMAN_ONLY_TOOLS)
+        self.assertEqual(C.TOOL_TO_GROUP["sf_bench_freeze"], "admin")
+        mcp = load_mcp_module()
+        tool = next(t for t in mcp.TOOLS if t["name"] == "sf_bench_freeze")
+        self.assertEqual(tool["annotate"], "human")
+        self.assertEqual(mcp.TOOL_HTTP["sf_bench_freeze"][:2],
+                         ("POST", "/api/bench-freeze"))
+        self.assertIn("members", tool["inputSchema"]["properties"])
+        self.assertIn("bench_id", tool["inputSchema"]["properties"])
+        api = C.openapi()
+        self.assertIn("/api/bench-freeze", api["paths"])
+        self.assertIn("/api/bench-freeze",
+                      api["x-sf-agent-endpoints"]["admin_only"])
+        self.assertEqual(C.describe(endpoint="bench-freeze")["endpoint"]["id"],
+                         "bench-freeze")
+        # 版本纪律与预算约束
+        self.assertEqual(C.VERSION, "0.25.0")
+        default = C.describe()
+        self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
+
+    def test_bench_run_score_contract_three_ends(self):
+        """4b：bench-run / bench-score 三端对齐，admin 组 + HUMAN_ONLY，工具总数 46。"""
+        mcp = load_mcp_module()
+        tools = [t["name"] for t in mcp.TOOLS]
+        self.assertEqual(len(tools), 46, "工具总数 43 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 43)
+        self.assertEqual(len(C.AGENT_META_TOOLS), 3)
+        api = C.openapi()
+        for eid, path in (("bench-run", "/api/bench-run"),
+                          ("bench-score", "/api/bench-score")):
+            eps = [ep for ep in C.ENDPOINTS if ep["id"] == eid]
+            self.assertEqual(len(eps), 1)
+            self.assertEqual((eps[0]["method"], eps[0]["path"]), ("POST", path))
+            self.assertIn(path, [e["path"] for e in C.AGENT_ADMIN_ENDPOINTS])
+            cap = next(c for c in C.CAPABILITIES if c[0] == eid)
+            self.assertEqual(cap, (eid, eid, "POST " + path, "sf_" + eid.replace("-", "_")))
+            tool_name = "sf_" + eid.replace("-", "_")
+            self.assertIn(tool_name, C.TOOL_GROUPS["admin"])
+            self.assertIn(tool_name, C.HUMAN_ONLY_TOOLS)
+            self.assertEqual(C.TOOL_TO_GROUP[tool_name], "admin")
+            tool = next(t for t in mcp.TOOLS if t["name"] == tool_name)
+            self.assertEqual(tool["annotate"], "human")
+            self.assertEqual(mcp.TOOL_HTTP[tool_name][:2], ("POST", path))
+            self.assertIn(path, api["paths"])
+            self.assertIn(path, api["x-sf-agent-endpoints"]["admin_only"])
+            self.assertEqual(C.describe(endpoint=eid)["endpoint"]["id"], eid)
+        # 新增端点/工具不应扩写 notes；默认契约仍在 10KB 预算内
+        default = C.describe()
+        self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
+
+    def test_init_rubric_contract_three_ends(self):
+        """受审计 init-rubric：三端对齐，admin 组 + HUMAN_ONLY，annotate=human，工具总数 46。"""
+        eps = [ep for ep in C.ENDPOINTS if ep["id"] == "init-rubric"]
+        self.assertEqual(len(eps), 1)
+        ep = eps[0]
+        self.assertEqual((ep["method"], ep["path"]), ("POST", "/api/init-rubric"))
+        self.assertIn("/api/init-rubric",
+                      [e["path"] for e in C.AGENT_ADMIN_ENDPOINTS])
+        self.assertIn("/api/init-rubric", C.openapi()["x-sf-agent-endpoints"]["admin_only"])
+        self.assertTrue(ep["params"]["body"]["version"]["required"])
+        self.assertFalse(ep["params"]["body"]["from"]["required"])
+        for err in ("MISSING_FIELD", "VALIDATION", "NOT_FOUND", "CONFLICT"):
+            self.assertIn(err, ep["errors"])
+        cap = next(c for c in C.CAPABILITIES if c[0] == "init-rubric")
+        self.assertEqual(cap, ("init-rubric", "init-rubric",
+                               "POST /api/init-rubric", "sf_init_rubric"))
+        self.assertIn("sf_init_rubric", C.TOOL_GROUPS["admin"])
+        self.assertNotIn("sf_init_rubric", C.TOOL_GROUPS["scenario_edit"])
+        self.assertIn("sf_init_rubric", C.HUMAN_ONLY_TOOLS)
+        self.assertEqual(C.TOOL_TO_GROUP["sf_init_rubric"], "admin")
+        mcp = load_mcp_module()
+        tools = [t["name"] for t in mcp.TOOLS]
+        self.assertEqual(len(tools), 46, "工具总数 43 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 43)
+        self.assertEqual(len(C.AGENT_META_TOOLS), 3)
+        self.assertIn("sf_init_rubric", tools)
+        tool = next(t for t in mcp.TOOLS if t["name"] == "sf_init_rubric")
+        self.assertEqual(tool["annotate"], "human")
+        self.assertEqual(tool["inputSchema"].get("required"), ["version"])
+        self.assertIn("from", tool["inputSchema"]["properties"])
+        self.assertEqual(mcp.TOOL_HTTP["sf_init_rubric"][:2],
+                         ("POST", "/api/init-rubric"))
+        q, body = mcp.TOOL_HTTP["sf_init_rubric"][2](
+            {"project": "p", "version": "rubric-v2", "from": "rubric-v1"})
+        self.assertIsNone(q)
+        self.assertEqual(body, {"project": "p", "version": "rubric-v2",
+                                "from": "rubric-v1"})
+        cli = tool["args"]({"project": "p", "version": "rubric-v2",
+                            "from": "rubric-v1"})
+        self.assertEqual(cli[:4], ["--project", "p", "init-rubric", "--version"])
+        self.assertIn("--from", cli)
+        api = C.openapi()
+        self.assertIn("/api/init-rubric", api["paths"])
+        self.assertEqual(C.describe(endpoint="init-rubric")["endpoint"]["id"],
+                         "init-rubric")
+        default = C.describe()
+        self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
+
     def test_docs_schema_file_fresh(self):
         """docs/api-schema.json 必须与代码生成完整一致（改契约后须重导出）。"""
         p = ROOT / "docs" / "api-schema.json"

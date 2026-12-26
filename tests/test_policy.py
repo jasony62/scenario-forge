@@ -95,7 +95,7 @@ class PolicyTest(unittest.TestCase):
                    "--tasks", "T1:核心:5,T2:周边:3")[0] == 0
         assert run("--project", PROJECT, "add-persona", "--name", "甲",
                    "--anchor", "测试甲", "--negative", "不熟目录")[0] == 0
-        assert run("--project", PROJECT, "init-rubric")[0] == 0
+        assert run("--project", PROJECT, "init-rubric", "--version", "rubric-v1")[0] == 0
 
     @classmethod
     def tearDownClass(cls):

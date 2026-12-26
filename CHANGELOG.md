@@ -3,6 +3,223 @@
 代码版本以 `scripts/contract.py` 的 `VERSION` 为准（`/health`、响应头 `X-SF-Version` 同源）。
 标「文档」的条目只改说明，代码版本不变。
 
+## v0.25.0
+
+- **受审计的判据集初始化 `init-rubric`**：既有命令扩展为 `init-rubric --version rubric-vN
+  [--from rubric-vM]`，并同步 CLI / HTTP `POST /api/init-rubric` / MCP `sf_init_rubric`
+  （`TOOLS` 与 `TOOL_HTTP` 两处均登记）。`--version` 必填且不得与已有判据集重名，
+  重名返回 `409 CONFLICT` 绝不覆盖；`--from` 可选、缺省 `rubric-v1`（初始化 `rubric-v1`
+  且来源缺省时用内置默认模板）。复制来源全部结构（dimensions 权重/question/method、
+  pass_rule、failure_levels、demote_rule、description）原样保留，仅把 `version` 改为
+  目标版本；来源文件一字节不动。写入经项目路径单点（`SF_PROJECTS_DIR`）并追加台账
+  审计（含 `rubric_version` / `source_rubric` / `evidence_ref`）；对 `_benches/` 只读快照
+  的写入仍统一拒绝（结构化 `CONFLICT`）。
+- **权限收紧为人专属**：`sf_init_rubric` 移入 `TOOL_GROUPS.admin`（从 `scenario_edit` 移除），
+  加入 `HUMAN_ONLY_TOOLS`，MCP `annotate=human`；智能体令牌一律 `403 HUMAN_ONLY`（即使
+  手改注入 admin 组）。不新增能力组、不改角色预设、不改既有 `HUMAN_ONLY_TOOLS` 项与
+  审批/状态机语义。
+- **契约与三端同步**：`CAPABILITIES` / `ENDPOINTS`（移入 `AGENT_ADMIN_ENDPOINTS` 并在
+  OpenAPI `admin_only` 暴露）同步 `version`/`from` 入参与错误码；重导
+  `docs/api-schema.json`；不扩写 `contract.notes`（默认 `sf_contract` 保持预算）。
+  端点总数 66、工具总数 46 不变（`init-rubric`/`sf_init_rubric` 原已存在）；前端
+  `grid.js` 初始化调用补传 `version`，`/46` 文案不变。
+- 测试 240 → **245** 全过：新增复制后源判据集字节不变、目标结构仅 version 变化、
+  重名 `CONFLICT`、`--version` 必填/非法版本校验、来源缺失 `NOT_FOUND`、台账审计字段、
+  `_benches/` 快照写入拒绝、403 `HUMAN_ONLY`（含 `--token` 模式与 MCP HTTP）、
+  三端工具数 46 与契约一致性断言；现有测试调用同步补 `--version rubric-v1`。
+
+## v0.24.1
+
+- **机检覆盖率区分「漏做」与「有意不机检」**：判据维度可声明 `"human_only": true`
+  （可选 `human_only_reason`），`rubrics.machine_check` 增加 `judged_dimensions` /
+  `human_only_dimensions`，分母改为待机检维度数；人工判读维度单列，不进分母。
+  目的：让「心智负担」这类只能人判的维度不被记成缺口，而真正漏写断言的维度仍然显形。
+- 端点/工具不变（66 / 46）；测试 239 → **240** 全过。
+
+## v0.24.0
+
+- **收敛与唤醒（只读）**：新增 `bench-trend --bench BENCH-x [--window 3] [--eps 0.10]`
+  与 `GET /api/bench-trend`。按 `strategy_version` 聚合 `BENCH-x.scores.jsonl`，输出
+  `series`（每版 mean_total / pass_rate / f1_count / 失败场景集）、`convergence`
+  （最近 window 版 mean_total 极差 ≤ eps 且窗口内无 F1 才算收敛）、`wake_events`
+  与 `recommendation`（training / guarded）。
+- 四类唤醒事件：`defect_recur`（同一冻结标尺卷上同一场景 F1/F2 跨版本再现）、
+  `score_regression`（较上一版下降 ≥ eps）、`unstable_rerun`（同版本重跑 span > eps）、
+  `missing_observation`（报告缺失，判定不完整——不知道不等于没失败）。
+- **不改状态**：`recommendation` 只是建议，不写任何状态文件、不动审批策略；
+  转守护由人确认后改审批策略与巡检节奏。端点属管理员专属（智能体令牌 403
+  FORBIDDEN_SCOPE），不新增 MCP 工具，工具总数仍 46。
+- 端点 65 → 66。`test_forge` 新增 `TestBenchTrend`（3 例：平稳三版收敛并建议守护、
+  缺陷复发+分数回退两个唤醒事件、未冻结卷 NOT_FOUND）。测试 236 → **239** 全过。
+
+## v0.23.0
+
+- **判据可执行**：新增 `scripts/assertion.py`（零依赖断言 DSL：`field_equals` /
+  `contains` / `regex` / `exit_code`；`path` 支持 `a.b[0].c`；组内 AND；字段缺失即
+  不通过；空组不通过）。写入期 `validate` 拒收恒真写法（空串 `contains`）、非法正则、
+  未知 kind；运行期 `is_vacuous` 用三组「字段在、值错」的观测回放判定空转，并带阴性
+  对照（弱判据不误判）。
+- **`report` 执行判据**：`evidence.scenario_evals[].observed` 提供观测时，按场景
+  `acceptance_ref` 指向维度的 `asserts` 机检，报告新增 `machine_checks` /
+  `machine_coverage` / `machine_divergence`。未给观测记 `no_observation` 而非通过；
+  机器判不过而人总分过线单列分歧。判据带非法断言时 `report` 硬失败 `VALIDATION`。
+- **金丝雀 CANARY-01（判据恒真）由 known_gap 转为可检**：两类注入（非法写法 /
+  合法但恒真的正则）+ 阴性对照；`known_gaps` 清空，`catch_rate` 分母由 4 项变 5 项，
+  `raw_coverage` 与之相同。`rubrics` 命令新增 `machine_check` 机检覆盖率。
+- 新增 `tests/test_assertion.py`（18 例）并注册；`test_forge` 新增
+  `TestMachineCheck`（4 例：机检通过、机检失败记分歧、无观测不算通过、字段缺失即不通过）。
+  测试 214 → **236** 全过。
+- 未改协议：无新增端点与工具，端点 65、工具 46 不变。
+
+## v0.22.0
+
+- **时间单点（可复现前置）**：新增 `scripts/clock.py`，全仓 `datetime.now()` 一律改经
+  `clock.now()`（policy / forge / server / agents / prompts / bundle 共 21 处）。设
+  `SF_NOW`（ISO8601，支持 `Z` 后缀）即可冻结时间，日配额、未审配额、摩擦指标窗口、
+  事件归档日期、报告与台账时间戳、令牌过期与心跳一并跟随。非法值回落真实时间并在
+  stderr 提示一次，不静默失败。
+- 目的：让「同一实验可原样重放」成为可断言的能力——它是不等式 `max|Δmean_total| ≤ 0.10`
+  方差门的前置条件；跨天重跑旧口径下配额与窗口都会漂移。
+- 新增 `tests/test_clock.py`（6 例：iso/Z 冻结、非法值回落、未设回落、全仓无裸
+  `datetime.now()` 守卫、CLI `friction` 窗口跟随冻结）。测试 208 → 214 全过。
+- 未改协议：无新增端点与工具，工具总数 46、端点 65 不变。
+
+## v0.21.0
+
+- **标尺卷运行与出分（改造一 4b）**：新增人专属 CLI `bench-run` / `bench-score`、HTTP
+  `POST /api/bench-run` / `POST /api/bench-score` 与 MCP 工具 `sf_bench_run` /
+  `sf_bench_score`（admin 能力组，annotate=human，列入 `HUMAN_ONLY_TOOLS`；智能体令牌
+  一律 403 `HUMAN_ONLY`）。同步 `CAPABILITIES` / `ENDPOINTS` / `AGENT_ADMIN_ENDPOINTS`，
+  MCP 工具总数 44→46（43 业务 + 3 元工具），端点 63→65；重导 `docs/api-schema.json`；
+  不扩写 `contract.notes`（默认 `sf_contract` 保持 10KB 预算）；前端 `/44` 文案改 `/46`。
+- **`bench-run`**：三端一律传 `--project <活项目>`（快照路径由 `bench/BENCH-xxx.json`
+  清单派生 `_benches/BENCH-xxx-<base_project>/`，不传 `_bench-*` 项目名）；校验清单存在、
+  快照完整且 `members_hash` 与内容一致；成员取自清单 `members`，生成 `build_mode=bench`
+  的一次性 suite（记录 `bench_ref` / `bench_repeat` / `snapshot_project`），绕开
+  `build-suite` 未关闭等价卷 `CONFLICT` 与 `custom-suite` 30 分钟确认限制；返回
+  `suite_id` / `snapshot_project` / `bench_ref` / `repeat`；只新增活项目 `suites/` 记录，
+  不写台账、不改活库场景/画像/判据/网格与只读快照。
+- **`bench-score`**：先重算快照 `members_hash`（成员卡内容 + 判据集文件）与清单比对，
+  不一致直接结构化 `CONFLICT` 拒收（`details.reason=members_hash_mismatch`）；从对应报告
+  `RPT-DM-<suite_id>.json` 读取 `bench_ref` / `strategy_version` 坐标与 `scenario_evals`，
+  `bench_ref` 非空而 `strategy_version` 为空拒绝（`VALIDATION`），评分场景须覆盖清单
+  `members`。行字段 `run_at/bench_ref/strategy_version/agent_id/suite_id/repeat/mean_total/
+  pass_rate/f1_count/by_dimension`（另 `via`；字段名不用 `policy_version`）；`pass_rate`
+  口径写死为「`total ≥ 清单 pass_line` 且 `failure_levels` 不含 rubric
+  `pass_rule.forbidden_levels`（默认 F1/F2）的场景占比」，`mean_total`（均值，保留 2 位）、
+  `f1_count`、`by_dimension`（列均值，保留 2 位）与报告 `scenario_evals` 同源。
+  `BENCH-xxx.scores.jsonl` 幂等追加，唯一键
+  `(bench_ref, strategy_version, agent_id, suite_id, repeat)` 重复调用不产生重复行；
+  同策略两跑可用不同 `suite_id` 或 `repeat` 形成独立行，并输出方差门
+  （同 `bench_ref+strategy_version` 至少两跑，`max |mean_total 差| ≤ 0.10` 为稳定）。
+  报告已有 `agent_id` 时 `strategy_version` 仅取令牌映射坐标，显式 `--strategy-version`
+  被拒；仅本机管理员在报告无 `agent_id` 时可用其兜底，行内 `via=cli` 留痕。
+- 测试 208 用例（新增 `bench-run` 防重绕过与只读/活库保护、`members_hash` 篡改拒收、
+  报告坐标非空约束、`scores.jsonl` 幂等与方差门、CLI 兜底 `via=cli`、403 HUMAN_ONLY、
+  三端工具数 46 与契约一致性断言）全过。
+
+## v0.20.0
+
+- **标尺卷存储与冻结（改造一 4a）**：新增人专属 CLI `bench-freeze`、HTTP
+  `POST /api/bench-freeze` 与 MCP 工具 `sf_bench_freeze`（admin 能力组，annotate=human，
+  列入 `HUMAN_ONLY_TOOLS`；智能体令牌一律 403 `HUMAN_ONLY`）。同步 `CAPABILITIES` /
+  `ENDPOINTS` / `AGENT_ADMIN_ENDPOINTS`，MCP 工具总数 43→44（41 业务 + 3 元工具），
+  重导 `docs/api-schema.json`；不扩写 `contract.notes`（默认 `sf_contract` 保持 10KB 预算）。
+- **路径单点与统一口径**：`paths.py` 新增 `benches_dir()` / `project_bench_dir()` /
+  `bench_manifest_file()` / `bench_scores_file()` / `bench_snapshot_dir()`。冻结清单
+  `BENCH-xxx.json` 与评分台账 `BENCH-xxx.scores.jsonl` 落 `<数据根>/<活项目>/bench/`；
+  完整可运行只读快照副本落 `<数据根>/_benches/<bench_id>-<base_project>/`（含 grid.json、
+  personas/、rubrics/、suite-rules.json、scenarios/ 等）。CLI/HTTP/MCP 一律传
+  `--project <活项目>`，由清单派生快照路径，不传 `_benches/` 项目名。
+- **冻结清单与只读保护**：清单字段 `bench_id / base_project / frozen_at / frozen_by /
+  note / rubric_ref / pass_line / members / members_hash`；`members_hash` 确定性覆盖
+  成员卡内容、判据集文件与卷面判据参数。卷号只增不改，已存在卷号再次冻结返回
+  `409 CONFLICT`，绝不覆盖；冻结不改活库业务文件。`_benches/` 快照在 Project 层统一入口
+  拒绝任何写操作（`propose` / `approve` / `update-*` / `delete-*` / `set-grid` /
+  `bench-freeze` 等返回结构化 `CONFLICT`），只读命令可用；继续被 `list_projects()`、
+  `/health` 与绕行巡检排除。本阶段只做 4a 存储与冻结，不做 bench-run / bench-score（4b）。
+- 契约升 0.20.0（端点 63、MCP 工具 44），README 增「标尺卷存储与冻结（4a）」、同步
+  `/44` 前端文案与本阶段测试计数；测试 201 用例（新增冻结副本完整性/`members_hash`
+  对成员卡与判据集敏感/重复冻结 CONFLICT/副本写操作被拒/活库不受影响/三端工具数与
+  403 HUMAN_ONLY 断言）全过。
+
+## v0.19.0
+
+- **金丝雀缺陷巡检（改造三 3c）**：新增人专属 CLI `canary`、HTTP
+  `POST /api/canary`（兼容 `GET`）与 MCP 工具 `sf_canary`（admin 组，annotate=human，
+  加入 `HUMAN_ONLY_TOOLS`；智能体令牌一律 403 `HUMAN_ONLY`）；同步 `CAPABILITIES` /
+  `ENDPOINTS` / `AGENT_ADMIN_ENDPOINTS`，MCP 工具总数 42→43（40 业务 + 3 元工具），
+  重导 `docs/api-schema.json`；不扩写 `contract.notes`（默认 `sf_contract` 保持 10KB 预算）。
+- **一次性临时副本隔离**：巡检把目标项目复制到临时根（经 `SF_PROJECTS_DIR` 单点解析，
+  子进程跑完即清理），缺陷注入只在副本内，不改动活库/默认项目/台账/提案；结果写
+  `<项目>/bench/CANARY-RESULT.json`（`bench/` 从绕行业务文件扫描排除），不污染业务数据。
+- **五项金丝雀诚实口径**：
+  - CANARY-01（判据恒真）属方案排除的独立工作项，登记 `known_gaps`，不伪造检测；
+    `catch_rate` 只按可检项（CANARY-02..05）计算，同时输出 `raw_coverage`（4/5=0.8），
+    不声称整体 100%；门禁 `gate.passed` 只看可检项。
+  - CANARY-03（失败模式写成结果描述）新增可解释提案校验规则：拒绝结论式/结果式表述
+    （如「预期结果未达成/任务失败/体验不好」），要求描述可观察失败现象；覆盖
+    `new_scenario` / `update_scenario` / `append_failure_mode`，不误伤现有正常提案。
+  - CANARY-04（判据引用不存在维度）与 CANARY-05（相似度 ≥ 0.6）按仓库真实校验路径
+    注入并判定，如实标注生效路径：CANARY-04 由 `report` + `assisted_policy` 捕获
+    （human `propose` 未拦截），CANARY-05 仅在 `assisted_policy` 生效（human `propose`
+    不去重）；不虚报覆盖。
+- 测试 194 用例（新增 CANARY-03 校验/不误伤、临时副本不污染活库、catch_rate 与
+  known_gaps 口径、HUMAN_ONLY 403、三端工具数与契约一致性断言）全过。
+
+## v0.18.0
+
+- **四项摩擦指标聚合（改造三 3b）**：新增 CLI 子命令 `friction` 与管理员端点
+  `GET /api/friction`（加入 `AGENT_ADMIN_ENDPOINTS`，仅控制台/本机 CLI；智能体令牌
+  403 `FORBIDDEN_SCOPE`）。全部从归档事件与台账既有字段计算，默认 30 天窗口
+  （`--days` / `days=`）：
+  - 错误率 = `(fail + denied) / calls`；
+  - 调用密度 = 同一 `run_id` 内 `calls ÷ 该 run_id 的台账业务事件数`（仅统计带
+    `run_id` 的 run；分母为同窗口该 run 的全部台账条目，分母为 0 的 run 不参与聚合）；
+  - 自省返工率 = 「取全量契约（无 endpoint，且 section 为空或 all）后又按
+    `endpoint=` 单取」的次数 ÷ 取契约次数；
+  - 绕行率 = 归档 `op=suspect_offbook` 事件数 ÷ 成功写调用数；仅由管理员显式
+    `friction --check-offbook` / `GET /api/friction?offbook=1` 触发巡检并写归档，
+    绝不在免鉴权 `/api/health` 中执行。
+- **绕行巡检去噪**：基线水位存数据根 `_offbook_state.json`（经 `paths.py`），
+  默认 5 分钟 grace 窗口（`--grace-seconds` 可调）；只 `stat` 项目业务文件 mtime，
+  不读文件内容；排除 `_events`/`_benches` 等运行时目录、隐藏/原子写 tmp 文件、
+  目录项；成功写事件（智能体写工具 + 人审/管理写端点）与台账条目可解释变更，
+  覆盖 CLI 写路径；命中不一致追加一条 `op=suspect_offbook` 归档事件。
+- 自省可观测：`/api/contract` 调用经服务端中间件记录事件（任意有效智能体令牌可拉取
+  契约，不绑定项目 scope），事件保留可选 `section`/`endpoint` 字段。不新增 MCP 工具，
+  不改 `CAPABILITIES` / `TOOL_GROUPS` / `HUMAN_ONLY_TOOLS` / 角色预设，不扩写
+  `contract.notes`（默认 `sf_contract` 保持 10KB 预算）；`ENDPOINTS` 登记
+  `/api/friction` 并重导 `docs/api-schema.json`；契约升 0.18.0。
+- 测试 188 用例（新增四项公式与 30 天窗口、绕行基线去噪/不读正文/grace 与写调用
+  抑制、管理员端点权限、契约一致性断言）全过。
+
+## v0.17.0
+
+- **报告带坐标（改造二 2a+2b）**：`RPT-DM-<suite_id>.json` 顶层新增可选坐标
+  `bench_ref` 与 `strategy_version`（缺省 null，时间复用 `evaluated_at`，不引入
+  `run_at`，`scenario_evals` 原样不动）；旧报告缺字段读取兼容，`reports` /
+  `demands` 摘要与单卡全文透出坐标。`bench_ref` 非空而 `strategy_version` 为空时
+  返回 `VALIDATION`。
+- **策略版本由令牌映射**：`_agents.json` 条目新增可选 `strategy_version`（字符串或
+  null，由人维护；与审批策略整数 `policy_version` 严格区分），create/update 校验
+  并脱敏透出；服务端鉴权经 `SF_ACTOR_JSON` 注入，`forge.py actor_context()` 白名单
+  同步加入；`cmd_report` 只取服务端注入值，不信任载荷里的 `actor` /
+  `strategy_version`，防止评估者伪造。
+- 契约升 0.17.0：同步 `agents-create` / `agents-update` 字段与
+  `report` / `reports` / `demands` 返回声明，重导 `docs/api-schema.json`；
+  默认 `sf_contract` 仍不返回端点明细（保持 10KB 预算）。不新增端点/工具/能力组，
+  不改事件端点字段、角色预设、HUMAN_ONLY 与审批/状态机语义。
+- **事件日志按日归档 + 内部目录误计修复（改造三 3a，内部）**：新事件写入
+  `SF_PROJECTS_DIR/_events/YYYY-MM-DD.jsonl`，单日分片超 64MB 追加切到 `-02`、`-03`…
+  保留 180 天并在读/写时惰性清理；追加与切分带线程锁 + 文件锁；旧版
+  `_agent_events.jsonl` 与 `.1` 继续读取汇总且不参与清理；事件结构原样，仅为后续
+  自省返工率透传可选 `section`/`endpoint`。`forge.list_projects()` 与 `/health`
+  `project_count` 只计含 `grid.json` 的项目目录，排除 `_events`、`_benches` 等内部目录。
+  不改契约端点/能力矩阵/MCP 工具与版本号。
+- 测试 181 用例（新增旧报告兼容、坐标写入与透出、bench 缺版本 VALIDATION、
+  令牌映射防载荷伪造、红线快照；事件归档迁移/并发/清理/兼容与目录口径断言）全过。
+
 ## v0.16.0
 
 - **数据边界重构**：`projects/` 改为纯运行时数据根并整体加入 `.gitignore`，

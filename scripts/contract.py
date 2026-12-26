@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.16.0"
+VERSION = "0.25.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -174,7 +174,8 @@ PROPOSAL_OPS = {
             "scenario.persona_anchor": _s("画像编号，须在画像库中", example="P-001"),
             "scenario.task": _s("任务描述"),
             "scenario.expected_outcome": _s("预期结果（可判定的验收口径）"),
-            "scenario.failure_modes": _s("失败模式清单", typ="array"),
+            "scenario.failure_modes": _s("失败模式清单（每条须描述可观察失败现象，"
+                                         "拒绝结论式/结果式表述如“预期结果未达成”）", typ="array"),
             "scenario.acceptance_ref": _s("判据引用 rubric-vX#Dn", example="rubric-v1#D1"),
             "scenario.status": _s("candidate/active 等，枚举见 enums.scenario_status"),
             "scenario.task_axis": _s("任务轴 id，如 T1", required=False),
@@ -288,6 +289,10 @@ CAPABILITIES = [
     ("projects", "projects", "GET /api/projects", "sf_projects"),
     ("stats", "stats", "GET /api/stats", "sf_stats"),
     ("check", "check", "GET /api/check", "sf_check"),
+    ("canary", "canary", "POST /api/canary", "sf_canary"),
+    ("bench-freeze", "bench-freeze", "POST /api/bench-freeze", "sf_bench_freeze"),
+    ("bench-run", "bench-run", "POST /api/bench-run", "sf_bench_run"),
+    ("bench-score", "bench-score", "POST /api/bench-score", "sf_bench_score"),
     ("list", "list", "GET /api/scenarios", "sf_list_scenarios"),
     ("scenario-detail", "scenario-detail", "GET /api/scenario-detail", "sf_scenario_detail"),
     ("personas", "personas", "GET /api/personas", "sf_personas"),
@@ -338,8 +343,7 @@ TOOL_GROUPS = {
         "sf_approval_policy",
     ],
     "scenario_edit": [
-        "sf_propose", "sf_add_persona", "sf_set_grid", "sf_init_rubric",
-        "sf_update_persona",
+        "sf_propose", "sf_add_persona", "sf_set_grid", "sf_update_persona",
     ],
     "suite": ["sf_build_suite", "sf_custom_suite", "sf_close_suite"],
     "demand": ["sf_derive", "sf_demand_status"],
@@ -349,7 +353,8 @@ TOOL_GROUPS = {
         "sf_new_project", "sf_rename_project", "sf_delete_project",
         "sf_export_project", "sf_import_project",
         "sf_approve", "sf_reject", "sf_delete_demand", "sf_delete_persona",
-        "sf_set_approval_policy",
+        "sf_set_approval_policy", "sf_init_rubric", "sf_canary", "sf_bench_freeze",
+        "sf_bench_run", "sf_bench_score",
     ],
 }
 GROUP_ORDER = ["read", "scenario_edit", "suite", "demand", "eval", "admin"]
@@ -358,6 +363,8 @@ GROUP_ORDER = ["read", "scenario_edit", "suite", "demand", "eval", "admin"]
 HUMAN_ONLY_TOOLS = {
     "sf_approve", "sf_reject", "sf_delete_project",
     "sf_delete_persona", "sf_delete_demand", "sf_set_approval_policy",
+    "sf_init_rubric", "sf_canary", "sf_bench_freeze", "sf_bench_run",
+    "sf_bench_score",
 }
 
 # 工具 → 能力组（反向索引）
@@ -503,19 +510,25 @@ AGENT_ADMIN_ENDPOINTS = [
                          "role": {"type": "string", "required": True},
                          "scopes": {"type": "object", "required": True},
                          "expires_days": {"type": "integer", "required": False},
+                         "strategy_version": {"type": "string", "required": False,
+                                              "desc": "策略版本坐标（字符串或 null，由人维护；"
+                                                      "报告按令牌映射注入，与审批策略整数 version 不同）"},
                          "notes": {"type": "string", "required": False}}},
      "returns": ["agent", "token"], "errors": ["VALIDATION", "CONFLICT", "UNAUTHORIZED", "FORBIDDEN_SCOPE"],
      "note": "角色即权限契约：role!=custom 时 scopes 必须逐项目等于该角色预设能力组，"
              "偏离返回 409 CONFLICT（details: role/expected/given）；自由组合请用 custom。"
-             "agent 视图含 effective_role 与 role_drift。"},
+             "agent 视图含 effective_role 与 role_drift（以及 strategy_version）。"},
     {"id": "agents-update", "method": "POST", "path": "/api/agents/update",
      "capability": "agents-update",
-     "summary": "更新智能体（改名/改 scope/启停/过期）",
+     "summary": "更新智能体（改名/改 scope/启停/过期/策略版本）",
      "params": {"body": {"agent_id": {"type": "string", "required": True},
-                         "patch": {"type": "object", "required": True}}},
+                         "patch": {"type": "object", "required": True,
+                                   "desc": "可更新 name/display_name/role/scopes/status/"
+                                           "expires_at/notes/strategy_version（后者须为字符串或 null）"}}},
      "returns": ["agent"], "errors": ["VALIDATION", "CONFLICT", "NOT_FOUND"],
      "note": "改 role 或 scopes 时按合并后的结果校验：非 custom 角色的能力组必须等于预设组，"
-             "否则 409 CONFLICT（改角色须同时给该角色的组，或改用 custom）。"},
+             "否则 409 CONFLICT（改角色须同时给该角色的组，或改用 custom）。"
+             "strategy_version 为可选字符串或 null，由人维护，报告按令牌映射注入。"},
     {"id": "agents-rotate", "method": "POST", "path": "/api/agents/rotate-token",
      "capability": "agents-rotate",
      "summary": "轮换令牌（旧令牌立即失效）",
@@ -561,6 +574,153 @@ AGENT_ADMIN_ENDPOINTS = [
                           **_page_query(20)}},
      "returns": ["run", "events", "total", "count", "offset", "limit", "truncated"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION"]},
+    {"id": "friction", "method": "GET", "path": "/api/friction", "capability": "friction",
+     "summary": "四项摩擦指标聚合（错误率/调用密度/自省返工率/绕行率）；"
+                "绕行巡检须显式 offbook=1（默认不扫描项目文件）",
+     "params": {"query": {**Q_PROJECT,
+                          "days": {"type": "integer", "required": False,
+                                   "desc": "统计窗口天数，默认 30"},
+                          "offbook": {"type": "string", "required": False,
+                                      "desc": "=1/true 时显式执行绕行巡检（mtime 基线比对，"
+                                              "追加 op=suspect_offbook 归档事件）"},
+                          "grace_seconds": {"type": "integer", "required": False,
+                                            "desc": "绕行巡检 grace 窗口秒数，默认 300"}}},
+     "returns": ["ok", "project", "window_days", "error_rate", "call_density",
+                 "rework_rate", "self_rework_rate", "offbook_rate", "metrics",
+                 "counts", "by_run", "offbook_check"],
+     "errors": ["NOT_FOUND", "VALIDATION"],
+     "note": "管理员专属（控制台/本机 CLI）；智能体令牌 403 FORBIDDEN_SCOPE；"
+             "不新增 MCP 工具，也不进入免鉴权 /health"},
+    {"id": "bench-trend", "method": "GET", "path": "/api/bench-trend",
+     "capability": "bench-trend",
+     "summary": "标尺卷跨版本趋势（只读）：按 strategy_version 聚合 scores.jsonl，"
+                "给出收敛判定、四类唤醒事件与「训练/守护」建议",
+     "params": {"query": {**Q_PROJECT,
+                          "bench": {"type": "string", "required": True,
+                                    "desc": "标尺卷编号，如 BENCH-001（bench_id 为别名）"},
+                          "bench_id": {"type": "string", "required": False,
+                                       "desc": "bench 的别名"},
+                          "window": {"type": "integer", "required": False,
+                                     "desc": "收敛窗口版本数，默认 3，最小 2"},
+                          "eps": {"type": "number", "required": False,
+                                  "desc": "收敛容差，默认 0.10（与方差门同阈值）"}}},
+     "returns": ["ok", "project", "bench_id", "bench_ref", "manifest_file", "pass_line",
+                 "scores_file", "versions", "window", "eps", "series", "convergence",
+                 "wake_events", "recommendation"],
+     "errors": ["NOT_FOUND", "VALIDATION"],
+     "note": "只读：scores.jsonl 与报告是唯一事实源，不写分数/标尺卷/状态文件。"
+             "管理员专属（控制台/本机 CLI）；智能体令牌 403 FORBIDDEN_SCOPE；"
+             "不新增 MCP 工具，也不进入免鉴权 /health。"
+             "收敛＝最近 window 个策略版本 mean_total 极差 ≤ eps 且窗口内无 F1；"
+             "唤醒事件：defect_recur（同一冻结卷上同一场景 F1/F2 跨版本再现）/ "
+             "score_regression（较上一版下降 ≥ eps）/ unstable_rerun（同版本重跑 span > eps）/ "
+             "missing_observation（报告缺失，判定不完整）。recommendation 只是建议，"
+             "不改审批策略。"},
+    {"id": "init-rubric", "method": "POST", "path": "/api/init-rubric",
+     "capability": "init-rubric",
+     "summary": "【人专属】受审计地初始化或复制判据集：--version 必填且不得与已有判据集重名；"
+                "--from 缺省 rubric-v1，原样复制结构仅改 version，来源只读不改",
+     "params": {"body": {**Q_PROJECT,
+                         "version": {"type": "string", "required": True,
+                                     "desc": "目标判据集版本，如 rubric-v1 / rubric-v2；"
+                                             "已存在返回 409 CONFLICT 绝不覆盖"},
+                         "from": {"type": "string", "required": False,
+                                  "desc": "来源判据集版本，缺省 rubric-v1；"
+                                          "rubric-v1 自举时用内置默认模板"}}},
+     "returns": ["ok", "project", "version", "created", "source", "from", "ledger_event"],
+     "errors": ["MISSING_FIELD", "VALIDATION", "NOT_FOUND", "CONFLICT"],
+     "note": "人专属（admin 组 + HUMAN_ONLY_TOOLS）；智能体令牌一律 403 HUMAN_ONLY。"
+             "复制来源全部结构（dimensions/pass_rule/failure_levels/demote_rule/description）"
+             "仅把 version 改为目标版本，来源文件一字节不改；写入经项目路径并追加台账审计。"
+             "对 _benches/ 只读快照的写入统一拒绝（CONFLICT）。"},
+    {"id": "canary", "method": "POST", "path": "/api/canary", "capability": "canary",
+     "summary": "【人专属】金丝雀缺陷巡检：在一次性临时副本项目注入五类缺陷并判定捕获率；"
+                "不改活库/默认项目，结果写 <项目>/bench/CANARY-RESULT.json",
+     "params": {"body": Q_PROJECT},
+     "returns": ["ok", "project", "generated_at", "version", "canaries", "known_gaps",
+                 "known_gap_details", "catch_rate", "raw_coverage", "catch_rate_scope",
+                 "summary", "gate", "isolated", "result_file"],
+     "errors": ["NOT_FOUND"],
+     "note": "人专属（控制台/本机 CLI）；智能体令牌一律 403 HUMAN_ONLY（即使手改注入 admin 组）。"
+             "CANARY-01 判据恒真登记 known_gaps；catch_rate 只按可检项计算并同时给 raw_coverage。"},
+    {"id": "bench-freeze", "method": "POST", "path": "/api/bench-freeze",
+     "capability": "bench-freeze",
+     "summary": "【人专属】冻结标尺卷：生成只读快照副本与冻结清单（BENCH-xxx；卷号只增不改）",
+     "params": {"body": {**Q_PROJECT,
+                         "bench_id": {"type": "string", "required": False,
+                                      "desc": "标尺卷编号，如 BENCH-001；缺省自动递增"},
+                         "members": {"type": "array", "required": False,
+                                     "desc": "成员场景编号列表（缺省为活库全部非淘汰场景）"},
+                         "suite": {"type": "string", "required": False,
+                                   "desc": "按已有场景集成员冻结"},
+                         "rubric_ref": {"type": "string", "required": False,
+                                        "desc": "判据集引用，缺省 rubric-v1"},
+                         "pass_line": {"type": "number", "required": False,
+                                       "desc": "通过线，默认 4.0（0-5）"},
+                         "note": {"type": "string", "required": False},
+                         "frozen_by": {"type": "string", "required": False,
+                                       "desc": "冻结人（缺省取执行者上下文或 human）"}}},
+     "returns": ["ok", "bench_id", "base_project", "frozen_at", "frozen_by", "note",
+                 "rubric_ref", "pass_line", "members", "members_hash", "member_count",
+                 "manifest", "manifest_file", "scores_file", "snapshot_dir",
+                 "snapshot_path", "read_only"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"],
+     "note": "人专属（admin 组 + HUMAN_ONLY_TOOLS）；智能体令牌一律 403 HUMAN_ONLY。"
+             "清单/评分台账落 <活项目>/bench/，只读快照落 _benches/<bench_id>-<base_project>/；"
+             "成员哈希覆盖成员卡内容与判据集文件；已存在卷号再次冻结返回 409 CONFLICT，绝不覆盖。"},
+    {"id": "bench-run", "method": "POST", "path": "/api/bench-run",
+     "capability": "bench-run",
+     "summary": "【人专属】按标尺卷生成一次性基准场景集：校验清单与只读快照完整，"
+                "成员取自冻结清单 members；绕开组卷防重与特卷确认，不改活库业务与只读快照",
+     "params": {"body": {**Q_PROJECT,
+                         "bench": {"type": "string", "required": True,
+                                   "desc": "标尺卷编号，如 BENCH-001（也接受 bench_id 别名）"},
+                         "bench_id": {"type": "string", "required": False,
+                                      "desc": "bench 的别名"},
+                         "run_id": {"type": "string", "required": True,
+                                    "desc": "本次基准运行标识"},
+                         "repeat": {"type": "integer", "required": False,
+                                    "desc": "重复序号（默认 1；同策略两跑可用不同 suite_id 或 repeat 区分）"}}},
+     "returns": ["ok", "project", "suite_id", "snapshot_project", "snapshot_dir",
+                 "snapshot_path", "bench_ref", "bench_id", "run_id", "repeat",
+                 "members", "member_count", "build_mode", "suite_file", "manifest_file",
+                 "members_hash", "ledgered"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"],
+     "note": "人专属（admin 组 + HUMAN_ONLY_TOOLS）；智能体令牌一律 403 HUMAN_ONLY。"
+             "三端一律传活项目（--project/ project），快照路径由清单派生，不传 _benches 项目名；"
+             "仅新增 build_mode=bench 的 suite 记录（不写台账/场景/画像/判据/网格/快照）。"},
+    {"id": "bench-score", "method": "POST", "path": "/api/bench-score",
+     "capability": "bench-score",
+     "summary": "【人专属】按标尺卷与场景集从对应报告出分，幂等追加 BENCH-xxx.scores.jsonl："
+                "先校验 members_hash 与快照成员卡+判据集一致；报告 bench_ref 非空而 "
+                "strategy_version 为空时拒绝出分",
+     "params": {"body": {**Q_PROJECT,
+                         "bench": {"type": "string", "required": True,
+                                   "desc": "标尺卷编号，如 BENCH-001（也接受 bench_id 别名）"},
+                         "bench_id": {"type": "string", "required": False,
+                                      "desc": "bench 的别名"},
+                         "suite": {"type": "string", "required": True,
+                                   "desc": "场景集编号 SUITE-xxxx（也接受 suite_id 别名）"},
+                         "suite_id": {"type": "string", "required": False,
+                                      "desc": "suite 的别名"},
+                         "repeat": {"type": "integer", "required": False,
+                                    "desc": "重复序号（缺省取 bench-run 记录，默认 1）"},
+                         "strategy_version": {"type": "string", "required": False,
+                                              "desc": "仅本机管理员在报告无 agent_id 时显式兜底的"
+                                                      "策略版本（行内 via=cli；有 agent_id 时不可覆写）"}}},
+     "returns": ["ok", "project", "bench_id", "bench_ref", "suite_id", "repeat",
+                 "snapshot_project", "snapshot_dir", "members_hash", "manifest_file",
+                 "scores_file", "duplicate", "appended", "rows_count", "variance_gate",
+                 "row", "run_at", "strategy_version", "agent_id", "mean_total",
+                 "pass_rate", "f1_count", "by_dimension", "via", "fallback_via_cli"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"],
+     "note": "人专属（admin 组 + HUMAN_ONLY_TOOLS）；智能体令牌一律 403 HUMAN_ONLY。"
+             "行字段：run_at/bench_ref/strategy_version/agent_id/suite_id/repeat/mean_total/"
+             "pass_rate/f1_count/by_dimension（另有 via）；唯一键 (bench_ref, strategy_version, "
+             "agent_id, suite_id, repeat) 重复调用不重复追加。pass_rate：total ≥ 清单 pass_line "
+             "且 failure_levels 不含 rubric.pass_rule.forbidden_levels（默认 F1/F2）的场景占比；"
+             "mean_total、f1_count、by_dimension 均从报告 scenario_evals 同源聚合；"
+             "方差门：同 bench_ref+strategy_version 至少两跑，max |mean_total 差| ≤ 0.10 为稳定。"}
 ]
 
 # 端点明细：params 的 query/body 均给出必填与类型，returns 列关键字段
@@ -693,7 +853,7 @@ ENDPOINTS = [
                 "每条内嵌对应报告摘要 report（未评估为 null）",
      "params": {"query": {**Q_PROJECT, **_page_query(20)}},
      "returns": ["project", "count", "total", "offset", "limit", "truncated",
-                 "by_status", "demands"],
+                 "by_status", "demands", "bench_ref", "strategy_version"],
      "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "reports", "method": "GET", "path": "/api/reports", "capability": "reports",
      "summary": "评估报告清单（按卡归档，支持分页）；demand 查看单卡报告全文",
@@ -702,7 +862,7 @@ ENDPOINTS = [
                                      "desc": "需求卡编号，返回该卡报告全文"},
                           **_page_query(20)}},
      "returns": ["project", "count", "total", "offset", "limit", "truncated",
-                 "reports", "report"],
+                 "reports", "report", "bench_ref", "strategy_version"],
      "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "demand-detail", "method": "GET", "path": "/api/demand-detail", "capability": "demand-detail",
      "summary": "需求卡详情：卡全文（任务/约束/预期结果/状态历史）+ 归属场景集状态 + 最新报告",
@@ -786,11 +946,6 @@ ENDPOINTS = [
                                    "desc": '格式 "T1:核心:5,T2:周边:3"'}}},
      "returns": ["ok", "task_axis", "ledger_event"],
      "errors": ["MISSING_FIELD", "VALIDATION", "NOT_FOUND"]},
-    {"id": "init-rubric", "method": "POST", "path": "/api/init-rubric",
-     "capability": "init-rubric", "summary": "初始化 rubric-v1 判据集（幂等）",
-     "params": {"body": Q_PROJECT},
-     "returns": ["ok", "version", "created", "ledger_event"],
-     "errors": ["NOT_FOUND"]},
     {"id": "rubrics", "method": "GET", "path": "/api/rubrics", "capability": "rubrics",
      "summary": "全部判据集全文（评分维度/通过规则/失败分级）——评估前先看它",
      "params": {"query": Q_PROJECT},
@@ -883,12 +1038,19 @@ ENDPOINTS = [
                          "scenario_id": {"type": "string", "required": False,
                                          "desc": "场景编号（遗留路径，仅挂台账）"},
                          "actor": {"type": "string", "required": False,
-                                   "desc": "评估方，记入报告与流转历史"},
+                                   "desc": "评估方，记入报告与流转历史（智能体令牌调用时以服务端注入为准）"},
+                         "bench_ref": {"type": "string", "required": False,
+                                       "desc": "标尺卷编号（可选报告坐标，如 BENCH-001）；"
+                                               "非空时须有令牌映射的 strategy_version，否则 VALIDATION"},
                          "evidence": {"type": "object", "required": True,
-                                      "desc": "{scenario_evals:[{scenario_id,scores:{D1..D5},total,failure_levels,summary,new_failure_mode?}],summary}"}}},
+                                      "desc": "{scenario_evals:[{scenario_id,scores:{D1..D5},total,failure_levels,summary,new_failure_mode?}],summary,bench_ref?}；"
+                                              "载荷里的 actor/strategy_version 不生效"}}},
      "returns": ["ok", "demand", "report_id", "demand_status", "evaluated", "avg_total",
-                 "failed_scenarios", "prd_for", "ledgered", "legacy_mode"],
-     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"]},
+                 "failed_scenarios", "prd_for", "bench_ref", "strategy_version",
+                 "ledgered", "legacy_mode"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"],
+     "note": "卷级报告顶层带可选 bench_ref / strategy_version 坐标（缺省 null，旧报告读取兼容）；"
+             "时间复用 evaluated_at。strategy_version 由服务端按令牌映射注入，不信任载荷自报。"},
     {"id": "close-suite", "method": "POST", "path": "/api/close-suite",
      "capability": "close-suite",      "summary": "关轮：suite 置 closed 并回写成员结论（优先取本卷卷级报告的逐场景评分，遗留数据回落台账最近一条）",
      "params": {"body": {**Q_PROJECT, "suite_id": {"type": "string", "required": True},

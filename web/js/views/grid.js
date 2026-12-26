@@ -236,7 +236,7 @@ async function openDeletePersona(pid) {
 
 async function initRubric() {
   try {
-    const r = await apiPost('/api/init-rubric', {});
+    const r = await apiPost('/api/init-rubric', { version: 'rubric-v1' });
     resetRubricMeta();
     toast(r.created ? 'rubric-v1 已初始化（五个评分维度 D1–D5 入库）' : 'rubric-v1 已存在（改版不覆盖，新开 vX）');
     loadGrid();

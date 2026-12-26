@@ -118,7 +118,7 @@ async function updateScopePreview() {
     line.innerHTML = '尚未勾选任何能力组——该智能体将无法调用任何工具。';
     return;
   }
-  line.innerHTML = `该智能体在 <b>${esc(projects.join('、'))}</b> 可执行 <b>${tools.length}</b> 项，不可执行（人专属）：审批、驳回、删除项目、删除画像、删除需求卡。
+  line.innerHTML = `该智能体在 <b>${esc(projects.join('、'))}</b> 可执行 <b>${tools.length}</b> 项，不可执行（人专属）：审批、驳回、删除项目、删除画像、删除需求卡、金丝雀巡检、标尺卷冻结。
     <details style="margin-top:4px"><summary style="cursor:pointer;font-size:12px">看具体工具名</summary>
     <div style="font-size:11.5px;color:var(--sub);padding-top:2px">${esc(tools.join('、'))}</div></details>`;
 }
@@ -295,7 +295,7 @@ registerAction('agents:test', async d => {
   await modal(`测试连接 — ${a.display_name || a.name}`,
     `<div style="font-size:13.5px;line-height:1.9">
        ${j.ok ? `✅ <b>已连接</b>` : '⚠️ <b>测试未通过</b>'} · 身份 <b>${esc(a.display_name || a.name)}</b> · 角色 ${esc(ROLE_CN[a.role] || a.role)}<br>
-       可访问项目 ${esc(Object.keys(a.scopes || {}).join('、') || '—')} · 可用工具 ${(j.allowed_tools || []).length}/38 · 延迟 ${esc(j.latency_ms)}ms · 提示词 ${j.prompt_ok ? '✓' : '✗'}<br>
+       可访问项目 ${esc(Object.keys(a.scopes || {}).join('、') || '—')} · 可用工具 ${(j.allowed_tools || []).length}/46 · 延迟 ${esc(j.latency_ms)}ms · 提示词 ${j.prompt_ok ? '✓' : '✗'}<br>
        ${j.ok ? '' : `问题清单：<ul style="margin:4px 0 0 18px">${errs}</ul>`}
      </div>`, { okText: '关闭', noCancel: true, wide: true });
 });

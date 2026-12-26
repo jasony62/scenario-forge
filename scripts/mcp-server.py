@@ -94,6 +94,101 @@ def _intp(name, desc):
 
 RETOPTS = "（返回：本项目数据 JSON；错误时 structuredContent.error 带 code/message/details）"
 
+
+def _bench_freeze_cli(kw):
+    """bench-freeze 参数 → CLI（成员列表展开为多个 --scenario）。"""
+    args = ["--project", kw.get("project") or DEFAULT_PROJECT or "default", "bench-freeze"]
+    if kw.get("bench_id"):
+        args += ["--bench-id", str(kw["bench_id"])]
+    members = []
+    for key in ("members", "scenarios", "scenario_ids"):
+        val = kw.get(key)
+        if isinstance(val, list):
+            members.extend(str(x) for x in val)
+        elif isinstance(val, str) and val:
+            members.append(val)
+    for sid in members:
+        args += ["--scenario", sid]
+    if kw.get("suite"):
+        args += ["--suite", str(kw["suite"])]
+    if kw.get("rubric_ref"):
+        args += ["--rubric-ref", str(kw["rubric_ref"])]
+    if kw.get("pass_line") is not None and kw.get("pass_line") != "":
+        args += ["--pass-line", str(kw["pass_line"])]
+    if kw.get("note") is not None and kw.get("note") != "":
+        args += ["--note", str(kw["note"])]
+    by = kw.get("frozen_by") or kw.get("by")
+    if by:
+        args += ["--by", str(by)]
+    return args
+
+
+def _bench_freeze_body(kw):
+    body = {"project": _pj(kw)}
+    for key in ("bench_id", "members", "scenarios", "scenario_ids", "suite",
+                "rubric_ref", "pass_line", "note", "frozen_by", "by"):
+        v = kw.get(key)
+        if v is not None and v != "":
+            body[key] = v
+    return None, body
+
+
+def _bench_run_cli(kw):
+    """bench-run 参数 → CLI（bench/bench_id 别名兼容）。"""
+    args = ["--project", _pj(kw), "bench-run"]
+    bench = kw.get("bench") or kw.get("bench_id")
+    if bench:
+        args += ["--bench", str(bench)]
+    if kw.get("run_id"):
+        args += ["--run-id", str(kw["run_id"])]
+    if kw.get("repeat") not in (None, ""):
+        args += ["--repeat", str(kw["repeat"])]
+    return args
+
+
+def _bench_run_body(kw):
+    body = {"project": _pj(kw)}
+    bench = kw.get("bench") or kw.get("bench_id")
+    if bench:
+        body["bench"] = str(bench)
+    for key in ("run_id", "repeat"):
+        v = kw.get(key)
+        if v is not None and v != "":
+            body[key] = v
+    return None, body
+
+
+def _bench_score_cli(kw):
+    """bench-score 参数 → CLI（bench/bench_id、suite/suite_id 别名兼容）。"""
+    args = ["--project", _pj(kw), "bench-score"]
+    bench = kw.get("bench") or kw.get("bench_id")
+    if bench:
+        args += ["--bench", str(bench)]
+    suite = kw.get("suite") or kw.get("suite_id")
+    if suite:
+        args += ["--suite", str(suite)]
+    if kw.get("repeat") not in (None, ""):
+        args += ["--repeat", str(kw["repeat"])]
+    if kw.get("strategy_version") not in (None, ""):
+        args += ["--strategy-version", str(kw["strategy_version"])]
+    return args
+
+
+def _bench_score_body(kw):
+    body = {"project": _pj(kw)}
+    bench = kw.get("bench") or kw.get("bench_id")
+    if bench:
+        body["bench"] = str(bench)
+    suite = kw.get("suite") or kw.get("suite_id")
+    if suite:
+        body["suite"] = str(suite)
+    for key in ("repeat", "strategy_version"):
+        v = kw.get(key)
+        if v is not None and v != "":
+            body[key] = v
+    return None, body
+
+
 TOOLS = [
     # ---------- 自省（智能体接入第一步）
     {
@@ -458,18 +553,22 @@ TOOLS = [
         "description": "评估智能体回写评分证据（一卷一卡）：demand_id 对应卷级需求卡，"
                        "evidence={scenario_evals:[{scenario_id,scores:{D1..D5},total,failure_levels:[F1..F4],"
                        "summary,new_failure_mode?}],summary?}——须覆盖卡内全部场景。"
+                       "报告顶层写入 bench_ref（可选）与 strategy_version；strategy_version 由令牌映射注入，"
+                       "评估者载荷自报无效。"
                        "归档卷级报告（reports/RPT-DM-卷号.json）并自动流转 delivered→evaluated，"
                        "逐场景记台账、F1/F2 场景各自回流失败模式。scenario_id 为遗留路径（仅挂台账）。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
             "demand_id": _p("demand_id", "卷级需求卡编号 DM-卷号（推荐：报告归档+自动结单）"),
             "scenario_id": _p("scenario_id", "场景编号（遗留路径，与 demand_id 二选一）"),
-            "actor": _p("actor", "评估方，记入报告与流转历史"),
+            "actor": _p("actor", "评估方，记入报告与流转历史（令牌调用时以服务端注入为准）"),
+            "bench_ref": _p("bench_ref", "标尺卷编号（可选坐标，如 BENCH-001）"),
             "evidence": {"type": "object", "description": "评分证据 JSON（scenario_evals 数组）"},
         }, "required": ["evidence"]},
         "annotate": "write",
         "args": lambda kw: ["--project", kw.get("project") or "default", "report"]
                        + (["--demand", kw["demand_id"]] + (["--actor", kw["actor"]] if kw.get("actor") else [])
+                          + (["--bench-ref", kw["bench_ref"]] if kw.get("bench_ref") else [])
                           if kw.get("demand_id") else ["--scenario", kw["scenario_id"]])
                        + ["--evidence", json.dumps(kw["evidence"], ensure_ascii=False)],
     },
@@ -550,13 +649,22 @@ TOOLS = [
     },
     {
         "name": "sf_init_rubric",
-        "description": "初始化 rubric-v1 判据集入项目（幂等，不覆盖已有版本）。"
-                       "返回 {ok,version,created,ledger_event}。",
+        "description": "【人专属·管理员】受审计地初始化或复制判据集：version 必填，"
+                       "重名返回 CONFLICT 绝不覆盖；from 缺省 rubric-v1，原样复制来源结构"
+                       "（dimensions/pass_rule/failure_levels/demote_rule/description）"
+                       "仅把 version 改为目标版本，来源文件只读不改；写入追加台账审计。"
+                       "智能体令牌会被服务端 403 HUMAN_ONLY。"
+                       "返回 {ok,project,version,created,source,from,ledger_event}。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
-        }},
-        "annotate": "write",
-        "args": lambda kw: ["--project", kw.get("project") or "default", "init-rubric"],
+            "version": _p("version", "目标判据集版本（必填，如 rubric-v1 / rubric-v2）"),
+            "from": _p("from", "来源判据集版本（缺省 rubric-v1）"),
+        }, "required": ["version"]},
+        "annotate": "human",
+        "args": lambda kw: (
+            ["--project", kw.get("project") or DEFAULT_PROJECT or "default",
+             "init-rubric", "--version", str(kw.get("version") or "")]
+            + (["--from", str(kw["from"])] if kw.get("from") else [])),
     },
     {
         "name": "sf_rubrics",
@@ -604,6 +712,95 @@ TOOLS = [
                             "--json", json.dumps({k: v for k, v in kw.items()
                                                    if k in ("mode", "ops", "note") and v is not None},
                                                   ensure_ascii=False)],
+    },
+    {
+        "name": "sf_canary",
+        "description": "【人专属·管理员】金丝雀缺陷巡检：在一次性临时副本项目（SF_PROJECTS_DIR 隔离、"
+                       "跑完清理）注入五类缺陷并判定捕获率，不改动活库/默认项目；结果写 "
+                       "<项目>/bench/CANARY-RESULT.json。CANARY-01（判据恒真）登记 known_gaps，"
+                       "catch_rate 只按可检项计算并同时给 raw_coverage；CANARY-03 结论式失败模式被提案校验拒绝；"
+                       "CANARY-04/05 如实标注 report/assisted 生效路径。"
+                       "智能体令牌会被服务端 403 HUMAN_ONLY。"
+                       "返回 {ok,project,canaries,known_gaps,catch_rate,raw_coverage,summary,gate,result_file}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "项目名，缺省 default"),
+        }},
+        "annotate": "human",
+        "args": lambda kw: ["--project", kw.get("project") or "default", "canary"],
+    },
+    {
+        "name": "sf_bench_freeze",
+        "description": "【人专属·管理员】冻结标尺卷（BENCH-xxx）：把活项目完整复制为只读快照 "
+                       "_benches/<bench_id>-<base_project>/，并在 <项目>/bench/ 写冻结清单 "
+                       "BENCH-xxx.json 与 BENCH-xxx.scores.jsonl。清单含 bench_id/base_project/"
+                       "frozen_at/frozen_by/note/rubric_ref/pass_line/members/members_hash；"
+                       "members_hash 覆盖成员卡内容与判据集文件。卷号只增不改：已存在卷号再次冻结 "
+                       "返回 CONFLICT，绝不覆盖；冻结后成员不可随活库演进，要改请冻结 BENCH-002。"
+                       "智能体令牌会被服务端 403 HUMAN_ONLY。"
+                       "返回 {ok,bench_id,base_project,frozen_at,frozen_by,note,rubric_ref,"
+                       "pass_line,members,members_hash,manifest,snapshot_dir}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "活项目名，缺省 default（不传 _benches 快照项目名）"),
+            "bench_id": _p("bench_id", "标尺卷编号，如 BENCH-001；缺省自动递增"),
+            "members": {"type": "array", "items": {"type": "string"},
+                        "description": "成员场景编号列表；缺省为活库全部非淘汰场景"},
+            "scenarios": {"type": "array", "items": {"type": "string"},
+                          "description": "members 的别名（成员场景编号列表）"},
+            "scenario_ids": {"type": "array", "items": {"type": "string"},
+                             "description": "members 的别名（成员场景编号列表）"},
+            "suite": _p("suite", "按已有场景集编号取成员（如 SUITE-20261226-01）"),
+            "rubric_ref": _p("rubric_ref", "判据集引用，缺省按成员 acceptance_ref / rubric-v1"),
+            "pass_line": {"type": "number", "description": "通过线，默认 4.0（0-5）"},
+            "note": _p("note", "冻结备注"),
+            "frozen_by": _p("frozen_by", "冻结人（缺省取执行者上下文或 human）"),
+            "by": _p("by", "frozen_by 的别名"),
+        }},
+        "annotate": "human",
+        "args": _bench_freeze_cli,
+    },
+    {
+        "name": "sf_bench_run",
+        "description": "【人专属·管理员】按冻结标尺卷生成一次性基准场景集（suite）：校验活项目 "
+                       "bench/BENCH-xxx.json 清单与 _benches/<bench_id>-<base_project>/ 只读快照完整；"
+                       "成员取自清单 members；绕开 build-suite 未关闭等价卷 CONFLICT 与 custom-suite "
+                       "30 分钟确认限制；只写入 build_mode=bench 的 suite 记录，不改活库场景/画像/判据/网格/"
+                       "台账，也不改动只读快照。三端一律传活项目 project（不传 _benches 快照项目名）。"
+                       "智能体令牌会被服务端 403 HUMAN_ONLY。"
+                       "返回 {ok,suite_id,snapshot_project,bench_ref,repeat,run_id,members,members_hash}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "活项目名，缺省 default（不传 _benches 快照项目名）"),
+            "bench": _p("bench", "标尺卷编号（如 BENCH-001；bench_id 为别名）"),
+            "bench_id": _p("bench_id", "bench 的别名"),
+            "run_id": _p("run_id", "本次基准运行标识（必填）"),
+            "repeat": _intp("repeat", "重复序号（默认 1）"),
+        }},
+        "annotate": "human",
+        "args": _bench_run_cli,
+    },
+    {
+        "name": "sf_bench_score",
+        "description": "【人专属·管理员】按标尺卷与场景集从对应报告出分，幂等追加 BENCH-xxx.scores.jsonl："
+                       "先校验清单 members_hash 与快照成员卡+判据集文件一致（不一致直接拒绝出分，CONFLICT）；"
+                       "报告 bench_ref 非空而 strategy_version 为空拒绝（VALIDATION）。"
+                       "行字段 run_at/bench_ref/strategy_version/agent_id/suite_id/repeat/mean_total/"
+                       "pass_rate/f1_count/by_dimension（另有 via）；唯一键 (bench_ref,strategy_version,"
+                       "agent_id,suite_id,repeat) 重复调用不产生重复行；同策略两跑可用不同 suite_id 或 repeat "
+                       "形成独立行计算方差门（|mean_total 差| ≤ 0.10）。本机管理员在报告无 agent_id 时可显式 "
+                       "传 strategy_version 兜底并在行标 via=cli（有 agent_id 时不可覆写）。"
+                       "智能体令牌会被服务端 403 HUMAN_ONLY。"
+                       "返回 {ok,bench_ref,suite_id,repeat,row,duplicate,appended,variance_gate,scores_file}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "活项目名，缺省 default（不传 _benches 快照项目名）"),
+            "bench": _p("bench", "标尺卷编号（如 BENCH-001；bench_id 为别名）"),
+            "bench_id": _p("bench_id", "bench 的别名"),
+            "suite": _p("suite", "场景集编号 SUITE-xxxx（suite_id 为别名）"),
+            "suite_id": _p("suite_id", "suite 的别名"),
+            "repeat": _intp("repeat", "重复序号（缺省取 bench-run 记录或 1）"),
+            "strategy_version": _p("strategy_version",
+                                   "仅报告无 agent_id 时本机管理员显式兜底的策略版本（行内 via=cli）"),
+        }},
+        "annotate": "human",
+        "args": _bench_score_cli,
     },
     {
         "name": "sf_update_persona",
@@ -787,7 +984,8 @@ TOOL_HTTP = {
     "sf_demand_status": ("POST", "/api/demand-status", _p_post("/api/demand-status",
         {"demand_id": "demand_id", "to": "to", "actor": "actor"})),
     "sf_report": ("POST", "/api/report", _p_post("/api/report",
-        {"demand_id": "demand_id", "scenario_id": "scenario_id", "actor": "actor", "evidence": "evidence"})),
+        {"demand_id": "demand_id", "scenario_id": "scenario_id", "actor": "actor",
+         "bench_ref": "bench_ref", "evidence": "evidence"})),
     "sf_delete_demand": ("POST", "/api/delete-demand", _p_post("/api/delete-demand",
         {"demand_id": "demand_id", "force": "force"})),
     "sf_close_suite": ("POST", "/api/close-suite", _p_post("/api/close-suite",
@@ -799,7 +997,12 @@ TOOL_HTTP = {
     "sf_delete_persona": ("POST", "/api/delete-persona", _p_post("/api/delete-persona",
         {"persona_id": "persona_id", "force": "force"})),
     "sf_set_grid": ("POST", "/api/set-grid", _p_post("/api/set-grid", {"tasks": "tasks"})),
-    "sf_init_rubric": ("POST", "/api/init-rubric", _p_post("/api/init-rubric", {})),
+    "sf_init_rubric": ("POST", "/api/init-rubric",
+                       _p_post("/api/init-rubric", {"version": "version", "from": "from"})),
+    "sf_canary": ("POST", "/api/canary", _p_post("/api/canary", {})),
+    "sf_bench_freeze": ("POST", "/api/bench-freeze", _bench_freeze_body),
+    "sf_bench_run": ("POST", "/api/bench-run", _bench_run_body),
+    "sf_bench_score": ("POST", "/api/bench-score", _bench_score_body),
 }
 
 

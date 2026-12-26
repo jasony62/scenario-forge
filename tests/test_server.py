@@ -58,7 +58,7 @@ class TestServerAPI(unittest.TestCase):
         forge("new-project", "--name", TEST_PROJECT)
         forge("--project", TEST_PROJECT, "add-persona", "--name", "服务画像", "--anchor", "API测试")
         forge("--project", TEST_PROJECT, "set-grid", "--tasks", "T1:核心:5")
-        forge("--project", TEST_PROJECT, "init-rubric")
+        forge("--project", TEST_PROJECT, "init-rubric", "--version", "rubric-v1")
         forge("--project", TEST_PROJECT, "propose", "--json", json.dumps({
             "op": "new_scenario", "proposed_by": "unittest",
             "scenario": {"id": "SC-601", "persona_anchor": "P-001", "task": "API 项目场景",
@@ -175,6 +175,29 @@ class TestServerAPI(unittest.TestCase):
         self.assertEqual(d["status"], "ok")
 
         self.assertIn("default_project", d)
+        # project_count 只计含 grid.json 的真实项目，排除 _ / . 前缀内部目录
+        import shutil
+        before = d["project_count"]
+        internal = DATA_ROOT / "_events"
+        internal.mkdir(parents=True, exist_ok=True)
+        internal_grid = internal / "grid.json"
+        added_internal_grid = not internal_grid.exists()
+        if added_internal_grid:
+            internal_grid.write_text("{}", encoding="utf-8")
+        benches = DATA_ROOT / "_benches"
+        benches.mkdir(parents=True, exist_ok=True)
+        (benches / "grid.json").write_text("{}", encoding="utf-8")
+        junk = DATA_ROOT / "unittest-no-grid"
+        junk.mkdir(parents=True, exist_ok=True)
+        try:
+            with urllib.request.urlopen(BASE + "/health", timeout=5) as r:
+                d2 = json.loads(r.read())
+            self.assertEqual(d2["project_count"], before)
+        finally:
+            if added_internal_grid:
+                internal_grid.unlink(missing_ok=True)
+            for p in (benches, junk):
+                shutil.rmtree(p, ignore_errors=True)
 
     def test_16_openapi(self):
         s, d = get("/openapi.json")
@@ -310,8 +333,29 @@ class TestServerAPI(unittest.TestCase):
         self.assertEqual(d["persona_id"], "P-002")
         s, d = post("/api/set-grid", {"project": TEST_PROJECT, "tasks": "T1:核心:5"})
         self.assertEqual(s, 200)
+        # --version 必填；缺 version → 400 MISSING_FIELD
         s, d = post("/api/init-rubric", {"project": TEST_PROJECT})
-        self.assertEqual(s, 200)
+        self.assertEqual((s, d["error"]["code"]), (400, "MISSING_FIELD"))
+        # 复制 rubric-v1 → rubric-v2，仅改 version，源不变
+        src = (DATA_ROOT / TEST_PROJECT / "rubrics" / "rubric-v1.json").read_bytes()
+        s, d = post("/api/init-rubric", {"project": TEST_PROJECT,
+                                         "version": "rubric-v2",
+                                         "from": "rubric-v1"})
+        self.assertEqual(s, 200, d)
+        self.assertEqual((d["version"], d["created"], d["source"]),
+                         ("rubric-v2", True, "rubric-v1"))
+        target = json.loads((DATA_ROOT / TEST_PROJECT / "rubrics" /
+                             "rubric-v2.json").read_text(encoding="utf-8"))
+        source = json.loads(src.decode("utf-8"))
+        expected = dict(source, version="rubric-v2")
+        self.assertEqual(target, expected)
+        self.assertEqual((DATA_ROOT / TEST_PROJECT / "rubrics" /
+                          "rubric-v1.json").read_bytes(), src)
+        # 重名 → 409 CONFLICT
+        s, d = post("/api/init-rubric", {"project": TEST_PROJECT,
+                                         "version": "rubric-v2",
+                                         "from": "rubric-v1"})
+        self.assertEqual((s, d["error"]["code"]), (409, "CONFLICT"))
 
     def test_24_pending_history_via_api(self):
         """待审变更页要能回看全部历史：已通过/已驳回都在 /api/pending?status= 里。"""
@@ -509,6 +553,72 @@ class TestServerAPI(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertEqual(d["effective"]["auto_ops"], [])
 
+    def test_35_bench_freeze_via_api(self):
+        """标尺卷冻结经 HTTP 转接：生成清单与只读快照，重复冻结 409 CONFLICT。"""
+        s, d = post("/api/bench-freeze", {
+            "project": TEST_PROJECT, "bench_id": "BENCH-090",
+            "members": ["SC-601"], "pass_line": 4.0,
+            "note": "HTTP 冻结", "frozen_by": "api-human"})
+        self.assertEqual(s, 200, d)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["bench_id"], "BENCH-090")
+        self.assertEqual(d["members"], ["SC-601"])
+        self.assertTrue(d["members_hash"].startswith("sha256:"))
+        manifest = DATA_ROOT / TEST_PROJECT / "bench" / "BENCH-090.json"
+        snapshot = DATA_ROOT / "_benches" / f"BENCH-090-{TEST_PROJECT}"
+        self.assertTrue(manifest.is_file())
+        self.assertTrue((snapshot / "grid.json").is_file())
+        self.assertTrue((snapshot / "rubrics" / "rubric-v1.json").is_file())
+        s, d2 = post("/api/bench-freeze", {
+            "project": TEST_PROJECT, "bench_id": "BENCH-090",
+            "members": ["SC-601"]})
+        self.assertEqual((s, d2["error"]["code"]), (409, "CONFLICT"))
+
+    def test_36_bench_run_score_via_api(self):
+        """4b：bench-run / bench-score 经 HTTP 转接（含 CLI 兜底 via 与幂等/方差门）。"""
+        s, run_out = post("/api/bench-run", {
+            "project": TEST_PROJECT, "bench": "BENCH-090",
+            "run_id": "api-run-1", "repeat": 1})
+        self.assertEqual(s, 200, run_out)
+        self.assertEqual(run_out["bench_ref"], "BENCH-090")
+        self.assertEqual(run_out["snapshot_project"],
+                         f"_benches/BENCH-090-{TEST_PROJECT}")
+        suite_id = run_out["suite_id"]
+        s, der = post("/api/derive", {"project": TEST_PROJECT, "suite_id": suite_id})
+        self.assertEqual(s, 200, der)
+        dm = der["demands"][0]
+        for _ in range(2):
+            s, _ = post("/api/demand-status", {"project": TEST_PROJECT,
+                                               "demand_id": dm, "actor": "api-dev"})
+            self.assertEqual(s, 200)
+        evals = [{"scenario_id": "SC-601",
+                  "scores": {"D1": 5, "D2": 4, "D3": 4, "D4": 4, "D5": 4},
+                  "total": 4.5, "failure_levels": [], "summary": "API 出分"}]
+        s, rep = post("/api/report", {"project": TEST_PROJECT, "demand_id": dm,
+                                      "evidence": {"scenario_evals": evals}})
+        self.assertEqual(s, 200, rep)
+        sc_body = {"project": TEST_PROJECT, "bench": "BENCH-090",
+                   "suite": suite_id, "repeat": 1, "strategy_version": "sv-api"}
+        s, sc = post("/api/bench-score", sc_body)
+        self.assertEqual(s, 200, sc)
+        self.assertEqual(sc["row"]["bench_ref"], "BENCH-090")
+        self.assertEqual(sc["row"]["strategy_version"], "sv-api")
+        self.assertEqual(sc["row"]["via"], "cli")
+        self.assertEqual(sc["row"]["mean_total"], 4.5)
+        self.assertFalse(sc["duplicate"])
+        s, dup = post("/api/bench-score", sc_body)
+        self.assertEqual(s, 200, dup)
+        self.assertTrue(dup["duplicate"])
+        self.assertEqual(dup["rows_count"], 1)
+        # 同策略同一 suite 改用 repeat=2 形成独立行 → 方差门通过
+        s, sc2 = post("/api/bench-score", {**sc_body, "repeat": 2})
+        self.assertEqual(s, 200, sc2)
+        self.assertFalse(sc2["duplicate"])
+        self.assertEqual(sc2["rows_count"], 2)
+        self.assertTrue(sc2["variance_gate"]["passed"])
+        scores_file = DATA_ROOT / TEST_PROJECT / "bench" / "BENCH-090.scores.jsonl"
+        self.assertEqual(len(scores_file.read_text(encoding="utf-8").splitlines()), 2)
+
     def test_32_scenario_detail_and_personas_names(self):
         s, d = get(f"/api/scenarios?project={TEST_PROJECT}")
         self.assertEqual(s, 200)
@@ -569,7 +679,7 @@ class TestServerAPI(unittest.TestCase):
             must_forge("--project", proj, "add-persona", "--name", "分页画像",
                        "--anchor", "分页锚")
             must_forge("--project", proj, "set-grid", "--tasks", "T1:核心:5")
-            must_forge("--project", proj, "init-rubric")
+            must_forge("--project", proj, "init-rubric", "--version", "rubric-v1")
             for sid in ("SC-961", "SC-962"):
                 out = must_forge("--project", proj, "propose", "--json", json.dumps({
                     "op": "new_scenario", "proposed_by": "unittest-http",
@@ -818,9 +928,15 @@ class TestServerAPI(unittest.TestCase):
                         encoding="utf-8")
                 except (OSError, json.JSONDecodeError):
                     pass
-            # 清理本用例产生的调用事件
-            events_file = DATA_ROOT / "_agent_events.jsonl"
-            if events_file.exists():
+            # 清理本用例产生的调用事件（旧版日志 + 按日归档）
+            events_files = [DATA_ROOT / "_agent_events.jsonl",
+                            DATA_ROOT / "_agent_events.jsonl.1"]
+            ev_dir = DATA_ROOT / "_events"
+            if ev_dir.is_dir():
+                events_files.extend(sorted(ev_dir.glob("*.jsonl")))
+            for events_file in events_files:
+                if not events_file.exists():
+                    continue
                 try:
                     lines = [l for l in events_file.read_text(encoding="utf-8").splitlines()
                              if l.strip() and json.loads(l).get("project") != proj]

@@ -17,7 +17,8 @@
               智能体凭据：Authorization: Bearer sfk_… 或 X-SF-Agent-Token 头，
               按「项目 × 能力组」scope 授权（见 contract.TOOL_GROUPS）
   --cors      允许跨源（默认仅同源；开启会增加所有 API 的 CORS 头）
-智能体调用日志：projects/_agent_events.jsonl（含被拒请求；不记请求/响应正文）。
+智能体调用日志：projects/_events/YYYY-MM-DD.jsonl（按日归档，单日超 64MB 分片；
+含被拒请求，不记请求/响应正文）；旧版 projects/_agent_events.jsonl 与 .1 只读兼容。
 长操作：无异步任务接口，同步超时 30s（超时返回 TIMEOUT，建议拆小）。
 """
 
@@ -29,19 +30,27 @@ import secrets
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import webbrowser
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - 非 POSIX 平台退化为进程内锁
+    fcntl = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402
 import agents as AG   # noqa: E402
 import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR）
 import prompts as PR  # noqa: E402
+import clock  # noqa: E402  当前时间单点（SF_NOW 可冻结）
 import mcp_http as MH  # noqa: E402  远程接入：MCP Streamable HTTP 传输层（POST /mcp）
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -68,8 +77,12 @@ FORGE_TIMEOUT = 30          # 同步超时；批量操作建议拆小（无异�
 STATE = {"token": "", "cors": False, "sessions": {}}   # sessions: sid → expires_ts
 SESSION_TTL = 12 * 3600     # 管理员会话有效期（秒）
 PROJECTS_DIR = paths.projects_dir()
-EVENTS_FILE = PROJECTS_DIR / "_agent_events.jsonl"
-EVENTS_ROTATE_BYTES = 2 * 1024 * 1024   # 单文件超 2MB 轮转，保留 1 份
+EVENTS_FILE = PROJECTS_DIR / "_agent_events.jsonl"   # 旧版日志：只读兼容，不再写入
+EVENTS_DIR = paths.events_dir()                      # 按日归档目录（_events/）
+EVENTS_MAX_BYTES = 64 * 1024 * 1024                  # 单日单分片上限 64MB
+EVENTS_DAY_MAX_BYTES = EVENTS_MAX_BYTES              # 兼容别名（取较小值生效）
+EVENTS_KEEP_DAYS = 180                               # 归档保留天数（惰性清理）
+EVENTS_ROTATE_BYTES = EVENTS_MAX_BYTES               # 兼容旧常量名（同上，仅语义为分片上限）
 RUNS_FILE = PROJECTS_DIR / "_runs.json"
 RUNS_KEEP = 200
 RUN_STALLED_AFTER = 30 * 60             # 无心跳超过 30 分钟读时算 stalled
@@ -200,40 +213,150 @@ AGENT_ADMIN_PATHS = ({e["path"] for e in C.AGENT_ADMIN_ENDPOINTS}
 
 
 def _now_iso():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return clock.now().isoformat(timespec="seconds")
 
 
 def _iso_from_ts(ts):
     return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
 
 
-def _log_agent_event(ev):
-    """追加智能体调用事件（jsonl；单文件超 2MB 轮转保留一份；不记正文）。"""
+_EVENTS_THREAD_LOCK = threading.Lock()
+
+
+def _events_dir():
+    return Path(EVENTS_DIR)
+
+
+def _max_event_bytes():
+    return min(EVENTS_MAX_BYTES, EVENTS_DAY_MAX_BYTES, EVENTS_ROTATE_BYTES)
+
+
+@contextmanager
+def _events_mutex():
+    """事件归档互斥（进程内锁 + 文件锁）；跨线程/跨进程保护分片选择与追加。"""
+    base = _events_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    lock_path = paths.events_lock_file(base_dir=base)
+    with _EVENTS_THREAD_LOCK:
+        fh = None
+        try:
+            fh = open(lock_path, "a+", encoding="utf-8")
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            yield base
+        finally:
+            if fh is not None:
+                if fcntl is not None:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+
+
+def _event_day(ev):
+    """优先按事件 ts 的本地日期归档；缺失/非法 ts 退回当前日期。"""
+    ts = ev.get("ts") if isinstance(ev, dict) else None
+    if isinstance(ts, str):
+        try:
+            return datetime.fromisoformat(ts).date().isoformat()
+        except ValueError:
+            pass
+    return clock.now().date().isoformat()
+
+
+def _cleanup_old_events(base=None):
+    """惰性清理：只删 _events/ 下文件名日期早于保留期的归档（不动旧版日志）。"""
+    base = Path(base) if base is not None else _events_dir()
+    cutoff = (clock.now().date()
+              - timedelta(days=EVENTS_KEEP_DAYS)).isoformat()
+    if not base.is_dir():
+        return
     try:
-        EVENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        if EVENTS_FILE.exists() and EVENTS_FILE.stat().st_size > EVENTS_ROTATE_BYTES:
-            EVENTS_FILE.replace(EVENTS_FILE.with_suffix(".jsonl.1"))
-        with EVENTS_FILE.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        entries = list(base.iterdir())
+    except OSError:
+        return
+    for p in entries:
+        parsed = paths.parse_events_filename(p.name)
+        if not parsed or not p.is_file():
+            continue
+        if parsed[0] < cutoff:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+def _log_agent_event(ev):
+    """追加智能体调用事件到按日归档（_events/YYYY-MM-DD[-NN].jsonl）。
+
+    - 单日当前分片写满 64MB 后追加切到下一分片（-02、-03…）；
+    - 进程内线程锁 + 文件锁串行化追加与分片选择，单次 O_APPEND 写入；
+    - 写入后惰性清理 180 天前归档；
+    - 事件字段原样落盘（可选 section/endpoint 仅透传记录，不记请求正文）。
+    """
+    try:
+        day = _event_day(ev)
+        line = (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+        max_bytes = _max_event_bytes()
+        with _events_mutex() as base:
+            files = []
+            try:
+                for p in base.iterdir():
+                    parsed = paths.parse_events_filename(p.name)
+                    if parsed and parsed[0] == day and p.is_file():
+                        files.append((parsed[1], p))
+            except OSError:
+                files = []
+            if files:
+                shard, target = max(files, key=lambda item: item[0])
+            else:
+                shard, target = 1, paths.events_day_file(day, 1, base_dir=base)
+            try:
+                size = target.stat().st_size if target.exists() else 0
+            except OSError:
+                size = 0
+            if size > 0 and size + len(line) > max_bytes:
+                shard += 1
+                target = paths.events_day_file(day, shard, base_dir=base)
+            fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            try:
+                view = memoryview(line)
+                while view:
+                    written = os.write(fd, view)
+                    view = view[written:]
+            finally:
+                os.close(fd)
+        _cleanup_old_events(_events_dir())
     except OSError:
         pass
 
 
-def _iter_events():
-    """按时间正序产出事件（轮转文件在前）。"""
-    for f in (EVENTS_FILE.with_suffix(".jsonl.1"), EVENTS_FILE):
-        try:
-            text = f.read_text(encoding="utf-8")
-        except OSError:
+def _iter_file_events(path):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
             continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                yield json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+
+def _iter_events():
+    """按时间正序产出事件：旧版轮转文件在前，随后按日/分片升序读归档。"""
+    _cleanup_old_events(_events_dir())
+    for f in (Path(str(EVENTS_FILE) + ".1"), EVENTS_FILE):
+        yield from _iter_file_events(f)
+    for f in paths.events_archive_files(base_dir=_events_dir()):
+        yield from _iter_file_events(f)
 
 
 def _read_events(project=None, agent_id=None, status=None, since=None, run_id=None,
@@ -271,7 +394,7 @@ def _activity_stats(project=None):
     calls/failed/denied 含全部调用；agent_* 仅统计真实智能体（排除 admin/local-anon/invalid-token）；
     last_agent 为近 24h 最近一次智能体调用摘要。
     """
-    cutoff = datetime.now().astimezone() - timedelta(hours=24)
+    cutoff = clock.now() - timedelta(hours=24)
     stats = {"calls": 0, "failed": 0, "denied": 0,
              "agent_calls": 0, "agent_failed": 0, "agent_denied": 0,
              "last_agent": None}
@@ -529,7 +652,7 @@ class Handler(BaseHTTPRequestHandler):
             aid, aname = "invalid-token", ""
         else:
             aid, aname = "local-anon", "本机"
-        return {
+        ev = {
             "ts": _now_iso(),
             "request_id": self.headers.get("X-Request-Id") or uuid.uuid4().hex[:12],
             "agent_id": aid,
@@ -547,6 +670,16 @@ class Handler(BaseHTTPRequestHandler):
             "via": self.headers.get("X-SF-Via") or ("console" if "Mozilla" in ua else "http"),
             "client": self.headers.get("X-SF-Client") or (ua[:60] or "unknown"),
         }
+        # 可选自省坐标（为后续「自省返工率」预留）：仅在请求带对应字段时透传记录
+        src = dict(getattr(self, "_q", {}) or {})
+        payload = getattr(self, "_payload", None)
+        if isinstance(payload, dict):
+            src.update(payload)
+        for k in ("section", "endpoint"):
+            v = src.get(k)
+            if v:
+                ev[k] = str(v)[:128]
+        return ev
 
     def _begin_event(self, path, proj, agent):
         """登记待落盘事件（响应发送时补 status/耗时）；智能体带 run_id 时刷心跳。"""
@@ -604,21 +737,31 @@ class Handler(BaseHTTPRequestHandler):
             self._cred = ("agent", agent)
             self._actor = {"actor_type": "agent", "actor_id": agent["agent_id"],
                            "actor_name": agent["name"],
+                           "strategy_version": agent.get("strategy_version"),
                            "run_id": self.headers.get("X-SF-Run-Id") or None,
                            "via": self.headers.get("X-SF-Via") or "http"}
+            # 契约自省可被任何有效智能体令牌拉取（不绑定项目 scope），并记事件以统计自省返工
+            if path == "/api/contract":
+                ev_proj = proj
+                if not ev_proj:
+                    scoped = sorted(agent.get("scopes") or {})
+                    if len(scoped) == 1:
+                        ev_proj = scoped[0]
+                self._begin_event(path, ev_proj, agent)
+                return True
             if path in AGENT_META_PATHS:
                 self._begin_event(path, proj, agent)
                 return True
-            if path in AGENT_ADMIN_PATHS:
-                self._deny("FORBIDDEN_SCOPE", "该端点为管理员专属，智能体不可调用",
-                           {"path": path}, agent, path, proj)
-                return False
             scopes = agent.get("scopes", {})
             tool = PATH_TO_TOOL.get(path)
-            # 人专属硬拦优先于 scope 判断（全局端点无 project 语义，也必须拦住）
+            # 人专属硬拦优先于 scope / 管理员端点判断（全局端点无 project 语义，也必须拦住）
             if tool in C.HUMAN_ONLY_TOOLS:
                 self._deny("HUMAN_ONLY", f"{tool} 为人专属操作，智能体不可调用",
                            {"tool": tool}, agent, path, proj)
+                return False
+            if path in AGENT_ADMIN_PATHS:
+                self._deny("FORBIDDEN_SCOPE", "该端点为管理员专属，智能体不可调用",
+                           {"path": path}, agent, path, proj)
                 return False
             group = PATH_TO_GROUP.get(path)
             if group == "admin":
@@ -744,7 +887,9 @@ class Handler(BaseHTTPRequestHandler):
             nprojs = None
             try:
                 for p in PROJECTS_DIR.iterdir():
-                    if p.is_dir() and p.name != "_projects.jsonl":
+                    # 只计真实项目目录：含 grid.json、且非 _ / . 前缀内部目录
+                    if (p.is_dir() and not p.name.startswith(("_", "."))
+                            and (p / "grid.json").is_file()):
                         nprojs = (nprojs or 0) + 1
             except OSError:
                 nprojs = None
@@ -763,14 +908,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/openapi.json":
             base = f"http://127.0.0.1:{self.server.server_address[1]}"
             return self._send(200, C.openapi(base))
-        if path == "/api/contract":
-            try:
-                data = C.describe(section=q.get("section") or None,
-                                  endpoint=q.get("endpoint") or None)
-            except ValueError as e:
-                return self._err("VALIDATION", str(e),
-                                 {"sections": C.CONTRACT_SECTIONS + ["all"]})
-            return self._send(200, data)
         if path == "/api/capabilities":
             return self._send(200, C.capabilities())
         if path == "/api/enums":
@@ -781,6 +918,37 @@ class Handler(BaseHTTPRequestHandler):
         # 其余 API 均过鉴权中间件（凭据 → scope → 能力组 → 人专属硬拦）
         if not self._auth_filter(path, proj):
             return
+        if path == "/api/contract":
+            try:
+                data = C.describe(section=q.get("section") or None,
+                                  endpoint=q.get("endpoint") or None)
+            except ValueError as e:
+                return self._err("VALIDATION", str(e),
+                                 {"sections": C.CONTRACT_SECTIONS + ["all"]})
+            return self._send(200, data)
+        if path == "/api/friction":
+            args = pa + ["friction"]
+            if q.get("days"):
+                args += ["--days", q["days"]]
+            if str(q.get("offbook") or q.get("check_offbook") or "").strip().lower() in (
+                    "1", "true", "yes", "on"):
+                args += ["--check-offbook"]
+            if q.get("grace_seconds"):
+                args += ["--grace-seconds", q["grace_seconds"]]
+            return self._send(*self._forge(args))
+        if path == "/api/bench-trend":
+            bench = q.get("bench") or q.get("bench_id") or ""
+            if not bench:
+                return self._err("MISSING_FIELD", "缺少 bench",
+                                 {"missing": ["bench"]})
+            args = pa + ["bench-trend", "--bench", bench]
+            if q.get("window"):
+                args += ["--window", q["window"]]
+            if q.get("eps"):
+                args += ["--eps", q["eps"]]
+            return self._send(*self._forge(args))
+        if path == "/api/canary":
+            return self._send(*self._forge(pa + ["canary"]))
         if path == "/api/projects":
             return self._send(*self._forge(["projects"]))
         if path == "/api/projects/export":
@@ -1003,7 +1171,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             limit, offset = page
             agents = AG.list_agents()
-            stats = AG.agent_stats(EVENTS_FILE)
+            stats = AG.agent_stats_from_events(_iter_events())
             sel, total, count, off, lim, truncated = _page_window(agents, limit, offset)
             for a in sel:
                 a["stats_24h"] = stats.get(a["agent_id"], {"calls": 0, "failed": 0, "denied": 0})
@@ -1155,7 +1323,16 @@ class Handler(BaseHTTPRequestHandler):
                                  {"missing": ["tasks"]})
             return self._send(*self._forge(pa + ["set-grid", "--tasks", tasks]))
         if path == "/api/init-rubric":
-            return self._send(*self._forge(pa + ["init-rubric"]))
+            # 人专属（HUMAN_ONLY 硬拦）：受审计初始化/复制判据集（version 必填）
+            version = payload.get("version", "")
+            if not version:
+                return self._err("MISSING_FIELD", "缺少 version（如 rubric-v1 / rubric-v2）",
+                                 {"missing": ["version"]})
+            args = pa + ["init-rubric", "--version", str(version)]
+            from_version = payload.get("from") or payload.get("from_version")
+            if from_version:
+                args += ["--from", str(from_version)]
+            return self._send(*self._forge(args))
         if path == "/api/propose":
             return self._send(*self._forge(pa + ["propose", "--json", json.dumps(
                 payload, ensure_ascii=False)]))
@@ -1169,6 +1346,72 @@ class Handler(BaseHTTPRequestHandler):
             body = {k: v for k, v in payload.items() if k != "project"}
             return self._send(*self._forge(pa + ["set-approval-policy", "--json",
                                                  json.dumps(body, ensure_ascii=False)]))
+        if path == "/api/canary":
+            # 人专属（HUMAN_ONLY 硬拦）：金丝雀巡检只操作一次性临时副本
+            return self._send(*self._forge(pa + ["canary"]))
+        if path == "/api/bench-freeze":
+            # 人专属（HUMAN_ONLY 硬拦）：冻结标尺卷（活项目 bench/ 清单 + _benches/ 只读快照）
+            args = pa + ["bench-freeze"]
+            if payload.get("bench_id") not in (None, ""):
+                args += ["--bench-id", str(payload["bench_id"])]
+            for key in ("members", "scenarios", "scenario_ids"):
+                val = payload.get(key)
+                if isinstance(val, list):
+                    for item in val:
+                        if isinstance(item, dict):
+                            sid = item.get("scenario_id") or item.get("id")
+                            if not sid:
+                                return self._err("VALIDATION",
+                                                 f"{key} 对象成员缺少 scenario_id")
+                            args += ["--scenario", str(sid)]
+                        else:
+                            args += ["--scenario", str(item)]
+                elif isinstance(val, str) and val.strip():
+                    args += ["--members", val]
+                elif val is not None and not isinstance(val, list):
+                    return self._err("VALIDATION", f"{key} 须为场景编号数组或字符串")
+            if payload.get("suite"):
+                args += ["--suite", str(payload["suite"])]
+            if payload.get("rubric_ref"):
+                args += ["--rubric-ref", str(payload["rubric_ref"])]
+            if payload.get("pass_line") not in (None, ""):
+                if isinstance(payload["pass_line"], bool):
+                    return self._err("VALIDATION", "pass_line 须为 0-5 的数字")
+                args += ["--pass-line", str(payload["pass_line"])]
+            if payload.get("note") not in (None, ""):
+                args += ["--note", str(payload["note"])]
+            by = payload.get("frozen_by") or payload.get("by")
+            if by:
+                args += ["--by", str(by)]
+            return self._send(*self._forge(args))
+        if path == "/api/bench-run":
+            # 人专属（HUMAN_ONLY 硬拦）：按标尺卷清单生成一次性基准场景集
+            bench = payload.get("bench") or payload.get("bench_id") or ""
+            run_id = payload.get("run_id") or ""
+            if not bench or not run_id:
+                return self._err("MISSING_FIELD", "缺少 bench 或 run_id",
+                                 {"missing": [k for k in ("bench", "run_id")
+                                              if not payload.get(k)]})
+            args = pa + ["bench-run", "--bench", str(bench), "--run-id", str(run_id)]
+            if payload.get("repeat") not in (None, ""):
+                args += ["--repeat", str(payload["repeat"])]
+            return self._send(*self._forge(args))
+        if path == "/api/bench-score":
+            # 人专属（HUMAN_ONLY 硬拦）：校验 members_hash 后从报告出分并幂等追加 scores.jsonl
+            bench = payload.get("bench") or payload.get("bench_id") or ""
+            suite = payload.get("suite") or payload.get("suite_id") or ""
+            if not bench or not suite:
+                return self._err("MISSING_FIELD", "缺少 bench 或 suite",
+                                 {"missing": [k for k in ("bench", "suite")
+                                              if not payload.get(k)]})
+            args = pa + ["bench-score", "--bench", str(bench), "--suite", str(suite)]
+            if payload.get("repeat") not in (None, ""):
+                args += ["--repeat", str(payload["repeat"])]
+            if payload.get("strategy_version") not in (None, ""):
+                if not isinstance(payload["strategy_version"], str):
+                    return self._err("VALIDATION", "strategy_version 须为字符串")
+                args += ["--strategy-version", payload["strategy_version"]]
+            return self._send(*self._forge(args))
         if path == "/api/reject":
             pr = payload.get("pr_id", "")
             reason = payload.get("reason", "")
@@ -1187,10 +1430,16 @@ class Handler(BaseHTTPRequestHandler):
             args = pa + ["report", "--evidence", json.dumps(ev, ensure_ascii=False)]
             if did:
                 args += ["--demand", did]
-                if payload.get("actor"):
+                # 智能体令牌的 actor 由服务端注入上下文决定，不转发载荷自报值
+                if payload.get("actor") and self._cred[0] != "agent":
                     args += ["--actor", payload["actor"]]
+                if payload.get("bench_ref"):
+                    if not isinstance(payload["bench_ref"], str):
+                        return self._err("VALIDATION", "bench_ref 须为字符串")
+                    args += ["--bench-ref", payload["bench_ref"]]
             else:
                 args += ["--scenario", sid]
+            # strategy_version 只经 SF_ACTOR_JSON 由令牌映射注入，不读取载荷
             return self._send(*self._forge(args))
         if path == "/api/delete-demand":
             did = payload.get("demand_id", "")
@@ -1276,11 +1525,15 @@ class Handler(BaseHTTPRequestHandler):
                 expires_days = int(payload["expires_days"]) if payload.get("expires_days") else None
             except (TypeError, ValueError):
                 return self._err("VALIDATION", "expires_days 须为整数（天数）")
+            sv = payload.get("strategy_version")
+            if sv is not None and not isinstance(sv, str):
+                return self._err("VALIDATION", "strategy_version 须为字符串或 null")
             try:
                 agent, token = AG.create_agent(
                     name, role, scopes, expires_days=expires_days,
                     notes=payload.get("notes", ""),
-                    created_by=(self._actor or {}).get("actor_name") or "console")
+                    created_by=(self._actor or {}).get("actor_name") or "console",
+                    strategy_version=sv)
             except AG.RoleScopeError as e:
                 return self._err("CONFLICT", str(e),
                                  {"role": e.role, "expected": e.expected, "given": e.given})
@@ -1301,6 +1554,10 @@ class Handler(BaseHTTPRequestHandler):
                                      {"allowed": list(C.ROLE_PRESETS)})
             if "scopes" in patch and not isinstance(patch["scopes"], dict):
                 return self._err("VALIDATION", "scopes 须为 {项目: [能力组]} 对象")
+            if "strategy_version" in patch and \
+                    patch["strategy_version"] is not None and \
+                    not isinstance(patch["strategy_version"], str):
+                return self._err("VALIDATION", "strategy_version 须为字符串或 null")
             if "scopes" in patch:
                 scopes = patch["scopes"]
                 for p, gs in scopes.items():

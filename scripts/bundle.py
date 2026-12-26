@@ -26,6 +26,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+import clock  # noqa: E402  当前时间单点（SF_NOW 可冻结）
+
 FORMAT = "scenario-forge/project"
 FORMAT_VERSION = 1
 MAX_FILES = 3000
@@ -55,7 +57,7 @@ class BundleError(Exception):
 
 
 def _now_iso():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return clock.now().isoformat(timespec="seconds")
 
 
 def _sha(text):

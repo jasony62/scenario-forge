@@ -18,6 +18,8 @@ import unicodedata
 from copy import deepcopy
 from datetime import datetime
 
+import clock  # noqa: E402  当前时间单点（SF_NOW 可冻结）
+
 POLICY_FILE = "approval-policy.json"
 
 # v1 只放开「新建场景」：可撤回、可观察、影响面局部。
@@ -277,7 +279,7 @@ def stats(entries):
 def view(proj, entries):
     """读策略的完整视图：策略 + 生效范围 + 当前用量 + 支持/禁止清单。"""
     policy = load(proj)
-    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    today = clock.now().strftime("%Y-%m-%d")
     use = usage(entries, today)
     effective = []
     if policy.get("mode") == "assisted":

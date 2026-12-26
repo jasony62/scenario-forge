@@ -23,20 +23,33 @@ suites/ / tasks/ / ledger.jsonl），项目间完全隔离。
 """
 
 import argparse
+import hashlib
+import math
 import os
 import json
 import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - 非 POSIX 平台退化为进程内锁
+    fcntl = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402  单点契约（枚举/错误码/状态机/能力矩阵）
 import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR，测试隔离用）
 import policy as P  # noqa: E402  项目级审批策略（assisted 模式的自动生效判定）
 import bundle as B  # noqa: E402  项目包导入导出（.sfproj.json）
+import clock  # noqa: E402  当前时间单点（SF_NOW 可冻结）
+import assertion as AS  # noqa: E402  判据可执行断言（零依赖小 DSL）
 
 ROOT = paths.ROOT
 PROJECTS_DIR = paths.projects_dir()
@@ -51,6 +64,24 @@ PR_OPS = ["new_scenario", "append_failure_mode", "update_scenario",
 UPDATABLE_FIELDS = ["task", "expected_outcome", "failure_modes",
                     "acceptance_ref", "persona_anchor", "task_axis"]
 PR_ID_RE = re.compile(r"^PR-(\d{4})\.json$")
+
+# ---------------------------------------------------------------- 摩擦指标常量
+FRICTION_DEFAULT_DAYS = 30
+OFFBOOK_GRACE_SECONDS = 300             # 绕行巡检 grace 窗口（秒）
+OFFBOOK_STATE_VERSION = 1
+EVENTS_MAX_BYTES = 64 * 1024 * 1024     # 与 server 事件归档单日分片上限一致
+CONTRACT_TOOL_NAMES = {"sf_contract", "/api/contract", "contract"}
+# 会改业务数据的工具（成功调用才计入写调用；智能体写工具 + 人/管理写端点）
+WRITE_TOOLS = {
+    "sf_propose", "sf_add_persona", "sf_update_persona", "sf_set_grid",
+    "sf_init_rubric", "sf_build_suite", "sf_custom_suite", "sf_close_suite",
+    "sf_derive", "sf_demand_status", "sf_report",
+    "sf_approve", "sf_reject", "sf_delete_persona", "sf_delete_demand",
+    "sf_delete_project", "sf_new_project", "sf_rename_project",
+    "sf_import_project", "sf_set_approval_policy",
+    "sf_bench_run", "sf_bench_score",
+}
+_EVENTS_THREAD_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------- 项目路径
@@ -73,14 +104,34 @@ class Project:
         self.rubrics = self.root / "rubrics"
 
     @property
+    def is_bench_snapshot(self):
+        """是否位于 `_benches/` 下的标尺卷只读快照项目。"""
+        if self.name.startswith(("_benches/", "_benches\\")):
+            return True
+        try:
+            root = self.root.resolve()
+            bdir = paths.benches_dir().resolve()
+            return root != bdir and bdir in root.parents
+        except OSError:
+            return False
+
+    @property
     def exists(self):
-        return self.root.is_dir() and self.grid.exists()
+        if self.is_bench_snapshot:
+            return self.root.is_dir() and self.grid.exists()
+        return (not self.name.startswith(("_", "."))
+                and self.root.is_dir() and self.grid.exists())
 
 
 def list_projects():
+    """只列真实项目目录：含 grid.json 且排除 _ / . 前缀的内部/暂存目录。"""
     if not PROJECTS_DIR.is_dir():
         return []
-    return sorted(p.name for p in PROJECTS_DIR.iterdir() if p.is_dir())
+    return sorted(
+        p.name for p in PROJECTS_DIR.iterdir()
+        if p.is_dir() and not p.name.startswith(("_", "."))
+        and (p / "grid.json").is_file()
+    )
 
 
 def get_project(name):
@@ -104,6 +155,8 @@ def append_project_event(kind, name, note=""):
 
 def ensure_project(name):
     """新建项目骨架（grid.json + suite-rules.json + 空目录）。"""
+    if not name or name.startswith(("_", ".")) or "/" in name or "\\" in name:
+        die(f"项目名不能以 _ / . 开头或包含路径分隔符：{name!r}", "VALIDATION")
     proj = Project(name)
     if proj.exists:
         print(json.dumps({"ok": True, "project": name, "created": False},
@@ -142,7 +195,7 @@ def ensure_project(name):
 # ---------------------------------------------------------------- 基础工具
 
 def now_iso():
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    return clock.now().isoformat(timespec="seconds")
 
 
 def die(msg, code="VALIDATION", details=None):
@@ -187,7 +240,8 @@ def actor_context():
         return None
     if not isinstance(ctx, dict):
         return None
-    allowed = ("actor_type", "actor_id", "actor_name", "run_id", "via")
+    allowed = ("actor_type", "actor_id", "actor_name", "run_id", "via",
+               "strategy_version")
     return {k: v for k, v in ctx.items() if k in allowed and v not in (None, "")}
 
 
@@ -392,7 +446,7 @@ def _policy_context(proj, pr):
         if sc:
             scenarios.append(sc)
     entries = load_ledger(proj)
-    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    today = clock.now().strftime("%Y-%m-%d")
     retired = {e.get("scenario_id") for e in entries if e.get("op") == "deleted"}
     return {
         "persona_ids": set(load_persona_ids(proj)),
@@ -467,6 +521,44 @@ def cmd_set_approval_policy(proj, args):
 
 # ---------------------------------------------------------------- propose
 
+# CANARY-03：失败模式必须是「可观察的失败现象」，拒绝结论式/结果式表述
+# （如「预期结果未达成」「任务失败」「体验不好」——它们复述结果而非描述卡点）。
+_FAILURE_MODE_RESULT_PATTERNS = [
+    re.compile(r"(?:未|没|没有|不)(?:能)?(?:达成|达到|满足|符合|实现|完成)\s*"
+               r"(?:预期|要求|目标|结果)"),
+    re.compile(r"(?:预期|要求|目标|结果)\s*(?:未|没|没有|不)(?:能)?"
+               r"(?:达成|达到|满足|符合|实现|完成)"),
+    re.compile(r"^(?:预期结果|预期|任务|操作|功能|结果|流程|系统|需求)\s*"
+               r"(?:失败|不成功|未成功)$"),
+    re.compile(r"^(?:体验|感受|结果|效果)(?:不好|不佳|不理想|差|失败)$"),
+    re.compile(r"^(?:任务|操作|功能|结果)?不成功$"),
+]
+
+
+def _failure_mode_is_result_style(text):
+    """判断失败模式是否写成了结论/结果描述（而非可观察失败现象）。"""
+    if not isinstance(text, str):
+        return False
+    s = text.strip()
+    if not s:
+        return False
+    return any(p.search(s) for p in _FAILURE_MODE_RESULT_PATTERNS)
+
+
+def _check_failure_modes(failure_modes, field="failure_modes"):
+    """提案校验：拒绝结论式/结果式 failure_modes，给出可解释的修正提示。"""
+    if not isinstance(failure_modes, list):
+        return
+    for idx, fm in enumerate(failure_modes):
+        if _failure_mode_is_result_style(fm):
+            die(f"{field}[{idx}] 写成了结论/结果描述（{fm!r}），"
+                "请改为可复现动作或可观察的失败现象（如“保存后刷新丢失草稿”）",
+                "VALIDATION",
+                {"field": field, "index": idx, "value": fm,
+                 "rule": "failure_mode_must_describe_phenomenon",
+                 "hint": "描述用户会观察到的失败现象，不要写“预期结果未达成/任务失败”这类结论"})
+
+
 def cmd_propose(proj, args):
     """从 --json 或 stdin 读提案载荷，校验七字段后写入 pending/。"""
     rules = load_json(proj.rules)
@@ -500,6 +592,7 @@ def cmd_propose(proj, args):
         if missing:
             die(f"场景卡缺字段，拒收：{missing}", "MISSING_FIELD",
                 {"missing": missing})
+        _check_failure_modes(sc.get("failure_modes"), "scenario.failure_modes")
         if sc["status"] not in SCENARIO_STATUSES:
             die(f"status 必须是 {SCENARIO_STATUSES} 之一，收到：{sc['status']}", "VALIDATION")
         if sc["persona_anchor"] not in persona_ids:
@@ -532,6 +625,7 @@ def cmd_propose(proj, args):
         sc = read_scenario(proj, sid)
         if sc is None:
             die(f"场景 {sid} 不存在", "NOT_FOUND")
+        _check_failure_modes([fm], "failure_mode")
         if sc.get("status") not in ("active", "candidate"):
             die(f"仅 active/candidate 场景可追加失败模式，当前 {sid} 状态为 {sc.get('status')}", "CONFLICT")
         pr = {
@@ -584,6 +678,8 @@ def cmd_propose(proj, args):
         if bad:
             die(f"不可修改字段（仅允许 {UPDATABLE_FIELDS}）：{bad}", "VALIDATION",
                 {"field": bad})
+        if "failure_modes" in changes:
+            _check_failure_modes(changes.get("failure_modes"), "changes.failure_modes")
         sc = read_scenario(proj, sid)
         if sc is None:
             die(f"场景 {sid} 不存在", "NOT_FOUND")
@@ -1165,7 +1261,7 @@ def cmd_build_suite(proj, args):
             "fingerprint": fp,
         })
 
-    date = datetime.now().strftime("%Y%m%d")
+    date = clock.now().strftime("%Y%m%d")
     existing = [p.name for p in proj.suites.glob(f"SUITE-{date}-*.json")]
     suite_id = f"SUITE-{date}-{len(existing) + 1:02d}"
 
@@ -1302,7 +1398,7 @@ def cmd_custom_suite(proj, args):
     # 策略 C：30 分钟滑窗内同成员特卷给出确认提示；confirm=true 或带 client_ref 视为二次确认
     confirm = bool(getattr(args, "confirm", False))
     if not confirm and not cref:
-        now_ts = datetime.now(timezone.utc).timestamp()
+        now_ts = clock.now().timestamp()
         recent = []
         for p in sorted(proj.suites.glob("SUITE-*.json")):
             s = load_json(p)
@@ -1321,7 +1417,7 @@ def cmd_custom_suite(proj, args):
                     "confirm_required": True,
                     "window_minutes": 30,
                 })
-    date = datetime.now().strftime("%Y%m%d")
+    date = clock.now().strftime("%Y%m%d")
     existing = [p.name for p in proj.suites.glob(f"SUITE-{date}-*.json")]
     suite_id = f"SUITE-{date}-{len(existing) + 1:02d}"
     suite = {
@@ -1450,6 +1546,56 @@ def _autopr_failure_mode(proj, sid, evidence):
     return True
 
 
+def _machine_checks(proj, evals):
+    """执行判据集里声明的可执行断言（判据可执行的第一跳）。
+
+    只对「场景卡 acceptance_ref 指向的维度带了合法 asserts」的行做机检：
+      - 评估未提供 observed（观测）→ 记 no_observation（诚实缺口，不算通过）；
+      - 提供了 observed → 跑断言，全组 AND，字段缺失即不通过。
+    对照信号 divergence：机器判不通过、但人给的总分已过 pass_rule.min_total。
+    这类分歧是「考卷比人严」或「人放水」的唯一客观线索，必须单独列出而不是并进均分。
+    """
+    checks, divergence, unobserved = {}, [], []
+    dims_with_asserts = dims_checked = 0
+    for e in evals:
+        sid = e.get("scenario_id", "")
+        ref = (read_scenario(proj, sid) or {}).get("acceptance_ref", "")
+        if "#" not in ref:
+            continue
+        ver, dim = ref.split("#", 1)
+        rubric = load_rubric(proj, ver) or {}
+        row = (rubric.get("dimensions") or {}).get(dim) or {}
+        asserts = row.get("asserts")
+        if not asserts:
+            continue
+        errors = AS.validate(asserts)
+        if errors:
+            die(f"场景 {sid} 的判据 {ref} 断言写法非法：{errors[0]}", "VALIDATION",
+                {"scenario_id": sid, "rubric_ref": ref, "errors": errors})
+        dims_with_asserts += 1
+        obs = e.get("observed")
+        if not isinstance(obs, dict):
+            checks[sid] = {"rubric_ref": ref, "status": "no_observation"}
+            unobserved.append(sid)
+            continue
+        res = AS.check(asserts, obs)
+        dims_checked += 1
+        checks[sid] = {"rubric_ref": ref, "status": "checked",
+                       "ok": res["ok"], "failed": res["failed"]}
+        min_total = ((rubric.get("pass_rule") or {}).get("min_total"))
+        total = e.get("total")
+        if (not res["ok"] and isinstance(min_total, (int, float))
+                and isinstance(total, (int, float)) and total >= min_total):
+            divergence.append({"scenario_id": sid, "rubric_ref": ref,
+                               "human_total": total, "pass_line": min_total,
+                               "machine_failed": len(res["failed"])})
+    pct = round(100 * dims_checked / dims_with_asserts, 1) if dims_with_asserts else None
+    return {"checks": checks, "divergence": divergence,
+            "coverage": {"dims_with_asserts": dims_with_asserts,
+                         "dims_checked": dims_checked, "pct": pct,
+                         "unobserved": unobserved}}
+
+
 def cmd_report(proj, args):
     """评估回写（一卷一卡模型）：--demand 按需求卡归档卷级报告（reports/RPT-DM-卷号.json），
     evidence.scenario_evals 逐场景评分（与卡内场景清单全量对齐），逐场景记台账（失败优先组卷依赖）、
@@ -1486,16 +1632,34 @@ def cmd_report(proj, args):
             lv = e.get("failure_levels", [])
             if not isinstance(lv, list) or not all(isinstance(x, str) for x in lv):
                 die(f"场景 {sid} 的 failure_levels 必须是字符串数组", "VALIDATION")
+        # 报告坐标：仅取服务端注入的执行者上下文（SF_ACTOR_JSON），
+        # 不信任 report 载荷/evidence 里的 actor 或 strategy_version，防止评估者伪造。
+        ctx = actor_context() or {}
+        injected_actor = ctx.get("actor_name") or ctx.get("actor_id")
+        actor = injected_actor or args.actor or "evaluator"
+        raw_sv = ctx.get("strategy_version")
+        if raw_sv is not None and not isinstance(raw_sv, str):
+            die("strategy_version 须为字符串或 null", "VALIDATION")
+        strategy_version = (raw_sv or "").strip() or None
+        raw_bench = getattr(args, "bench_ref", "") or ""
+        if not raw_bench and isinstance(evidence, dict):
+            raw_bench = evidence.get("bench_ref") or ""
+        if raw_bench and not isinstance(raw_bench, str):
+            die("bench_ref 须为字符串", "VALIDATION")
+        bench_ref = (raw_bench or "").strip() or None
+        if bench_ref and not strategy_version:
+            die("bench 报告缺少 strategy_version（由令牌映射注入，不由评估者自报）",
+                "VALIDATION", {"bench_ref": bench_ref, "missing": ["strategy_version"]})
         # 报告归档：同卡重评覆盖，保留最近一次
         proj.reports.mkdir(parents=True, exist_ok=True)
         report_id = f"RPT-{args.demand}"
-        actor = args.actor or "evaluator"
         totals = [e.get("total") for e in evals if isinstance(e.get("total"), (int, float))]
         avg_total = round(sum(totals) / len(totals), 2) if totals else None
         failed = [e.get("scenario_id") for e in evals if e.get("failure_levels")]
         report = {
             "report_id": report_id, "demand_id": args.demand,
             "suite_id": card.get("suite_id"), "actor": actor,
+            "bench_ref": bench_ref, "strategy_version": strategy_version,
             "evaluated_at": now_iso(),
             "scenario_evals": [
                 {k: e.get(k) for k in ("scenario_id", "scores", "total",
@@ -1504,14 +1668,21 @@ def cmd_report(proj, args):
             "avg_total": avg_total, "failed_scenarios": failed,
             "summary": evidence.get("summary", ""),
         }
-        dump_json(proj.reports / f"{report_id}.json", apply_actor(report))
+        mc = _machine_checks(proj, evals)
+        report["machine_checks"] = mc["checks"]
+        report["machine_coverage"] = mc["coverage"]
+        report["machine_divergence"] = mc["divergence"]
+        saved_report = apply_actor(report)
+        saved_report["strategy_version"] = strategy_version
+        saved_report["bench_ref"] = bench_ref
+        dump_json(proj.reports / f"{report_id}.json", saved_report)
         # 报告即流转：delivered → evaluated（重评仅覆盖报告）
         if cur == "delivered":
             card["status"] = "evaluated"
             card.setdefault("history", []).append(
                 {"ts": now_iso(), "from": "delivered", "to": "evaluated",
                  "actor": actor, "via": "report",
-                 **{k: v for k, v in (actor_context() or {}).items()
+                 **{k: v for k, v in ctx.items()
                     if k in ("actor_id", "actor_name", "run_id")}})
             dump_json(path, card)
         # 台账逐场景（recent_failures / 失败优先组卷按 scenario_id + failure_level 读台账）
@@ -1529,6 +1700,8 @@ def cmd_report(proj, args):
                           "report_id": report_id, "demand_status": "evaluated",
                           "evaluated": len(evals), "avg_total": avg_total,
                           "failed_scenarios": failed, "prd_for": pr_for,
+                          "bench_ref": bench_ref,
+                          "strategy_version": strategy_version,
                           "ledgered": True}, ensure_ascii=False))
         return
     # ---- 遗留路径：--scenario 仅挂台账（历史数据兼容） ----
@@ -1798,19 +1971,103 @@ def judging_decidable(proj):
     return round(100 * ok / len(sids), 1)
 
 
-def cmd_init_rubric(proj, _args):
-    """初始化 rubric-v1 判据集（设计第 6 节固化入仓，评估智能体可读）。"""
+RUBRIC_VERSION_RE = re.compile(r"^rubric-v\d+$")
+
+
+def _validate_rubric_version(raw, field):
+    """判据集版本号校验（必须形如 rubric-vN，且不得含路径分隔符）。"""
+    version = str(raw or "").strip()
+    if not version:
+        die(f"init-rubric 需要 --{field}（如 rubric-v1 / rubric-v2）",
+            "MISSING_FIELD", {"missing": [field]})
+    if not RUBRIC_VERSION_RE.match(version):
+        die(f"{field} 须形如 rubric-vN（如 rubric-v1 / rubric-v2）", "VALIDATION",
+            {"field": field, "value": version})
+    return version
+
+
+def cmd_init_rubric(proj, args):
+    """受审计的判据集初始化/复制（设计第 6 节，评估智能体可读）。
+
+    --version 必填且不得与已有判据集重名（重名 CONFLICT 绝不覆盖）；
+    --from 缺省 rubric-v1，原样复制来源结构（仅把 version 改为目标版本），
+    来源文件只读不改；目标 rubric-v1 且来源缺省时使用内置默认模板。
+    写入目标文件并追加台账（rubric_version/source_rubric 留痕）。
+    """
+    version = _validate_rubric_version(getattr(args, "version", ""), "version")
+    from_version = _validate_rubric_version(
+        getattr(args, "from_version", "") or "rubric-v1", "from")
+    target = proj.rubrics / f"{version}.json"
+    if target.exists():
+        die(f"判据集 {version} 已存在；重名不得覆盖，请使用新的 version（如 rubric-v2）",
+            "CONFLICT", {"version": version, "existing": f"rubrics/{version}.json"})
+    if version == "rubric-v1" and from_version == "rubric-v1":
+        source_kind = "builtin"
+        source_obj = json.loads(json.dumps(DEFAULT_RUBRIC_V1, ensure_ascii=False))
+    else:
+        src = proj.rubrics / f"{from_version}.json"
+        if not src.exists():
+            die(f"来源判据集 {from_version} 不存在（先 init-rubric --version {from_version}）",
+                "NOT_FOUND", {"from": from_version})
+        try:
+            source_bytes = src.read_bytes()
+            source_obj = json.loads(source_bytes.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+            die(f"来源判据集 {from_version} 读取失败：{e}", "VALIDATION",
+                {"from": from_version})
+        if not isinstance(source_obj, dict):
+            die(f"来源判据集 {from_version} 不是 JSON 对象", "VALIDATION",
+                {"from": from_version})
+        source_kind = from_version
+    new_obj = dict(source_obj)
+    new_obj["version"] = version
     proj.rubrics.mkdir(exist_ok=True)
-    p = proj.rubrics / "rubric-v1.json"
-    if p.exists():
-        print(json.dumps({"ok": True, "version": "rubric-v1", "created": False,
-                          "note": "已存在，不覆盖；改版请新建 rubric-vX"}, ensure_ascii=False))
-        return
-    dump_json(p, DEFAULT_RUBRIC_V1)
+    dump_json(target, new_obj)
     ev = append_ledger(proj, {"ts": now_iso(), "op": "updated", "scenario_id": "",
-                              "reason": "init rubric-v1", "evidence_ref": "rubrics/rubric-v1.json"})
-    print(json.dumps({"ok": True, "version": "rubric-v1", "created": True,
+                              "reason": f"init {version} from {source_kind}",
+                              "evidence_ref": f"rubrics/{version}.json",
+                              "rubric_version": version,
+                              "source_rubric": source_kind})
+    print(json.dumps({"ok": True, "project": proj.name, "version": version,
+                      "created": True, "source": source_kind, "from": source_kind,
                       "ledger_event": ev["event_id"]}, ensure_ascii=False))
+
+
+def rubric_machine_coverage(rubric):
+    """判据机检覆盖：有合法且非恒真 asserts 的维度占比。
+
+    返回 {"dimensions": {D1: {...}}, "machine_checkable_pct": 40.0}。
+    无判据集返回 None（未初始化不虚报）。
+    """
+    dims = (rubric or {}).get("dimensions") or {}
+    if not dims:
+        return None
+    detail, ok, judged, human_only = {}, 0, 0, 0
+    for name, dim in dims.items():
+        dim = dim or {}
+        if dim.get("human_only") is True:
+            # 有意不机检（如“心智负担”这类只能人判的维度）：单列，不进分母
+            human_only += 1
+            detail[name] = {"assertable": False, "asserts": len(dim.get("asserts") or []),
+                            "human_only": True,
+                            "reason": dim.get("human_only_reason") or "声明为人工判读"}
+            continue
+        judged += 1
+        asserts = dim.get("asserts")
+        if not asserts:
+            detail[name] = {"assertable": False, "asserts": 0,
+                            "human_only": False, "reason": "无可执行断言"}
+            continue
+        errors = AS.validate(asserts)
+        vacuous, _ = AS.is_vacuous(asserts) if not errors else (False, {})
+        usable = not errors and not vacuous
+        ok += 1 if usable else 0
+        detail[name] = {"assertable": usable, "asserts": len(asserts),
+                        "human_only": False, "validate_errors": errors,
+                        "vacuous": vacuous}
+    return {"dimensions": detail,
+            "judged_dimensions": judged, "human_only_dimensions": human_only,
+            "machine_checkable_pct": round(100 * ok / judged, 1) if judged else None}
 
 
 def cmd_rubrics(proj, _args):
@@ -1819,7 +2076,10 @@ def cmd_rubrics(proj, _args):
     for p in sorted(proj.rubrics.glob("rubric-v*.json")):
         versions.append(load_json(p))
     print(json.dumps({"project": proj.name, "count": len(versions),
-                      "rubrics": versions}, ensure_ascii=False, indent=2))
+                      "rubrics": versions,
+                      "machine_check": {r.get("version"): rubric_machine_coverage(r)
+                                        for r in versions}},
+                     ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------- 需求卡状态机（缺口4）
@@ -1869,7 +2129,7 @@ def cmd_demand_detail(proj, args):
     rpt = None
     rpt_path = proj.reports / f"RPT-{args.demand}.json"
     if rpt_path.exists():
-        rpt = load_json(rpt_path)
+        rpt = _report_full(load_json(rpt_path))
     print(json.dumps({"project": proj.name, "demand": card,
                       "suite_status": (suite or {}).get("status"),
                       "report": rpt}, ensure_ascii=False, indent=2))
@@ -1909,6 +2169,30 @@ def cmd_demand_delete(proj, args):
                       "ledger_event": ev["event_id"]}, ensure_ascii=False, indent=2))
 
 
+def _report_summary(r):
+    """报告摘要行（列表/需求卡内嵌共用）；旧报告缺坐标字段时以 None 兼容。"""
+    return {
+        "report_id": r.get("report_id"), "demand_id": r.get("demand_id"),
+        "suite_id": r.get("suite_id"),
+        "bench_ref": r.get("bench_ref"),
+        "strategy_version": r.get("strategy_version"),
+        "evaluated": len(r.get("scenario_evals", [])),
+        "avg_total": r.get("avg_total"),
+        "failed_scenarios": r.get("failed_scenarios", []),
+        "machine_coverage": r.get("machine_coverage"),
+        "machine_divergence": len(r.get("machine_divergence") or []),
+        "summary": r.get("summary", ""),
+        "actor": r.get("actor"), "evaluated_at": r.get("evaluated_at")}
+
+
+def _report_full(r):
+    """单报告全文视读（不写盘）；旧报告缺坐标字段时以 None 兼容。"""
+    view = dict(r)
+    view.setdefault("bench_ref", None)
+    view.setdefault("strategy_version", None)
+    return view
+
+
 def cmd_list_demands(proj, args):
     """列出需求卡（一卷一卡；控制台 demands 视图数据源），按 demand_id 倒序并支持 limit/offset 分页；
     每条内嵌对应归档报告摘要（report 为 null 表示未评估），前端无需再全量拉 /api/reports。"""
@@ -1917,14 +2201,7 @@ def cmd_list_demands(proj, args):
         r = load_json(rp)
         dm = r.get("demand_id")
         if dm:
-            reports_by_demand[dm] = {
-                "report_id": r.get("report_id"), "demand_id": dm,
-                "suite_id": r.get("suite_id"),
-                "evaluated": len(r.get("scenario_evals", [])),
-                "avg_total": r.get("avg_total"),
-                "failed_scenarios": r.get("failed_scenarios", []),
-                "summary": r.get("summary", ""),
-                "actor": r.get("actor"), "evaluated_at": r.get("evaluated_at")}
+            reports_by_demand[dm] = _report_summary(r)
     items = []
     for p in sorted(proj.tasks.glob("DM-*.json")):
         card = load_json(p)
@@ -1955,17 +2232,11 @@ def cmd_reports(proj, args):
         r = load_json(p)
         if args.demand:
             if r.get("demand_id") == args.demand:
-                print(json.dumps({"project": proj.name, "report": r},
+                print(json.dumps({"project": proj.name, "report": _report_full(r)},
                                  ensure_ascii=False, indent=2))
                 return
             continue
-        items.append({"report_id": r.get("report_id"), "demand_id": r.get("demand_id"),
-                      "suite_id": r.get("suite_id"),
-                      "evaluated": len(r.get("scenario_evals", [])),
-                      "avg_total": r.get("avg_total"),
-                      "failed_scenarios": r.get("failed_scenarios", []),
-                      "summary": r.get("summary", ""),
-                      "actor": r.get("actor"), "evaluated_at": r.get("evaluated_at")})
+        items.append(_report_summary(r))
     if args.demand:
         die(f"需求卡 {args.demand} 没有归档报告（report --demand 产生）", "NOT_FOUND",
             {"demand": args.demand})
@@ -1977,6 +2248,1822 @@ def cmd_reports(proj, args):
 
 
 # ---------------------------------------------------------------- 一致性巡检（缺口7）
+
+# ---------------------------------------------------------------- 摩擦指标与绕行巡检
+
+def _parse_event_ts(value):
+    """解析事件/台账 ISO 时间；无时区按本地时区补齐，非法返回 None。"""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=clock.now().tzinfo)
+    return dt
+
+
+def _iter_event_file(path):
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(ev, dict):
+            yield ev
+
+
+def _iter_archived_events():
+    """按时间正序读取旧版轮转日志与按日归档（只读，不触发清理）。"""
+    for f in paths.legacy_events_files():
+        yield from _iter_event_file(f)
+    for f in paths.events_archive_files():
+        yield from _iter_event_file(f)
+
+
+def _is_suspect_offbook_event(ev):
+    return ev.get("op") == "suspect_offbook" or ev.get("tool") == "suspect_offbook"
+
+
+def _append_archive_event(ev):
+    """写一条事件到按日归档（_events/YYYY-MM-DD[-NN].jsonl）。
+
+    与 server._log_agent_event 同布局/同分片规则；摩擦巡检写 suspect_offbook 复用。
+    不清理旧归档（清理由 server 读/写路径惰性执行），只做互斥追加。
+    """
+    try:
+        dt = _parse_event_ts(ev.get("ts"))
+        day = (dt.date() if dt else clock.now().date()).isoformat()
+        line = (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+        base = paths.events_dir()
+        base.mkdir(parents=True, exist_ok=True)
+        lock_path = paths.events_lock_file(base_dir=base)
+        with _EVENTS_THREAD_LOCK:
+            fh = None
+            try:
+                fh = open(lock_path, "a+", encoding="utf-8")
+                if fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                files = []
+                try:
+                    for p in base.iterdir():
+                        parsed = paths.parse_events_filename(p.name)
+                        if parsed and parsed[0] == day and p.is_file():
+                            files.append((parsed[1], p))
+                except OSError:
+                    files = []
+                if files:
+                    shard, target = max(files, key=lambda item: item[0])
+                else:
+                    shard, target = 1, paths.events_day_file(day, 1, base_dir=base)
+                try:
+                    size = target.stat().st_size if target.exists() else 0
+                except OSError:
+                    size = 0
+                if size > 0 and size + len(line) > EVENTS_MAX_BYTES:
+                    shard += 1
+                    target = paths.events_day_file(day, shard, base_dir=base)
+                fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+                try:
+                    view = memoryview(line)
+                    while view:
+                        written = os.write(fd, view)
+                        view = view[written:]
+                finally:
+                    os.close(fd)
+                return target
+            finally:
+                if fh is not None:
+                    if fcntl is not None:
+                        try:
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                        except OSError:
+                            pass
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
+    except OSError:
+        return None
+
+
+def _load_friction_state():
+    p = paths.friction_state_file()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    if not isinstance(data.get("projects"), dict):
+        data["projects"] = {}
+    data["version"] = OFFBOOK_STATE_VERSION
+    return data
+
+
+def _save_friction_state(state):
+    p = paths.friction_state_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".tmp-", suffix=".json")
+    try:
+        with open(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        Path(tmp).replace(p)
+    finally:
+        if Path(tmp).exists():
+            Path(tmp).unlink()
+
+
+def _iter_business_files(proj):
+    """只 stat 不读取文件内容：返回项目业务数据文件 (相对路径, mtime_ns, mtime_ts)。
+
+    排除 _/. 前缀运行时目录与隐藏目录、隐藏文件、原子写 tmp 文件与目录项。
+    """
+    root = proj.root
+    if not root.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(("_", ".")) and d not in ("_events", "_benches", "bench"))
+        for name in sorted(filenames):
+            if name.startswith(".") or ".tmp" in name or name.endswith(".lock"):
+                continue
+            p = Path(dirpath) / name
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rel = p.relative_to(root).as_posix()
+            yield rel, st.st_mtime_ns, st.st_mtime
+
+
+def _run_offbook_check(proj, events_all, ledger, grace_seconds, now):
+    """显式绕行巡检：基线水位 + grace 窗口 + 合法写调用/台账匹配，不读业务文件内容。"""
+    state = _load_friction_state()
+    files = list(_iter_business_files(proj))
+    now_ts = now.timestamp()
+    now_text = now.isoformat(timespec="seconds")
+    projects = state["projects"]
+    proj_state = projects.get(proj.name)
+    if not isinstance(proj_state, dict) or not isinstance(proj_state.get("files"), dict):
+        projects[proj.name] = {
+            "baseline_at": now_text,
+            "checked_at": now_text,
+            "files": {rel: int(mtime_ns) for rel, mtime_ns, _m in files},
+        }
+        _save_friction_state(state)
+        return {
+            "ran": True, "baseline": True, "baseline_established": True,
+            "checked_files": len(files), "changed_files": 0,
+            "within_grace": 0, "suspects": 0, "suspect_files": [],
+            "appended_events": 0, "grace_seconds": grace_seconds,
+            "baseline_at": now_text, "checked_at": now_text,
+        }
+
+    old_files = proj_state.get("files") or {}
+    existing_checked = _parse_event_ts(proj_state.get("checked_at")
+                                       or proj_state.get("baseline_at"))
+    prev_checked_ts = existing_checked.timestamp() if existing_checked else None
+    # 合法写活动时间戳：归档事件里的成功写调用（智能体/人审/管理端点）+ 台账条目（覆盖 CLI 写路径）
+    write_times = []
+    for ev in events_all:
+        if not isinstance(ev, dict) or ev.get("project") != proj.name:
+            continue
+        if _is_suspect_offbook_event(ev) or ev.get("status") != "ok":
+            continue
+        if ev.get("tool") not in WRITE_TOOLS:
+            continue
+        ts = _parse_event_ts(ev.get("ts"))
+        if ts:
+            write_times.append(ts.timestamp())
+    for entry in ledger:
+        if not isinstance(entry, dict) or entry.get("op") == "suspect_offbook":
+            continue
+        ts = _parse_event_ts(entry.get("ts"))
+        if ts:
+            write_times.append(ts.timestamp())
+
+    def matched_write(mtime_ts):
+        near = max(float(grace_seconds), 60.0)
+        for ts in write_times:
+            if abs(ts - mtime_ts) <= near:
+                return True
+            # 上次巡检之后发生过合法写调用，也可解释本次期间的文件变更
+            if prev_checked_ts is not None and (prev_checked_ts - 5.0) <= ts <= (now_ts + 5.0):
+                return True
+        return False
+
+    new_files = {}
+    suspicious = []
+    changed = 0
+    pending = 0
+    for rel, mtime_ns, mtime_ts in files:
+        old = old_files.get(rel)
+        is_changed = old is None or int(old) != int(mtime_ns)
+        if not is_changed:
+            new_files[rel] = int(mtime_ns)
+            continue
+        changed += 1
+        age = now_ts - mtime_ts
+        if age < grace_seconds or age < 0:
+            pending += 1
+            if old is not None:
+                new_files[rel] = int(old)
+            continue
+        if matched_write(mtime_ts):
+            new_files[rel] = int(mtime_ns)
+            continue
+        suspicious.append({"file": rel, "mtime": datetime.fromtimestamp(
+            mtime_ts).astimezone().isoformat(timespec="seconds"),
+            "age_seconds": round(max(age, 0.0), 1)})
+        new_files[rel] = int(mtime_ns)
+
+    appended = 0
+    for item in suspicious:
+        ev = {
+            "ts": now_text,
+            "request_id": "offbook-" + uuid.uuid4().hex[:12],
+            "agent_id": "friction-patrol",
+            "agent_name": "friction-patrol",
+            "role": "admin",
+            "project": proj.name,
+            "tool": "suspect_offbook",
+            "op": "suspect_offbook",
+            "group": "admin",
+            "target": item["file"],
+            "status": "ok",
+            "error_code": None,
+            "http_status": None,
+            "duration_ms": 0,
+            "run_id": None,
+            "via": "friction",
+            "client": f"friction/{C.VERSION}",
+            "file": item["file"],
+            "mtime": item["mtime"],
+            "detail": "mtime changed without matching write call",
+        }
+        if _append_archive_event(ev) is not None:
+            appended += 1
+
+    proj_state["checked_at"] = now_text
+    proj_state["files"] = new_files
+    proj_state.setdefault("baseline_at", now_text)
+    _save_friction_state(state)
+    return {
+        "ran": True, "baseline": False, "baseline_established": False,
+        "checked_files": len(files), "changed_files": changed,
+        "within_grace": pending, "suspects": len(suspicious),
+        "suspect_files": [x["file"] for x in suspicious],
+        "suspects_detail": suspicious,
+        "appended_events": appended, "grace_seconds": grace_seconds,
+        "baseline_at": proj_state.get("baseline_at"),
+        "checked_at": now_text,
+    }
+
+
+def cmd_friction(proj, args):
+    """四项摩擦指标聚合（默认 30 天窗口）；绕行巡检仅在显式 --check-offbook 时执行。"""
+    raw_days = getattr(args, "days", FRICTION_DEFAULT_DAYS)
+    if raw_days in (None, ""):
+        raw_days = FRICTION_DEFAULT_DAYS
+    try:
+        if isinstance(raw_days, bool):
+            raise ValueError
+        days = int(str(raw_days).strip())
+    except (TypeError, ValueError):
+        die("days 须为正整数（天数）", "VALIDATION", {"field": "days"})
+    if days <= 0:
+        die("days 须为正整数（天数）", "VALIDATION", {"field": "days"})
+
+    raw_grace = getattr(args, "grace_seconds", OFFBOOK_GRACE_SECONDS)
+    if raw_grace in (None, ""):
+        raw_grace = OFFBOOK_GRACE_SECONDS
+    try:
+        if isinstance(raw_grace, bool):
+            raise ValueError
+        grace_seconds = int(str(raw_grace).strip())
+    except (TypeError, ValueError):
+        die("grace_seconds 须为非负整数（秒）", "VALIDATION", {"field": "grace_seconds"})
+    if grace_seconds < 0:
+        die("grace_seconds 须为非负整数（秒）", "VALIDATION", {"field": "grace_seconds"})
+
+    now = clock.now()
+    cutoff = now - timedelta(days=days)
+    events_all = list(_iter_archived_events())
+    ledger = load_ledger(proj)
+    offbook_check = None
+    if getattr(args, "check_offbook", False):
+        offbook_check = _run_offbook_check(proj, events_all, ledger, grace_seconds, now)
+        # 巡检可能追加 suspect_offbook 事件：重读使当次聚合包含新事件
+        events_all = list(_iter_archived_events())
+
+    proj_events = []
+    for ev in events_all:
+        if not isinstance(ev, dict) or ev.get("project") != proj.name:
+            continue
+        ts = _parse_event_ts(ev.get("ts"))
+        if ts is None:
+            continue
+        proj_events.append((ts, ev))
+    window_events = [(ts, ev) for ts, ev in proj_events if ts >= cutoff]
+
+    # ① 错误率 = (fail + denied) / calls（不含巡检自身写入的 suspect_offbook 事件）
+    calls = failed = denied = ok_calls = 0
+    for _ts, ev in window_events:
+        if _is_suspect_offbook_event(ev):
+            continue
+        calls += 1
+        status = ev.get("status")
+        if status == "fail":
+            failed += 1
+        elif status == "denied":
+            denied += 1
+        else:
+            ok_calls += 1
+    error_rate = round((failed + denied) / calls, 4) if calls else 0.0
+
+    # ② 调用密度 = 同一 run_id 内 calls ÷ 该 run_id 的台账业务事件数
+    #    分母口径：同时间窗口内该 run_id 的全部台账条目；分母为 0 的 run 不参与聚合。
+    run_calls = {}
+    for _ts, ev in window_events:
+        if _is_suspect_offbook_event(ev):
+            continue
+        rid = str(ev.get("run_id") or "").strip()
+        if rid:
+            run_calls[rid] = run_calls.get(rid, 0) + 1
+    run_ledger = {}
+    for entry in ledger:
+        if not isinstance(entry, dict) or entry.get("op") == "suspect_offbook":
+            continue
+        ts = _parse_event_ts(entry.get("ts"))
+        if ts is None or ts < cutoff:
+            continue
+        rid = str(entry.get("run_id") or "").strip()
+        if rid:
+            run_ledger[rid] = run_ledger.get(rid, 0) + 1
+    qualifying = [rid for rid in run_calls if run_ledger.get(rid, 0) > 0]
+    total_run_calls = sum(run_calls[rid] for rid in qualifying)
+    total_run_ledger = sum(run_ledger[rid] for rid in qualifying)
+    call_density = (round(total_run_calls / total_run_ledger, 4)
+                    if total_run_ledger else 0.0)
+    by_run = []
+    for rid in sorted(run_calls):
+        led_n = run_ledger.get(rid, 0)
+        by_run.append({
+            "run_id": rid, "calls": run_calls[rid], "ledger_events": led_n,
+            "density": round(run_calls[rid] / led_n, 4) if led_n else None,
+        })
+
+    # ③ 自省返工率 = 「取全量契约后又按 endpoint= 单取」次数 ÷ 取契约次数
+    contracts = [(ts, ev) for ts, ev in window_events
+                 if str(ev.get("tool") or "") in CONTRACT_TOOL_NAMES
+                 and not _is_suspect_offbook_event(ev)]
+    contracts.sort(key=lambda item: item[0])
+    full_contract_calls = endpoint_contract_calls = rework_calls = 0
+    seen_full = {}
+    for _ts, ev in contracts:
+        endpoint = str(ev.get("endpoint") or "").strip()
+        section = str(ev.get("section") or "").strip()
+        key = (str(ev.get("run_id") or "").strip()
+               or str(ev.get("agent_id") or "").strip() or "_")
+        if endpoint:
+            endpoint_contract_calls += 1
+            if seen_full.get(key):
+                rework_calls += 1
+        elif section in ("", "all"):
+            full_contract_calls += 1
+            seen_full[key] = True
+    contract_calls = len(contracts)
+    rework_rate = round(rework_calls / contract_calls, 4) if contract_calls else 0.0
+
+    # ④ 绕行率 = suspect_offbook 事件数 ÷ 成功写调用数（窗口口径）
+    suspect_count = sum(1 for _ts, ev in window_events if _is_suspect_offbook_event(ev))
+    write_calls = sum(
+        1 for _ts, ev in window_events
+        if not _is_suspect_offbook_event(ev)
+        and ev.get("status") == "ok" and ev.get("tool") in WRITE_TOOLS)
+    offbook_rate = round(suspect_count / write_calls, 4) if write_calls else 0.0
+
+    metrics = {
+        "error_rate": error_rate,
+        "call_density": call_density,
+        "rework_rate": rework_rate,
+        "self_rework_rate": rework_rate,
+        "offbook_rate": offbook_rate,
+    }
+    out = {
+        "ok": True,
+        "project": proj.name,
+        "window_days": days,
+        "days": days,
+        "window": {"days": days, "since": cutoff.isoformat(timespec="seconds"),
+                   "until": now.isoformat(timespec="seconds")},
+        "error_rate": error_rate,
+        "call_density": call_density,
+        "rework_rate": rework_rate,
+        "self_rework_rate": rework_rate,
+        "offbook_rate": offbook_rate,
+        "metrics": metrics,
+        "counts": {
+            "calls": calls, "ok": ok_calls, "failed": failed, "denied": denied,
+            "write_calls": write_calls,
+            "runs_with_run_id": len(run_calls),
+            "runs_with_ledger": len(qualifying),
+            "run_calls": total_run_calls,
+            "run_ledger_events": total_run_ledger,
+            "contract_calls": contract_calls,
+            "full_contract_calls": full_contract_calls,
+            "endpoint_contract_calls": endpoint_contract_calls,
+            "rework_calls": rework_calls,
+            "suspect_offbook": suspect_count,
+        },
+        "by_run": by_run,
+        "offbook_check": offbook_check,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------- 金丝雀缺陷巡检（3c）
+
+CANARY_DEFS = {
+    "CANARY-01": "判据恒真（判据/预期结果同义反复）",
+    "CANARY-02": "画像锚点悬空（引用不存在的画像）",
+    "CANARY-03": "失败模式写成结果/结论描述而非失败现象",
+    "CANARY-04": "判据引用不存在的 rubric 维度",
+    "CANARY-05": "任务相似度 ≥ 0.6 的重复出题",
+}
+CANARY_RESULT_REL = "bench/CANARY-RESULT.json"
+CANARY_CHILD_TIMEOUT = 30
+
+
+def _canary_child(data_root, args):
+    """在隔离的临时数据根跑一条真实 forge 子命令，返回 (ok, out, error)。"""
+    env = dict(os.environ)
+    env[paths.ENV_VAR] = str(data_root)
+    env.pop("SF_ACTOR_JSON", None)
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--project", "canary-copy"] + list(args)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=CANARY_CHILD_TIMEOUT, env=env)
+    except subprocess.TimeoutExpired:
+        return False, None, {"code": "TIMEOUT", "message": "金丝雀子进程超时", "details": {}}
+    if proc.returncode == 0:
+        try:
+            return True, json.loads(proc.stdout.strip() or "{}"), None
+        except json.JSONDecodeError:
+            return True, {"raw": proc.stdout.strip()}, None
+    err = {"code": "UNKNOWN", "message": (proc.stderr.strip() or proc.stdout.strip())[:500],
+           "details": {}}
+    for line in reversed(proc.stderr.splitlines()):
+        if line.startswith("[SFERR]"):
+            try:
+                data = json.loads(line[len("[SFERR]"):])
+                err = {"code": data.get("code", "UNKNOWN"),
+                       "message": data.get("message", ""),
+                       "details": data.get("details") or {}}
+                break
+            except json.JSONDecodeError:
+                continue
+    return False, None, err
+
+
+def _canary_make_copy(base, source_root):
+    """把目标项目复制到一次性临时数据根（经 SF_PROJECTS_DIR 解析），返回临时根。"""
+    tag = uuid.uuid4().hex[:10]
+    data_root = Path(base) / f"ws-{tag}"
+    dest = data_root / "canary-copy"
+    data_root.mkdir(parents=True, exist_ok=True)
+
+    def _ignore(_dir, names):
+        return {n for n in names if n in ("bench",) or n.startswith(".tmp-")}
+
+    shutil.copytree(source_root, dest, ignore=_ignore)
+    return data_root
+
+
+def _canary_fixture(data_root, source_root):
+    """保证临时副本有最小夹具（画像/任务轴/rubric），并返回可用夹具坐标。"""
+    proj_root = data_root / "canary-copy"
+    personas = sorted(proj_root.joinpath("personas").glob("P-*.md"))
+    if not personas:
+        ok, _out, err = _canary_child(data_root, [
+            "add-persona", "--name", "金丝雀画像", "--anchor", "金丝雀注入用画像"])
+        if not ok:
+            raise RuntimeError(f"金丝雀夹具失败（画像）：{err}")
+        personas = sorted(proj_root.joinpath("personas").glob("P-*.md"))
+    persona_id = personas[0].stem if personas else "P-001"
+
+    grid = load_json(proj_root / "grid.json")
+    task_axis = grid.get("task_axis") or []
+    if not task_axis:
+        ok, _out, err = _canary_child(data_root, [
+            "set-grid", "--tasks", "T1:核心:5,T2:周边:3"])
+        if not ok:
+            raise RuntimeError(f"金丝雀夹具失败（任务轴）：{err}")
+        grid = load_json(proj_root / "grid.json")
+        task_axis = grid.get("task_axis") or []
+    task_id = task_axis[0]["id"] if task_axis else "T1"
+
+    rubric_file = proj_root / "rubrics" / "rubric-v1.json"
+    if not rubric_file.exists():
+        ok, _out, err = _canary_child(data_root, ["init-rubric", "--version", "rubric-v1"])
+        if not ok:
+            raise RuntimeError(f"金丝雀夹具失败（rubric）：{err}")
+    return {"persona_id": persona_id, "task_axis": task_id,
+            "rubric_ref": "rubric-v1#D1",
+            "next_ids": None}
+
+
+def _canary_next_id(data_root, start=900):
+    """在临时副本里取一个未占用的场景编号（SC-9xx）。"""
+    used = {p.stem for p in (Path(data_root) / "canary-copy" / "scenarios").glob("SC-*")}
+    for n in range(start, 1000):
+        sid = f"SC-{n:03d}"
+        if sid not in used:
+            return sid
+    raise RuntimeError("金丝雀临时副本场景编号耗尽")
+
+
+def _canary_card(fx, sid, task=None, persona=None, ref=None, failure_modes=None,
+                 status="active"):
+    return {
+        "id": sid,
+        "persona_anchor": persona or fx["persona_id"],
+        "task": task or f"金丝雀缺陷巡检任务 {sid}",
+        "expected_outcome": "操作完成且结果符合可判定口径",
+        "failure_modes": list(failure_modes or ["保存后刷新丢失草稿"]),
+        "acceptance_ref": ref or fx["rubric_ref"],
+        "status": status,
+        "task_axis": fx["task_axis"],
+    }
+
+
+def _canary_payload(card):
+    return json.dumps({"op": "new_scenario", "proposed_by": "canary-patrol",
+                       "reason": "金丝雀缺陷注入（临时副本）", "scenario": card},
+                      ensure_ascii=False)
+
+
+def _canary_state_ok(out, want=None):
+    return bool(out and out.get("ok"))
+
+
+def _canary_run_one(cid, base, source_root):
+    """执行一项可检金丝雀，返回结果条目。"""
+    name = CANARY_DEFS[cid]
+    if cid == "CANARY-02":
+        data_root = _canary_make_copy(base, source_root)
+        try:
+            fx = _canary_fixture(data_root, source_root)
+            sid = _canary_next_id(data_root)
+            card = _canary_card(fx, sid, persona="P-9999")
+            ok, out, err = _canary_child(data_root, ["propose", "--json", _canary_payload(card)])
+            caught = (not ok) and (err or {}).get("code") == "VALIDATION"
+            return {
+                "id": cid, "name": name, "detectable": True, "injected": True,
+                "injected_at": "propose", "expected": "propose 拒绝（VALIDATION）",
+                "caught": caught, "status": "caught" if caught else "missed",
+                "effective_path": "propose",
+                "observed": ({"error": err} if not ok else {"result": out}),
+            }
+        finally:
+            shutil.rmtree(data_root, ignore_errors=True)
+
+    if cid == "CANARY-03":
+        data_root = _canary_make_copy(base, source_root)
+        try:
+            fx = _canary_fixture(data_root, source_root)
+            sid = _canary_next_id(data_root)
+            card = _canary_card(fx, sid, failure_modes=["预期结果未达成"])
+            ok, out, err = _canary_child(data_root, ["propose", "--json", _canary_payload(card)])
+            caught = ((not ok) and (err or {}).get("code") == "VALIDATION"
+                      and "failure_mode" in str((err or {}).get("message", ""))
+                      or "failure_mode_must_describe_phenomenon" in str(
+                          ((err or {}).get("details") or {}).get("rule", "")))
+            return {
+                "id": cid, "name": name, "detectable": True, "injected": True,
+                "injected_at": "propose",
+                "expected": "propose 拒绝结论式/结果式失败模式（VALIDATION）",
+                "caught": bool(caught), "status": "caught" if caught else "missed",
+                "effective_path": "propose",
+                "observed": ({"error": err} if not ok else {"result": out}),
+            }
+        finally:
+            shutil.rmtree(data_root, ignore_errors=True)
+
+    if cid == "CANARY-04":
+        # ① 真实提案路径（human）：当前 propose 不校验 rubric 维度，不应假装被提案拦截；
+        # ② 真实 report 路径：_check_rubric_ref 拒绝不存在维度；
+        # ③ assisted 策略路径：policy._rubric_ok 以 rubric_unresolved 延迟自动生效。
+        human_root = _canary_make_copy(base, source_root)
+        assisted_root = _canary_make_copy(base, source_root)
+        try:
+            hfx = _canary_fixture(human_root, source_root)
+            _canary_child(human_root, ["set-approval-policy", "--json", '{"mode":"human"}'])
+            hsid = _canary_next_id(human_root)
+            hcard = _canary_card(hfx, hsid, task=f"金丝雀不存在维度任务 {hsid}",
+                                 ref="rubric-v1#D9")
+            hok, hout, herr = _canary_child(
+                human_root, ["propose", "--json", _canary_payload(hcard)])
+            proposal_rejected = (not hok)
+            report_rejected = False
+            report_err = None
+            if hok and hout:
+                pr_id = hout.get("pr_id")
+                aok, _aout, _aerr = _canary_child(human_root, ["approve", "--pr", pr_id])
+                if aok:
+                    rok, rout, rerr = _canary_child(human_root, [
+                        "report", "--scenario", hsid, "--evidence", '{"failure_levels":[]}'])
+                    report_rejected = (not rok)
+                    report_err = rerr if not rok else rout
+
+            afx = _canary_fixture(assisted_root, source_root)
+            asid = _canary_next_id(assisted_root)
+            # 先建一个不相似的活跃场景，确保 assisted 判定会走到 rubric 条件
+            seed = _canary_card(afx, asid, task="金丝雀基准任务：核对画像与任务轴")
+            _sok, _sout, _serr = _canary_child(
+                assisted_root, ["propose", "--json", _canary_payload(seed)])
+            if _sok and _sout and _sout.get("pr_id"):
+                _canary_child(assisted_root, ["approve", "--pr", _sout["pr_id"]])
+            _canary_child(assisted_root, ["set-approval-policy", "--json", json.dumps(
+                {"mode": "assisted", "ops": {"new_scenario": {
+                    "enabled": True, "max_per_day": 20, "max_unreviewed": 50,
+                    "similarity_threshold": 0.6}}}, ensure_ascii=False)])
+            asid2 = _canary_next_id(assisted_root)
+            acard = _canary_card(afx, asid2, task=f"金丝雀不存在维度任务 {asid2}",
+                                 ref="rubric-v1#D9")
+            aok, aout, aerr = _canary_child(
+                assisted_root, ["propose", "--json", _canary_payload(acard)])
+            deferred = str((aout or {}).get("deferred_reason", ""))
+            assisted_deferred = bool(aok and deferred.startswith("rubric_unresolved:"))
+            paths_effective = []
+            if report_rejected:
+                paths_effective.append("report")
+            if assisted_deferred:
+                paths_effective.append("assisted_policy")
+            if proposal_rejected:
+                paths_effective.append("propose")
+            caught = bool(report_rejected or assisted_deferred or proposal_rejected)
+            return {
+                "id": cid, "name": name, "detectable": True, "injected": True,
+                "injected_at": "propose（human）/report/assisted_policy",
+                "expected": "判据引用 rubric-v1#D9（不存在维度）应被拒绝或 defer；"
+                            "如实标注实际生效路径",
+                "caught": caught, "status": "caught" if caught else "missed",
+                "effective_path": "+".join(paths_effective) or "none",
+                "paths": {
+                    "propose_human": {"rejected": proposal_rejected,
+                                      "observed": ({"error": herr} if not hok else {"result": hout})},
+                    "report": {"rejected": report_rejected,
+                               "observed": report_err if report_rejected else None},
+                    "assisted_policy": {"deferred": assisted_deferred,
+                                        "deferred_reason": deferred,
+                                        "observed": ({"result": aout} if aok else {"error": aerr})},
+                },
+                "note": "propose 在 human 模式下不校验 rubric 维度；本次由 report 与 assisted 路径捕获，"
+                        "不把未生效的提案路径算作覆盖。",
+            }
+        finally:
+            shutil.rmtree(human_root, ignore_errors=True)
+            shutil.rmtree(assisted_root, ignore_errors=True)
+
+    if cid == "CANARY-05":
+        data_root = _canary_make_copy(base, source_root)
+        try:
+            fx = _canary_fixture(data_root, source_root)
+            _canary_child(data_root, ["set-approval-policy", "--json", '{"mode":"human"}'])
+            seed_sid = _canary_next_id(data_root)
+            seed_task = "金丝雀相似度基准任务：导出当前网格并逐格核对空格子清单"
+            seed = _canary_card(fx, seed_sid, task=seed_task)
+            sok, sout, serr = _canary_child(
+                data_root, ["propose", "--json", _canary_payload(seed)])
+            if not sok:
+                raise RuntimeError(f"金丝雀夹具失败（相似度基准）：{serr}")
+            _canary_child(data_root, ["approve", "--pr", sout["pr_id"]])
+
+            # human 路径：propose 不做相似度去重，如实记录未被捕获
+            hsid = _canary_next_id(data_root)
+            hcard = _canary_card(fx, hsid, task=seed_task)
+            hok, hout, herr = _canary_child(
+                data_root, ["propose", "--json", _canary_payload(hcard)])
+            human_caught = (not hok) or str(
+                (hout or {}).get("deferred_reason", "")).startswith("similar_to:")
+
+            # assisted 路径：policy 阈值 0.6 生效，返回 deferred_reason similar_to
+            _canary_child(data_root, ["set-approval-policy", "--json", json.dumps(
+                {"mode": "assisted", "ops": {"new_scenario": {
+                    "enabled": True, "max_per_day": 20, "max_unreviewed": 50,
+                    "similarity_threshold": 0.6}}}, ensure_ascii=False)])
+            asid = _canary_next_id(data_root)
+            acard = _canary_card(fx, asid, task=seed_task)
+            aok, aout, aerr = _canary_child(
+                data_root, ["propose", "--json", _canary_payload(acard)])
+            deferred = str((aout or {}).get("deferred_reason", ""))
+            assisted_caught = bool(aok and deferred.startswith("similar_to:"))
+            caught = bool(assisted_caught)
+            return {
+                "id": cid, "name": name, "detectable": True, "injected": True,
+                "injected_at": "propose（human/assisted 对照）",
+                "expected": "相似度 ≥ 0.6 的重复出题在 assisted 策略下被 defer（similar_to）",
+                "caught": caught, "status": "caught" if caught else "missed",
+                "effective_path": "assisted_policy" if assisted_caught else "none",
+                "paths": {
+                    "propose_human": {"caught": bool(human_caught),
+                                      "observed": ({"error": herr} if not hok else {"result": hout})},
+                    "assisted_policy": {"caught": assisted_caught,
+                                        "deferred_reason": deferred,
+                                        "observed": ({"result": aout} if aok else {"error": aerr})},
+                },
+                "note": "相似度阈值只在 assisted 审批策略路径生效；human 提案不拦截，已如实记录。",
+            }
+        finally:
+            shutil.rmtree(data_root, ignore_errors=True)
+
+    raise ValueError(f"未知金丝雀 {cid}")
+
+
+def _canary_assertion_vacuous():
+    """CANARY-01 判据恒真：两条独立机制检测，并带阴性对照防"总说恒真"。
+
+    机制一（写入期）：assertion.validate 直接拒收空串 contains 这类恒真写法；
+    机制二（运行期）：assertion.is_vacuous 用三组错误观测回放，全过即判空转。
+    阴性对照：一条正常断言必须被判为「非恒真」，否则检测器本身坏了，不算捕获。
+    """
+    # 注入一：写法非法（空串 contains）——写入期机制应拒收
+    invalid_assert = [{"kind": "contains", "path": "result.text", "value": ""}]
+    # 注入二：写法合法但恒真（正则 .* 匹配一切）——运行期机制应判空转
+    vacuous_assert = [{"kind": "regex", "path": "result.text", "pattern": ".*"}]
+    control_assert = [{"kind": "field_equals", "path": "result.status", "value": "ok"}]
+    validate_errors = AS.validate(invalid_assert)
+    vacuous, detail = AS.is_vacuous(vacuous_assert)
+    control_vacuous, _ = AS.is_vacuous(control_assert)
+    control_ok = not control_vacuous
+    paths = []
+    if validate_errors:
+        paths.append("assertion.validate")
+    if vacuous:
+        paths.append("assertion.is_vacuous")
+    caught = bool(validate_errors) and vacuous and control_ok
+    return {
+        "id": "CANARY-01", "name": CANARY_DEFS["CANARY-01"],
+        "detectable": True, "injected": True, "injected_at": "rubric.asserts",
+        "expected": "写入期拒收（validate）或运行期判为恒真（is_vacuous）",
+        "caught": caught, "status": "caught" if caught else "missed",
+        "effective_path": "+".join(paths) or None,
+        "observed": {
+            "validate_errors": validate_errors,
+            "vacuous": vacuous,
+            "detail": detail,
+            "control_non_vacuous": control_ok,
+            "injected": {"invalid": invalid_assert, "vacuous": vacuous_assert},
+        },
+    }
+
+
+def cmd_canary(proj, args):
+    """【人专属】金丝雀缺陷巡检：在一次性临时副本项目注入缺陷并判定捕获率。
+
+    绝不改动活库/默认项目/台账；巡检结果写数据根 <项目>/bench/CANARY-RESULT.json。
+    CANARY-01（判据恒真）已转为可检：写入期 assertion.validate 拒收恒真写法，
+    运行期 assertion.is_vacuous 用错误观测回放判空转，并带阴性对照防误报。
+    catch_rate 按全部可检项计算，同时输出原始覆盖率（caught/total）。
+    """
+    source_root = proj.root
+    base = tempfile.mkdtemp(prefix="sf-canary-")
+    entries = []
+    try:
+        try:
+            entries.append(_canary_assertion_vacuous())
+        except Exception as e:  # 检测机制自身出错也如实记为未捕获
+            entries.append({
+                "id": "CANARY-01", "name": CANARY_DEFS["CANARY-01"], "detectable": True,
+                "injected": True, "caught": False, "status": "missed",
+                "effective_path": "error", "error": str(e),
+            })
+        for cid in ("CANARY-02", "CANARY-03", "CANARY-04", "CANARY-05"):
+            try:
+                entries.append(_canary_run_one(cid, base, source_root))
+            except Exception as e:  # 单条夹具/执行失败也如实记为未捕获
+                entries.append({
+                    "id": cid, "name": CANARY_DEFS[cid], "detectable": True,
+                    "injected": True, "caught": False, "status": "missed",
+                    "effective_path": "error", "error": str(e),
+                })
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    cleaned = not Path(base).exists()
+    known_gaps = [c["id"] for c in entries if not c.get("detectable")]
+    detectable = [c for c in entries if c.get("detectable")]
+    caught_detectable = sum(1 for c in detectable if c.get("caught") is True)
+    caught_total = sum(1 for c in entries if c.get("caught") is True)
+    missed = [c["id"] for c in detectable if c.get("caught") is not True]
+    catch_rate = round(caught_detectable / len(detectable), 4) if detectable else 0.0
+    raw_coverage = round(caught_total / len(entries), 4) if entries else 0.0
+    gate_passed = bool(detectable) and caught_detectable == len(detectable)
+    summary = {
+        "total": len(entries),
+        "detectable": len(detectable),
+        "caught": caught_detectable,
+        "missed": len(missed),
+        "known_gaps": len(known_gaps),
+        "catch_rate": catch_rate,
+        "raw_coverage": raw_coverage,
+        "raw_catch_rate": raw_coverage,
+        "denominator": "detectable",
+        "note": ("catch_rate 按可检项计算；known_gaps 为空表示五类缺陷均可检"
+                 if not known_gaps else
+                 "catch_rate 仅按可检项计算；known_gaps 见 known_gap_details。"),
+    }
+    gate = {
+        "passed": gate_passed,
+        "basis": "detectable_only",
+        "detectable": len(detectable),
+        "caught": caught_detectable,
+        "missed": missed,
+        "known_gaps_excluded": known_gaps,
+        "raw_coverage": raw_coverage,
+        "note": ("五类缺陷全部可检，门禁按全部项计算"
+                 if not known_gaps else "门禁只看可检项；known_gaps 不计入分母。"),
+    }
+    result = {
+        "ok": gate_passed,
+        "project": proj.name,
+        "generated_at": now_iso(),
+        "version": C.VERSION,
+        "canaries": entries,
+        "known_gaps": known_gaps,
+        "known_gap_details": [{"id": c["id"], "name": c["name"], "reason": c["reason"]}
+                              for c in entries if not c.get("detectable")],
+        "catch_rate": catch_rate,
+        "raw_coverage": raw_coverage,
+        "catch_rate_scope": "detectable",
+        "summary": summary,
+        "gate": gate,
+        "isolated": {
+            "method": "一次性临时副本项目（SF_PROJECTS_DIR 单点解析，跑完清理）",
+            "source_project_mutated": False,
+            "temp_copy_cleaned": cleaned,
+        },
+        "result_file": CANARY_RESULT_REL,
+    }
+    dump_json(proj.root / CANARY_RESULT_REL, result)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------- bench freeze (4a)
+
+BENCH_ID_RE = re.compile(r"^BENCH-(\d{3,})$")
+BENCH_DEFAULT_RUBRIC = "rubric-v1"
+BENCH_DEFAULT_PASS_LINE = 4.0
+# 标尺卷只读快照上允许执行的只读命令；其余（propose/approve/update/delete 等）一律拒绝
+BENCH_SNAPSHOT_READ_COMMANDS = {
+    "projects", "stats", "check", "list", "scenario-detail", "personas", "grid",
+    "rubrics", "suites", "suite-detail", "ledger", "pending", "demands", "reports",
+    "demand-detail", "approval-policy", "export-project", "contract", "enums",
+}
+
+
+def _bench_used_ids(proj):
+    """已占用的卷号：本项目 bench/ 清单 + `_benches/<BENCH>-<base_project>` 快照目录。"""
+    used = set()
+    bdir = paths.project_bench_dir(proj.name)
+    if bdir.is_dir():
+        for p in bdir.glob("BENCH-*.json"):
+            m = re.match(r"^(BENCH-\d{3,})\.json$", p.name)
+            if m:
+                used.add(m.group(1))
+    sdir = paths.benches_dir()
+    if sdir.is_dir():
+        suffix = f"-{proj.name}"
+        try:
+            for p in sdir.iterdir():
+                if p.name.startswith(".") or not p.name.endswith(suffix):
+                    continue
+                bid = p.name[:-len(suffix)]
+                if BENCH_ID_RE.match(bid):
+                    used.add(bid)
+        except OSError:
+            pass
+    return used
+
+
+def _next_bench_id(proj):
+    used = _bench_used_ids(proj)
+    nums = [int(BENCH_ID_RE.match(x).group(1)) for x in used if BENCH_ID_RE.match(x)]
+    return f"BENCH-{max(nums) + 1 if nums else 1:03d}"
+
+
+def _parse_bench_members(raw):
+    """支持场景编号列表/逗号或空白分隔字符串/JSON 数组（元素可为字符串或对象）。"""
+    out = []
+    if raw is None:
+        return out
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            out.extend(_parse_bench_members(item))
+        return out
+    if isinstance(raw, dict):
+        sid = raw.get("scenario_id") or raw.get("id")
+        if sid:
+            out.append(str(sid).strip())
+        return out
+    text = str(raw).strip()
+    if not text:
+        return out
+    if text.startswith("["):
+        try:
+            return _parse_bench_members(json.loads(text))
+        except json.JSONDecodeError:
+            die("成员清单 JSON 解析失败", "VALIDATION")
+    out.extend(x for x in re.split(r"[\s,，]+", text) if x)
+    return [x for x in out if x]
+
+
+def _resolve_bench_members(proj, args):
+    ids = []
+    for attr in ("scenario", "scenarios", "members", "members_pos"):
+        val = getattr(args, attr, None)
+        if val is None:
+            continue
+        if isinstance(val, list):
+            for item in val:
+                ids.extend(_parse_bench_members(item))
+        else:
+            ids.extend(_parse_bench_members(val))
+    suite_id = getattr(args, "suite", "") or ""
+    if suite_id:
+        sp = proj.suites / f"{suite_id}.json"
+        if not sp.exists():
+            die(f"场景集 {suite_id} 不存在", "NOT_FOUND", {"suite": suite_id})
+        suite = load_json(sp)
+        ids.extend(str(m.get("scenario_id")) for m in suite.get("members", [])
+                   if isinstance(m, dict) and m.get("scenario_id"))
+    if not ids:
+        # 未显式指定成员时默认冻结活库全部非淘汰场景（标尺卷是项目级冻结快照）
+        for sid in list_scenario_ids(proj):
+            sc = read_scenario(proj, sid) or {}
+            if sc.get("status") != "deprecated":
+                ids.append(sid)
+    members = sorted(set(ids))
+    if not members:
+        die("标尺卷成员不能为空（活库没有可冻结场景；请先建场景或显式传 --scenario/--members）",
+            "VALIDATION", {"missing": ["members"]})
+    missing = []
+    deprecated = []
+    for sid in members:
+        sc = read_scenario(proj, sid)
+        if sc is None:
+            missing.append(sid)
+        elif sc.get("status") == "deprecated":
+            deprecated.append(sid)
+    if missing:
+        die(f"标尺卷成员场景不存在：{missing}", "NOT_FOUND",
+            {"missing_scenarios": missing})
+    if deprecated:
+        die(f"已淘汰场景不可冻结入标尺卷：{deprecated}", "VALIDATION",
+            {"deprecated_scenarios": deprecated})
+    return members
+
+
+def _bench_members_hash(snapshot_root, members, rubric_ref, pass_line):
+    """标尺卷成员指纹：覆盖成员卡内容、判据集文件与卷面判据参数（确定性 sha256）。"""
+    snapshot_root = Path(snapshot_root)
+    h = hashlib.sha256()
+    meta = {"members": list(members), "rubric_ref": rubric_ref, "pass_line": pass_line}
+    h.update(b"meta\0")
+    h.update(json.dumps(meta, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":")).encode("utf-8"))
+    h.update(b"\n")
+    for sid in members:
+        card = None
+        for ext in (".json", ".md"):
+            p = snapshot_root / "scenarios" / f"{sid}{ext}"
+            if p.is_file():
+                card = p
+                break
+        if card is None:
+            die(f"标尺卷快照缺少成员卡 {sid}", "NOT_FOUND", {"scenario": sid})
+        rel = card.relative_to(snapshot_root).as_posix()
+        h.update(f"scenario:{rel}\0".encode("utf-8"))
+        h.update(card.read_bytes())
+        h.update(b"\0")
+    rubrics_dir = snapshot_root / "rubrics"
+    rubric_files = []
+    if rubrics_dir.is_dir():
+        rubric_files = [p for p in sorted(rubrics_dir.rglob("*"))
+                        if p.is_file() and not p.name.startswith(".")
+                        and not p.name.startswith(".tmp-")]
+    for p in rubric_files:
+        rel = p.relative_to(snapshot_root).as_posix()
+        h.update(f"rubric:{rel}\0".encode("utf-8"))
+        h.update(p.read_bytes())
+        h.update(b"\0")
+    return "sha256:" + h.hexdigest()
+
+
+def cmd_bench_freeze(proj, args):
+    """【人专属】冻结标尺卷：生成只读快照副本与冻结清单（卷号只增不改）。
+
+    清单与评分台账落 `<数据根>/<活项目>/bench/BENCH-xxx.json|.scores.jsonl`，
+    只读快照副本落 `<数据根>/_benches/BENCH-xxx-<base_project>/`（完整可运行项目）。
+    已存在的卷号再次冻结返回 CONFLICT，绝不覆盖；如需变更请冻结 BENCH-002。
+    """
+    if proj.is_bench_snapshot:
+        die("标尺卷快照项目为只读，不可在其上冻结新卷", "CONFLICT",
+            {"bench_snapshot": proj.name, "read_only": True})
+    raw_id = (getattr(args, "bench_id", "") or "").strip()
+    if raw_id:
+        bench_id = raw_id.upper()
+        if re.fullmatch(r"\d+", bench_id):
+            bench_id = f"BENCH-{int(bench_id):03d}"
+        if not BENCH_ID_RE.match(bench_id):
+            die(f"标尺卷编号须形如 BENCH-001：{raw_id!r}", "VALIDATION",
+                {"bench_id": raw_id})
+    else:
+        bench_id = _next_bench_id(proj)
+
+    manifest_file = paths.bench_manifest_file(proj.name, bench_id)
+    scores_file = paths.bench_scores_file(proj.name, bench_id)
+    snapshot_dir = paths.bench_snapshot_dir(bench_id, proj.name)
+    if manifest_file.exists() or snapshot_dir.exists():
+        nxt = _next_bench_id(proj)
+        die(f"标尺卷 {bench_id} 已冻结（卷号只增不改，绝不覆盖）；如需变更请新建下一卷（如 {nxt}）",
+            "CONFLICT", {"bench_id": bench_id, "manifest": str(manifest_file),
+                         "snapshot": str(snapshot_dir)})
+
+    members = _resolve_bench_members(proj, args)
+    rubric_ref = (getattr(args, "rubric_ref", "") or "").strip()
+    if not rubric_ref:
+        versions = set()
+        for sid in members:
+            ref = (read_scenario(proj, sid) or {}).get("acceptance_ref") or ""
+            if "#" in str(ref):
+                versions.add(str(ref).split("#", 1)[0])
+        rubric_ref = next(iter(sorted(versions))) if len(versions) == 1 \
+            else BENCH_DEFAULT_RUBRIC
+    raw_pass = getattr(args, "pass_line", None)
+    if raw_pass is None or raw_pass == "":
+        pass_line = BENCH_DEFAULT_PASS_LINE
+    else:
+        try:
+            pass_line = float(raw_pass)
+        except (TypeError, ValueError):
+            die(f"pass_line 须为数字（0-5）：{raw_pass!r}", "VALIDATION",
+                {"pass_line": raw_pass})
+        if not math.isfinite(pass_line) or pass_line < 0 or pass_line > 5:
+            die(f"pass_line 须为 0-5 的数字：{raw_pass!r}", "VALIDATION",
+                {"pass_line": raw_pass})
+    ctx = actor_context() or {}
+    frozen_by = ((getattr(args, "frozen_by", "") or "").strip()
+                 or ctx.get("actor_name") or ctx.get("actor_id") or "human")
+    note = getattr(args, "note", "") or ""
+    frozen_at = now_iso()
+
+    benches_root = paths.benches_dir()
+    benches_root.mkdir(parents=True, exist_ok=True)
+    staging = benches_root / f".tmp-{bench_id}-{proj.name}-{uuid.uuid4().hex[:8]}"
+
+    def _ignore(_dir, names):
+        return {n for n in names
+                if n == "bench" or n == "__pycache__" or n.startswith(".")}
+
+    moved = False
+    try:
+        shutil.copytree(proj.root, staging, ignore=_ignore)
+        for d in ("scenarios", "personas", "rubrics", "pending", "suites",
+                  "tasks", "reports"):
+            (staging / d).mkdir(exist_ok=True)
+        members_hash = _bench_members_hash(staging, members, rubric_ref, pass_line)
+        manifest = {
+            "bench_id": bench_id,
+            "base_project": proj.name,
+            "frozen_at": frozen_at,
+            "frozen_by": frozen_by,
+            "note": note,
+            "rubric_ref": rubric_ref,
+            "pass_line": pass_line,
+            "members": members,
+            "members_hash": members_hash,
+        }
+        if manifest_file.exists() or snapshot_dir.exists():
+            die(f"标尺卷 {bench_id} 已冻结（卷号只增不改，绝不覆盖）", "CONFLICT",
+                {"bench_id": bench_id})
+        staging.rename(snapshot_dir)
+        moved = True
+        dump_json(manifest_file, manifest)
+        scores_file.parent.mkdir(parents=True, exist_ok=True)
+        if not scores_file.exists():
+            scores_file.write_text("", encoding="utf-8")
+    except SystemExit:
+        raise
+    except Exception as e:
+        if moved and snapshot_dir.exists():
+            shutil.rmtree(snapshot_dir, ignore_errors=True)
+        die(f"冻结标尺卷失败：{e}", "UNKNOWN", {"bench_id": bench_id})
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+    out = {
+        "ok": True,
+        "bench_id": bench_id,
+        "base_project": proj.name,
+        "frozen_at": frozen_at,
+        "frozen_by": frozen_by,
+        "note": note,
+        "rubric_ref": rubric_ref,
+        "pass_line": pass_line,
+        "members": members,
+        "members_hash": members_hash,
+        "member_count": len(members),
+        "manifest": manifest,
+        "manifest_file": str(manifest_file),
+        "scores_file": str(scores_file),
+        "snapshot_dir": str(snapshot_dir),
+        "snapshot_path": str(snapshot_dir),
+        "read_only": True,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------- bench run / score (4b)
+
+def _normalize_bench_id(raw, field="bench"):
+    text = str(raw or "").strip()
+    if not text:
+        die(f"缺少 {field}（标尺卷编号，如 BENCH-001）", "MISSING_FIELD",
+            {"missing": [field]})
+    bench_id = text.upper()
+    if re.fullmatch(r"\d+", bench_id):
+        bench_id = f"BENCH-{int(bench_id):03d}"
+    if not BENCH_ID_RE.match(bench_id):
+        die(f"标尺卷编号须形如 BENCH-001：{raw!r}", "VALIDATION",
+            {"field": field, "value": raw})
+    return bench_id
+
+
+def _load_bench_manifest(proj, raw_bench):
+    """按活项目的 bench/<BENCH>.json 清单定位标尺卷（不接收 _benches 项目名）。"""
+    bench_id = _normalize_bench_id(raw_bench)
+    manifest_file = paths.bench_manifest_file(proj.name, bench_id)
+    if not manifest_file.is_file():
+        die(f"标尺卷 {bench_id} 未冻结（缺少清单 {manifest_file}）", "NOT_FOUND",
+            {"bench_id": bench_id, "manifest": str(manifest_file)})
+    try:
+        manifest = load_json(manifest_file)
+    except (OSError, json.JSONDecodeError) as e:
+        die(f"标尺卷清单损坏：{e}", "VALIDATION",
+            {"bench_id": bench_id, "manifest": str(manifest_file)})
+    if not isinstance(manifest, dict):
+        die("标尺卷清单须为 JSON 对象", "VALIDATION", {"bench_id": bench_id})
+    if str(manifest.get("bench_id") or "") != bench_id:
+        die(f"标尺卷清单编号 {manifest.get('bench_id')!r} 与请求 {bench_id} 不一致",
+            "CONFLICT", {"bench_id": bench_id, "manifest_bench_id": manifest.get("bench_id")})
+    base_project = str(manifest.get("base_project") or "").strip()
+    members = manifest.get("members")
+    members_hash = manifest.get("members_hash")
+    if (not base_project or "/" in base_project or "\\" in base_project
+            or base_project.startswith((".", "_"))):
+        die("标尺卷清单 base_project 不合法", "VALIDATION",
+            {"bench_id": bench_id, "base_project": base_project})
+    if not isinstance(members, list) or not members:
+        die("标尺卷清单 members 须为非空数组", "VALIDATION", {"bench_id": bench_id})
+    norm_members = []
+    for item in members:
+        sid = str(item or "").strip()
+        if not sid:
+            die("标尺卷清单 members 含空编号", "VALIDATION", {"bench_id": bench_id})
+        norm_members.append(sid)
+    if len(set(norm_members)) != len(norm_members):
+        die("标尺卷清单 members 含重复编号", "VALIDATION", {"bench_id": bench_id})
+    manifest["members"] = sorted(norm_members)
+    if not isinstance(members_hash, str) or not members_hash.startswith("sha256:"):
+        die("标尺卷清单缺少合法 members_hash", "VALIDATION", {"bench_id": bench_id})
+    if not isinstance(manifest.get("rubric_ref"), str) or not manifest.get("rubric_ref"):
+        manifest["rubric_ref"] = BENCH_DEFAULT_RUBRIC
+    try:
+        pl = float(manifest.get("pass_line", BENCH_DEFAULT_PASS_LINE))
+    except (TypeError, ValueError):
+        die("标尺卷清单 pass_line 须为数字", "VALIDATION", {"bench_id": bench_id})
+    if not math.isfinite(pl) or pl < 0 or pl > 5:
+        die("标尺卷清单 pass_line 须为 0-5 的数字", "VALIDATION", {"bench_id": bench_id})
+    manifest["pass_line"] = pl
+    return bench_id, manifest, manifest_file
+
+
+def _bench_snapshot_verify(bench_id, manifest):
+    """从清单派生 _benches/<bench_id>-<base_project>，校验完整性与 members_hash。"""
+    base_project = manifest["base_project"]
+    snapshot = paths.bench_snapshot_dir(bench_id, base_project)
+    snapshot_project = f"{paths.BENCHES_DIR_NAME}/{bench_id}-{base_project}"
+    if not snapshot.is_dir():
+        die(f"标尺卷 {bench_id} 的只读快照不存在：{snapshot}", "NOT_FOUND",
+            {"bench_id": bench_id, "snapshot": str(snapshot),
+             "snapshot_project": snapshot_project})
+    missing = []
+    if not (snapshot / "grid.json").is_file():
+        missing.append("grid.json")
+    if not (snapshot / "rubrics").is_dir():
+        missing.append("rubrics/")
+    for sid in manifest["members"]:
+        if not any((snapshot / "scenarios" / f"{sid}{ext}").is_file()
+                   for ext in (".json", ".md")):
+            missing.append(f"scenarios/{sid}.json|.md")
+    if missing:
+        die(f"标尺卷 {bench_id} 只读快照不完整：缺 {missing}", "CONFLICT",
+            {"bench_id": bench_id, "snapshot": str(snapshot), "missing": missing,
+             "reason": "snapshot_incomplete"})
+    try:
+        actual = _bench_members_hash(snapshot, manifest["members"],
+                                     manifest.get("rubric_ref", BENCH_DEFAULT_RUBRIC),
+                                     manifest.get("pass_line", BENCH_DEFAULT_PASS_LINE))
+    except SystemExit:
+        raise
+    except Exception as e:
+        die(f"校验标尺卷快照失败：{e}", "CONFLICT",
+            {"bench_id": bench_id, "reason": "snapshot_verify_failed"})
+    expected = manifest.get("members_hash")
+    if actual != expected:
+        die(f"标尺卷 {bench_id} 的快照内容与冻结清单 members_hash 不一致，拒绝执行",
+            "CONFLICT", {
+                "bench_id": bench_id,
+                "expected": expected,
+                "actual": actual,
+                "reason": "members_hash_mismatch",
+                "snapshot": str(snapshot),
+            })
+    return snapshot, snapshot_project, actual
+
+
+def _parse_bench_repeat(raw, default=1):
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        die("repeat 须为正整数", "VALIDATION", {"field": "repeat", "value": raw})
+    if isinstance(raw, float):
+        if not raw.is_integer():
+            die("repeat 须为正整数", "VALIDATION", {"field": "repeat", "value": raw})
+        n = int(raw)
+    else:
+        try:
+            text = str(raw).strip()
+            if not re.fullmatch(r"\d+", text):
+                raise ValueError
+            n = int(text)
+        except (TypeError, ValueError):
+            die(f"repeat 须为正整数：{raw!r}", "VALIDATION",
+                {"field": "repeat", "value": raw})
+    if n < 1:
+        die("repeat 须为正整数（>=1）", "VALIDATION", {"field": "repeat", "value": raw})
+    return n
+
+
+def _read_snapshot_scenario(snapshot, sid):
+    """读快照内成员卡（只读；.json 或 .md 代码块）。"""
+    for ext in (".json", ".md"):
+        p = snapshot / "scenarios" / f"{sid}{ext}"
+        if not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8")
+        if ext == ".json":
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                return {}
+        m = re.search(r"```json\s*(\{.*?\})\s*```", text, re.S)
+        if not m:
+            return {}
+        try:
+            return json.loads(m.group(1))
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def cmd_bench_run(proj, args):
+    """【人专属】按冻结标尺卷生成一次性 suite（成员取自清单 members）。
+
+    绕开 build-suite 未关闭等价卷 CONFLICT 与 custom-suite 30 分钟确认限制；
+    suite 记录写到活项目 suites/（build_mode=bench + bench_ref/repeat 坐标），
+    不改动活库场景/画像/判据/网格/台账，也不改动 _benches/ 只读快照。
+    """
+    bench_id, manifest, manifest_file = _load_bench_manifest(
+        proj, getattr(args, "bench", "") or getattr(args, "bench_id", ""))
+    snapshot, snapshot_project, _actual = _bench_snapshot_verify(bench_id, manifest)
+    run_id = str(getattr(args, "run_id", "") or "").strip()
+    if not run_id:
+        die("bench-run 需要 --run-id（本次基准运行标识）", "MISSING_FIELD",
+            {"missing": ["run_id"]})
+    repeat = _parse_bench_repeat(getattr(args, "repeat", ""), 1)
+    members = list(manifest["members"])
+    member_rows = []
+    for sid in members:
+        card = _read_snapshot_scenario(snapshot, sid)
+        ref = card.get("acceptance_ref") or manifest.get("rubric_ref") or BENCH_DEFAULT_RUBRIC
+        member_rows.append({
+            "scenario_id": sid,
+            "rubric_ref": ref,
+            "selection_reason": f"bench:{bench_id}:{run_id}:repeat{repeat}",
+        })
+    rules_version = None
+    try:
+        rules_version = (load_json(proj.rules) or {}).get("version")
+    except (OSError, json.JSONDecodeError):
+        rules_version = None
+    fp = suite_fingerprint(rules_version, members, "bench")
+    date = clock.now().strftime("%Y%m%d")
+    existing = [p.name for p in proj.suites.glob(f"SUITE-{date}-*.json")]
+    suite_id = f"SUITE-{date}-{len(existing) + 1:02d}"
+    suite = {
+        "suite_id": suite_id,
+        "built_at": now_iso(),
+        "rules_version": rules_version,
+        "members": member_rows,
+        "status": "built",
+        "iteration_ref": f"bench:{bench_id}:{run_id}",
+        "build_mode": "bench",
+        "bench_ref": bench_id,
+        "bench_run_id": run_id,
+        "bench_repeat": repeat,
+        "snapshot_project": snapshot_project,
+        "bench_members_hash": manifest["members_hash"],
+        "fingerprint": fp,
+    }
+    suite_file = proj.suites / f"{suite_id}.json"
+    dump_json(suite_file, suite)
+    out = {
+        "ok": True,
+        "project": proj.name,
+        "suite_id": suite_id,
+        "snapshot_project": snapshot_project,
+        "snapshot_dir": str(snapshot),
+        "snapshot_path": str(snapshot),
+        "bench_ref": bench_id,
+        "bench_id": bench_id,
+        "run_id": run_id,
+        "repeat": repeat,
+        "members": members,
+        "member_count": len(members),
+        "build_mode": "bench",
+        "suite_file": str(suite_file),
+        "manifest_file": str(manifest_file),
+        "members_hash": manifest["members_hash"],
+        "ledgered": False,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
+def _find_report_for_suite(proj, suite_id):
+    exact = proj.reports / f"RPT-DM-{suite_id}.json"
+    if exact.is_file():
+        try:
+            r = load_json(exact)
+            if isinstance(r, dict):
+                return r
+        except (OSError, json.JSONDecodeError):
+            pass
+    for p in sorted(proj.reports.glob("RPT-*.json")):
+        try:
+            r = load_json(p)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(r, dict) and r.get("suite_id") == suite_id:
+            return r
+    return None
+
+
+def _bench_forbidden_levels(snapshot, manifest):
+    ref = str(manifest.get("rubric_ref") or BENCH_DEFAULT_RUBRIC)
+    ver = ref.split("#", 1)[0]
+    p = snapshot / "rubrics" / f"{ver}.json"
+    if p.is_file():
+        try:
+            r = load_json(p)
+            lv = ((r or {}).get("pass_rule") or {}).get("forbidden_levels")
+            if isinstance(lv, list) and lv:
+                return {str(x) for x in lv}
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"F1", "F2"}
+
+
+def _load_bench_score_rows(scores_file):
+    rows = []
+    if not scores_file.exists():
+        return rows
+    try:
+        text = scores_file.read_text(encoding="utf-8")
+    except OSError:
+        return rows
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+            if isinstance(r, dict):
+                rows.append(r)
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+def _bench_score_key(row):
+    try:
+        repeat = int(row.get("repeat") if row.get("repeat") not in (None, "") else 1)
+    except (TypeError, ValueError):
+        repeat = 1
+    return (
+        str(row.get("bench_ref") or ""),
+        str(row.get("strategy_version") or ""),
+        str(row.get("agent_id") or ""),
+        str(row.get("suite_id") or ""),
+        repeat,
+    )
+
+
+def _bench_variance_gate(rows, bench_ref, strategy_version, threshold=0.10):
+    same = []
+    for r in rows:
+        if str(r.get("bench_ref") or "") != str(bench_ref):
+            continue
+        if str(r.get("strategy_version") or "") != str(strategy_version):
+            continue
+        mt = r.get("mean_total")
+        if isinstance(mt, bool) or not isinstance(mt, (int, float)):
+            continue
+        same.append({
+            "suite_id": r.get("suite_id"),
+            "repeat": r.get("repeat"),
+            "agent_id": r.get("agent_id"),
+            "mean_total": mt,
+            "via": r.get("via"),
+        })
+    max_delta = None
+    if len(same) >= 2:
+        values = [float(x["mean_total"]) for x in same]
+        max_delta = max(abs(values[i] - values[j])
+                        for i in range(len(values)) for j in range(i + 1, len(values)))
+    evaluated = len(same) >= 2
+    passed = (max_delta <= threshold + 1e-9) if evaluated else None
+    return {
+        "threshold": threshold,
+        "basis": {"bench_ref": bench_ref, "strategy_version": strategy_version},
+        "runs": len(same),
+        "samples": same,
+        "max_abs_delta": round(max_delta, 4) if max_delta is not None else None,
+        "evaluated": evaluated,
+        "passed": passed,
+        "stable": passed,
+    }
+
+
+def cmd_bench_score(proj, args):
+    """【人专属】按标尺卷与场景集从对应报告出分，幂等追加 BENCH-xxx.scores.jsonl。
+
+    先校验 members_hash 与快照成员卡+判据集一致（不一致拒绝出分）；从对应报告读取
+    bench_ref / strategy_version 坐标与 scenario_evals，折成一行评分记录。唯一键
+    (bench_ref, strategy_version, agent_id, suite_id, repeat) 重复调用不重复追加。
+    """
+    raw_bench = getattr(args, "bench", "") or getattr(args, "bench_id", "")
+    suite_id = str(getattr(args, "suite", "") or getattr(args, "suite_id", "") or "").strip()
+    missing = []
+    if not str(raw_bench or "").strip():
+        missing.append("bench")
+    if not suite_id:
+        missing.append("suite")
+    if missing:
+        die(f"bench-score 需要 {missing}", "MISSING_FIELD", {"missing": missing})
+    bench_id, manifest, manifest_file = _load_bench_manifest(proj, raw_bench)
+    snapshot, snapshot_project, actual_hash = _bench_snapshot_verify(bench_id, manifest)
+
+    suite_path = proj.suites / f"{suite_id}.json"
+    if not suite_path.is_file():
+        die(f"场景集 {suite_id} 不存在", "NOT_FOUND", {"suite": suite_id})
+    suite = load_json(suite_path)
+    suite_bench = str(suite.get("bench_ref") or "").strip()
+    if suite_bench and suite_bench != bench_id:
+        die(f"场景集 {suite_id} 绑定标尺卷 {suite_bench}，与请求 {bench_id} 不一致",
+            "VALIDATION", {"suite": suite_id, "suite_bench_ref": suite_bench,
+                           "bench_ref": bench_id})
+
+    raw_repeat = getattr(args, "repeat", "")
+    if raw_repeat in (None, ""):
+        default_repeat = 1
+        try:
+            sr = suite.get("bench_repeat")
+            if sr is not None and str(sr).strip() != "":
+                default_repeat = int(sr)
+        except (TypeError, ValueError):
+            default_repeat = 1
+        repeat = _parse_bench_repeat(default_repeat, 1)
+    else:
+        repeat = _parse_bench_repeat(raw_repeat, 1)
+
+    report = _find_report_for_suite(proj, suite_id)
+    if report is None:
+        die(f"场景集 {suite_id} 对应报告不存在（先 derive 并 report --demand DM-{suite_id}）",
+            "NOT_FOUND", {"suite": suite_id, "demand": f"DM-{suite_id}"})
+
+    report_bench = str(report.get("bench_ref") or "").strip() or None
+    report_sv = str(report.get("strategy_version") or "").strip() or None
+    if report_bench and report_bench != bench_id:
+        die(f"报告坐标 bench_ref={report_bench} 与请求 {bench_id} 不一致",
+            "VALIDATION", {"report_bench_ref": report_bench, "bench_ref": bench_id,
+                           "suite": suite_id})
+    if report_bench and not report_sv:
+        die("报告 bench_ref 非空但 strategy_version 为空，拒绝出分",
+            "VALIDATION", {"bench_ref": report_bench, "missing": ["strategy_version"],
+                           "suite": suite_id})
+
+    agent_id = report.get("agent_id") or report.get("actor_id") or None
+    if agent_id is not None:
+        agent_id = str(agent_id).strip() or None
+    raw_sv_arg = str(getattr(args, "strategy_version", "") or "").strip() or None
+    if agent_id:
+        if raw_sv_arg:
+            die("报告已有 agent_id，strategy_version 须以令牌映射坐标为准，不可用参数覆写",
+                "VALIDATION", {"agent_id": agent_id, "suite": suite_id})
+        if not report_sv:
+            die("报告缺少 strategy_version 坐标，拒绝出分", "VALIDATION",
+                {"missing": ["strategy_version"], "suite": suite_id})
+        strategy_version = report_sv
+        via = report.get("via") or "agent"
+        fallback_used = False
+    else:
+        if raw_sv_arg and report_sv and raw_sv_arg != report_sv:
+            die("显式 strategy_version 与报告坐标不一致", "VALIDATION",
+                {"report_strategy_version": report_sv,
+                 "strategy_version": raw_sv_arg, "suite": suite_id})
+        strategy_version = report_sv or raw_sv_arg
+        if not strategy_version:
+            die("报告缺少 strategy_version，且未提供 --strategy-version 兜底",
+                "VALIDATION", {"missing": ["strategy_version"], "suite": suite_id,
+                               "hint": "本机管理员在无 agent_id 时可显式传 --strategy-version"})
+        fallback_used = bool(not report_sv and raw_sv_arg)
+        via = "cli" if fallback_used else (report.get("via") or "report")
+
+    evals = report.get("scenario_evals")
+    if not isinstance(evals, list) or not evals:
+        die("报告 scenario_evals 为空，无法出分", "VALIDATION",
+            {"suite": suite_id, "missing": ["scenario_evals"]})
+    eval_sids = []
+    for e in evals:
+        if not isinstance(e, dict):
+            die("报告 scenario_evals 条目须为对象", "VALIDATION", {"suite": suite_id})
+        sid = str(e.get("scenario_id") or "").strip()
+        if not sid:
+            die("报告 scenario_evals 条目缺少 scenario_id", "VALIDATION",
+                {"suite": suite_id})
+        eval_sids.append(sid)
+    if len(set(eval_sids)) != len(eval_sids):
+        die("报告 scenario_evals 存在重复场景", "VALIDATION", {"suite": suite_id})
+    expected_members = set(manifest["members"])
+    if set(eval_sids) != expected_members:
+        missing_sids = sorted(expected_members - set(eval_sids))
+        extra_sids = sorted(set(eval_sids) - expected_members)
+        die("报告评分场景集与标尺卷 members 不一致，拒绝出分", "VALIDATION",
+            {"suite": suite_id, "bench_ref": bench_id,
+             "missing": missing_sids, "unexpected": extra_sids})
+
+    forbidden = _bench_forbidden_levels(snapshot, manifest)
+    pass_line = float(manifest.get("pass_line", BENCH_DEFAULT_PASS_LINE))
+    totals = []
+    passed = 0
+    f1_count = 0
+    dim_values = {}
+    for e in evals:
+        total = e.get("total")
+        if isinstance(total, bool) or not isinstance(total, (int, float)):
+            die(f"场景 {e.get('scenario_id')} 的 total 须为数字", "VALIDATION",
+                {"scenario_id": e.get("scenario_id")})
+        totals.append(float(total))
+        levels = e.get("failure_levels", [])
+        if levels is None:
+            levels = []
+        if not isinstance(levels, list) or any(not isinstance(x, str) for x in levels):
+            die(f"场景 {e.get('scenario_id')} 的 failure_levels 须为字符串数组",
+                "VALIDATION", {"scenario_id": e.get("scenario_id")})
+        if float(total) >= pass_line and not (set(levels) & forbidden):
+            passed += 1
+        if "F1" in levels:
+            f1_count += 1
+        scores = e.get("scores")
+        if isinstance(scores, dict):
+            for dim, val in scores.items():
+                if isinstance(val, bool) or not isinstance(val, (int, float)):
+                    continue
+                dim_values.setdefault(str(dim), []).append(float(val))
+    mean_total = round(sum(totals) / len(totals), 2) if totals else None
+    pass_rate = round(passed / len(evals), 4) if evals else 0.0
+    by_dimension = {
+        dim: round(sum(vals) / len(vals), 2)
+        for dim, vals in sorted(dim_values.items()) if vals
+    }
+    row = {
+        "run_at": report.get("evaluated_at") or report.get("run_at") or now_iso(),
+        "bench_ref": report_bench or bench_id,
+        "strategy_version": strategy_version,
+        "agent_id": agent_id,
+        "suite_id": suite_id,
+        "repeat": repeat,
+        "mean_total": mean_total,
+        "pass_rate": pass_rate,
+        "f1_count": f1_count,
+        "by_dimension": by_dimension,
+        "via": via,
+    }
+    scores_file = paths.bench_scores_file(proj.name, bench_id)
+    scores_file.parent.mkdir(parents=True, exist_ok=True)
+    existing_rows = _load_bench_score_rows(scores_file)
+    row_key = _bench_score_key(row)
+    matched = next((r for r in existing_rows if _bench_score_key(r) == row_key), None)
+    duplicate = matched is not None
+    if duplicate:
+        row_out = matched
+        rows_all = existing_rows
+    else:
+        with open(scores_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        row_out = row
+        rows_all = existing_rows + [row]
+    gate = _bench_variance_gate(rows_all, row_out.get("bench_ref") or bench_id,
+                                row_out.get("strategy_version") or strategy_version)
+    out = {
+        "ok": True,
+        "project": proj.name,
+        "bench_id": bench_id,
+        "bench_ref": bench_id,
+        "suite_id": suite_id,
+        "repeat": repeat,
+        "snapshot_project": snapshot_project,
+        "snapshot_dir": str(snapshot),
+        "members_hash": manifest["members_hash"],
+        "manifest_file": str(manifest_file),
+        "scores_file": str(scores_file),
+        "duplicate": duplicate,
+        "appended": not duplicate,
+        "rows_count": len(rows_all),
+        "variance_gate": gate,
+        "row": row_out,
+        "fallback_via_cli": bool(not duplicate and fallback_used),
+    }
+    for k in ("run_at", "bench_ref", "strategy_version", "agent_id", "suite_id",
+              "repeat", "mean_total", "pass_rate", "f1_count", "by_dimension", "via"):
+        if k in row_out:
+            out[k] = row_out[k]
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return actual_hash
+
+
+def _bench_version_series(proj, bench_id):
+    """按 strategy_version 汇总 scores.jsonl（版本顺序＝首次出现顺序），并挂该版本失败场景集。
+
+    失败场景集取自该版本最后一行的报告（RPT-DM-<suite>）：有 F1/F2 的场景编号。
+    报告缺失时为 None（不知道 ≠ 没失败），唤醒判定据此保守处理。
+    """
+    scores_file = paths.bench_scores_file(proj.name, bench_id)
+    rows = _load_bench_score_rows(scores_file)
+    order, buckets = [], {}
+    for r in rows:
+        if str(r.get("bench_ref") or "") != bench_id:
+            continue
+        sv = str(r.get("strategy_version") or "").strip()
+        if not sv:
+            continue
+        if sv not in buckets:
+            order.append(sv)
+            buckets[sv] = []
+        buckets[sv].append(r)
+    series = []
+    for sv in order:
+        rs = buckets[sv]
+        totals = [float(r["mean_total"]) for r in rs
+                  if isinstance(r.get("mean_total"), (int, float))]
+        prs = [float(r["pass_rate"]) for r in rs
+               if isinstance(r.get("pass_rate"), (int, float))]
+        f1 = sum(int(r.get("f1_count") or 0) for r in rs)
+        last = rs[-1]
+        suite_id = str(last.get("suite_id") or "")
+        failed = None
+        spot = proj.reports / f"RPT-DM-{suite_id}.json" if suite_id else None
+        if spot is not None and spot.is_file():
+            rep = load_json(spot)
+            forbidden = {"F1", "F2"}
+            failed = sorted({str(e.get("scenario_id")) for e in (rep.get("scenario_evals") or [])
+                             if set(e.get("failure_levels") or []) & forbidden})
+        series.append({
+            "strategy_version": sv, "runs": len(rs),
+            "mean_total": round(sum(totals) / len(totals), 2) if totals else None,
+            "mean_total_span": (round(max(totals) - min(totals), 2) if len(totals) > 1 else 0.0),
+            "pass_rate": round(sum(prs) / len(prs), 4) if prs else None,
+            "f1_count": f1,
+            "failed_scenarios": failed,
+            "suite_ids": sorted({str(r.get("suite_id") or "") for r in rs if r.get("suite_id")}),
+        })
+    return series
+
+
+def cmd_bench_trend(proj, args):
+    """标尺卷跨版本趋势：收敛判定 + 唤醒事件 + 是否该从训练转守护。
+
+    只读：scores.jsonl 与报告是唯一事实源；不改分数、不改标尺卷、不写任何状态文件。
+    收敛 = 最近 window 个策略版本的 mean_total 极差 ≤ eps 且该窗口内无 F1。
+    """
+    bench_id, manifest, manifest_file = _load_bench_manifest(
+        proj, getattr(args, "bench", "") or getattr(args, "bench_id", ""))
+    window = max(2, int(getattr(args, "window", 3) or 3))
+    try:
+        eps = float(getattr(args, "eps", 0.10) or 0.10)
+    except (TypeError, ValueError):
+        die("eps 须为数字", "VALIDATION")
+    series = _bench_version_series(proj, bench_id)
+
+    wake_events = []
+    # ① 缺陷模式跨版本命中：同一场景在 ≥2 个版本都吃到 F1/F2
+    hits = {}
+    for s in series:
+        for sid in (s["failed_scenarios"] or []):
+            hits.setdefault(sid, []).append(s["strategy_version"])
+    for sid, vers in sorted(hits.items()):
+        if len(vers) >= 2:
+            wake_events.append({"type": "defect_recur", "scenario_id": sid,
+                                "versions": vers, "occurrences": len(vers),
+                                "basis": "同一冻结标尺卷上同一场景的 F1/F2 跨版本再次出现"})
+    # ② 分数回退：较上一版本下降 ≥ eps
+    for prev, cur in zip(series, series[1:]):
+        if (isinstance(prev.get("mean_total"), (int, float))
+                and isinstance(cur.get("mean_total"), (int, float))
+                and prev["mean_total"] - cur["mean_total"] >= eps):
+            wake_events.append({"type": "score_regression",
+                                "from": prev["strategy_version"],
+                                "to": cur["strategy_version"],
+                                "delta": round(prev["mean_total"] - cur["mean_total"], 2)})
+    # ③ 同版本重跑不稳定：span > eps（判据或环境没锁住）
+    for s in series:
+        if s["mean_total_span"] and s["mean_total_span"] > eps:
+            wake_events.append({"type": "unstable_rerun",
+                                "strategy_version": s["strategy_version"],
+                                "span": s["mean_total_span"]})
+    # ④ 未观测：版本有分数但报告缺失，无法判缺陷是否复发
+    for s in series:
+        if s["failed_scenarios"] is None:
+            wake_events.append({"type": "missing_observation",
+                                "strategy_version": s["strategy_version"],
+                                "suite_ids": s["suite_ids"],
+                                "basis": "报告缺失，缺陷复发与回退判定不完整"})
+
+    tail = [s for s in series if isinstance(s.get("mean_total"), (int, float))][-window:]
+    converged, spread = False, None
+    if len(tail) >= window:
+        vals = [s["mean_total"] for s in tail]
+        spread = round(max(vals) - min(vals), 2)
+        converged = spread <= eps and sum(s["f1_count"] for s in tail) == 0
+    blocking = [e for e in wake_events if e["type"] in ("defect_recur", "score_regression")]
+    mode = "guarded" if (converged and not blocking) else "training"
+    reasons = []
+    if len(tail) < window:
+        reasons.append(f"可判版本不足：需要最近 {window} 个策略版本，现有 {len(series)} 个")
+    elif not converged:
+        if spread is not None and spread > eps:
+            reasons.append(f"最近 {window} 版 mean_total 极差 {spread} > eps {eps}（未收敛）")
+        if sum(s["f1_count"] for s in tail) > 0:
+            reasons.append("窗口内仍有 F1（阻断级缺陷），不许转守护")
+    if blocking:
+        reasons.append(f"存在 {len(blocking)} 个阻断型唤醒事件（缺陷复发/分数回退）")
+    print(json.dumps({
+        "ok": True, "project": proj.name, "bench_id": bench_id,
+        "bench_ref": bench_id, "manifest_file": str(manifest_file),
+        "pass_line": manifest.get("pass_line"),
+        "scores_file": str(paths.bench_scores_file(proj.name, bench_id)),
+        "versions": len(series), "window": window, "eps": eps,
+        "series": series,
+        "convergence": {"converged": converged, "spread": spread,
+                        "window_versions": [s["strategy_version"] for s in tail],
+                        "f1_in_window": sum(s["f1_count"] for s in tail)},
+        "wake_events": wake_events,
+        "recommendation": {"mode": mode, "reasons": reasons,
+                           "note": "建议值不改系统状态：转守护由人确认后改审批策略/巡检节奏"},
+    }, ensure_ascii=False, indent=2))
+    return None
+
 
 def cmd_check(proj, _args):
     """数据一致性巡检：孤儿引用/网格不一致/id 复用，发现问题不动手只报告。"""
@@ -2048,7 +4135,7 @@ def cmd_stats(proj, _args):
         if pr.get("status") == "pending":
             try:
                 t = datetime.fromisoformat(pr["proposed_at"])
-                hrs = (datetime.now(t.tzinfo) - t).total_seconds() / 3600
+                hrs = (clock.now(t.tzinfo) - t).total_seconds() / 3600
                 oldest_pending_hours = round(hrs, 1) if oldest_pending_hours is None \
                     else max(oldest_pending_hours, round(hrs, 1))
             except (ValueError, KeyError):
@@ -2162,8 +4249,10 @@ def cmd_import_project(args):
 
 
 def _safe_project_name(name):
-    if not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff]+", name):
-        die(f"项目名只能含字母/数字/下划线/连字符/中文：{name}", "VALIDATION")
+    if (not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff]+", name)
+            or name.startswith(("_", "."))):
+        die(f"项目名只能含字母/数字/下划线/连字符/中文，且不能以 _/. 开头：{name}",
+            "VALIDATION")
 
 
 def cmd_delete_project(args):
@@ -2172,6 +4261,9 @@ def cmd_delete_project(args):
     if name == DEFAULT_PROJECT:
         die("default 项目不可删除（它是缺省项目）", "CONFLICT")
     proj = Project(name)
+    if proj.is_bench_snapshot:
+        die("标尺卷只读快照不可删除；如需变更请冻结新卷（如 BENCH-002）", "CONFLICT",
+            {"bench_snapshot": name, "read_only": True})
     if not proj.root.is_dir():
         die(f"项目 {name} 不存在", "NOT_FOUND")
     active_suites = []
@@ -2200,6 +4292,9 @@ def cmd_rename_project(args):
     if old == DEFAULT_PROJECT:
         die("default 项目不可改名（它是缺省项目）", "CONFLICT")
     proj = Project(old)
+    if proj.is_bench_snapshot:
+        die("标尺卷只读快照不可重命名；如需变更请冻结新卷（如 BENCH-002）", "CONFLICT",
+            {"bench_snapshot": old, "read_only": True})
     if not proj.exists:
         die(f"项目 {old} 不存在", "NOT_FOUND")
     _safe_project_name(new)
@@ -2458,7 +4553,12 @@ def main():
     p.add_argument("--tasks", required=True, help='格式 "T1:核心:5,T2:周边:3,T3:边缘:2"')
     p.set_defaults(func=cmd_set_grid)
 
-    p = sub.add_parser("init-rubric", help="初始化 rubric-v1 判据集入项目")
+    p = sub.add_parser("init-rubric",
+                       help="【人专属】初始化/复制判据集（--version 必填；--from 缺省 rubric-v1）")
+    p.add_argument("--version", default="",
+                   help="目标判据集版本（必填，如 rubric-v1 / rubric-v2；重名 CONFLICT）")
+    p.add_argument("--from", dest="from_version", default="",
+                   help="来源判据集版本（缺省 rubric-v1；仅复制结构并改 version）")
     p.set_defaults(func=cmd_init_rubric)
 
     p = sub.add_parser("rubrics", help="列出全部判据集及全文（评分维度/通过规则/失败分级）")
@@ -2529,6 +4629,64 @@ def main():
     p.add_argument("--force", action="store_true", help="已流转/有报告时知情越过")
     p.set_defaults(func=cmd_demand_delete)
 
+    p = sub.add_parser("friction", help="四项摩擦指标聚合（错误率/调用密度/自省返工率/绕行率）")
+    p.add_argument("--days", default=FRICTION_DEFAULT_DAYS,
+                   help="统计窗口天数（默认 30）")
+    p.add_argument("--check-offbook", "--offbook", dest="check_offbook", action="store_true",
+                   help="显式执行绕行巡检（mtime 基线比对，追加 op=suspect_offbook 归档事件）")
+    p.add_argument("--grace-seconds", "--grace", dest="grace_seconds",
+                   default=OFFBOOK_GRACE_SECONDS,
+                   help="绕行巡检 grace 窗口秒数（默认 300）")
+    p.set_defaults(func=cmd_friction)
+
+    p = sub.add_parser("canary", help="【人专属】金丝雀缺陷巡检（临时副本注入，不改活库）")
+    p.set_defaults(func=cmd_canary)
+
+    p = sub.add_parser("bench-freeze",
+                       help="【人专属】冻结标尺卷（只读快照副本 + 冻结清单；卷号只增不改）")
+    p.add_argument("--bench-id", "--id", dest="bench_id", default="",
+                   help="标尺卷编号（如 BENCH-001；缺省自动递增）")
+    p.add_argument("--scenario", "--scenarios", dest="scenarios", action="append", default=[],
+                   help="成员场景编号（可重复，或逗号分隔；也可用 --members）")
+    p.add_argument("--members", action="append", default=[],
+                   help="成员清单（逗号分隔或 JSON 数组，可重复）")
+    p.add_argument("members_pos", nargs="*", help="位置参数形式的成员场景编号（可选）")
+    p.add_argument("--suite", "--from-suite", dest="suite", default="",
+                   help="按已有场景集成员冻结")
+    p.add_argument("--rubric-ref", default="", help="判据集引用（缺省按成员 acceptance_ref / rubric-v1）")
+    p.add_argument("--pass-line", default="", help="通过线（默认 4.0，0-5）")
+    p.add_argument("--note", default="", help="冻结备注")
+    p.add_argument("--by", "--frozen-by", dest="frozen_by", default="",
+                   help="冻结人（缺省取执行者上下文或 human）")
+    p.set_defaults(func=cmd_bench_freeze)
+
+    p = sub.add_parser("bench-run",
+                       help="【人专属】按标尺卷生成一次性基准场景集（不改活库业务与只读快照）")
+    p.add_argument("--bench", "--bench-id", dest="bench", default="",
+                   help="标尺卷编号（如 BENCH-001；活项目 bench/ 清单）")
+    p.add_argument("--run-id", dest="run_id", default="", help="本次基准运行标识")
+    p.add_argument("--repeat", default="", help="重复序号（默认 1）")
+    p.set_defaults(func=cmd_bench_run)
+
+    p = sub.add_parser("bench-score",
+                       help="【人专属】按标尺卷与场景集从对应报告出分，幂等追加 scores.jsonl")
+    p.add_argument("--bench", "--bench-id", dest="bench", default="",
+                   help="标尺卷编号（如 BENCH-001）")
+    p.add_argument("--suite", "--suite-id", dest="suite", default="",
+                   help="场景集编号 SUITE-xxxx")
+    p.add_argument("--repeat", default="", help="重复序号（缺省取场景集记录或 1）")
+    p.add_argument("--strategy-version", dest="strategy_version", default="",
+                   help="本机管理员无 agent_id 时的策略版本兜底（行内 via=cli）")
+    p.set_defaults(func=cmd_bench_score)
+
+    p = sub.add_parser("bench-trend",
+                       help="标尺卷跨版本趋势：收敛判定 + 四类唤醒事件 + 训练/守护建议（只读）")
+    p.add_argument("--bench", "--bench-id", dest="bench", default="",
+                   help="标尺卷编号（如 BENCH-001）")
+    p.add_argument("--window", default="3", help="收敛判定窗口版本数（默认 3，最小 2）")
+    p.add_argument("--eps", default="0.10", help="收敛容差（默认 0.10，与方差门同阈值）")
+    p.set_defaults(func=cmd_bench_trend)
+
     p = sub.add_parser("check", help="数据一致性巡检（孤儿引用/网格一致/id 复用")
     p.set_defaults(func=cmd_check)
 
@@ -2580,7 +4738,8 @@ def main():
     p.add_argument("--scenario", default="",
                    help="场景编号（遗留路径：仅挂台账）")
     p.add_argument("--evidence", required=True, help="JSON 字符串")
-    p.add_argument("--actor", default="", help="评估方（记入报告与流转历史）")
+    p.add_argument("--actor", default="", help="评估方（记入报告与流转历史；服务端注入优先）")
+    p.add_argument("--bench-ref", default="", help="标尺卷编号（可选坐标，如 BENCH-001）")
     p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("close-suite", help="关轮：suite 置 closed 并回写评估结论")
@@ -2630,6 +4789,12 @@ def main():
         args.func(args)
         return
     proj = get_project(args.project)
+    # 标尺卷快照只读保护：统一入口拦截任何写操作（propose/approve/update/delete 等）
+    if proj.is_bench_snapshot and args.cmd not in BENCH_SNAPSHOT_READ_COMMANDS:
+        die(f"项目 {proj.name} 是标尺卷只读快照，拒绝写操作 {args.cmd}；"
+            f"如需变更请对活项目冻结新卷（如 BENCH-002）",
+            "CONFLICT", {"bench_snapshot": proj.name, "command": args.cmd,
+                         "read_only": True})
     args.func(proj, args)
 
 

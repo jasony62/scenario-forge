@@ -5,7 +5,11 @@
 存储 projects/_agents.json（全局单文件，平铺风格与 projects/ 一致）：
   {version, agents:[{agent_id, name, display_name, role, token_prefix,
                      token_hash, scopes{project:[groups]}, status, expires_at,
-                     created_at, created_by, rotated_at, last_seen_at, notes}]}
+                     created_at, created_by, rotated_at, last_seen_at, notes,
+                     strategy_version}]}
+
+strategy_version 为可选字符串或 null，由人维护；评估报告按令牌映射注入
+（不由评估者自报），与审批策略整数 version（auto:policy-vN）互不混用。
 
 令牌策略：
   - 格式 sfk_<env>_<agent_id 后 4 位>_<随机串>（secrets.token_urlsafe(24)）；
@@ -29,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as C  # noqa: E402  角色预设（角色即权限契约）
 import paths  # noqa: E402  数据根解析（SF_PROJECTS_DIR）
+import clock  # noqa: E402  当前时间单点（SF_NOW 可冻结）
 
 ROOT = paths.ROOT
 AGENTS_FILE = paths.projects_dir() / "_agents.json"
@@ -41,7 +46,7 @@ _loaded = {"mtime": None, "data": None}
 
 
 def _now_iso():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return clock.now().isoformat(timespec="seconds")
 
 
 def _hash_token(token):
@@ -119,9 +124,17 @@ def effective_role(agent):
     return role
 
 
+def _check_strategy_version(value):
+    """策略版本坐标：字符串或 null（由人维护；不得复用审批策略整数 version）。"""
+    if value is not None and not isinstance(value, str):
+        raise ValueError("strategy_version 须为字符串或 null")
+    return value
+
+
 def _public(agent):
     """脱敏视图：不含 token_hash；只留 token_prefix，并附角色生效情况。"""
     view = {k: v for k, v in agent.items() if k != "token_hash"}
+    view.setdefault("strategy_version", None)
     eff = effective_role(agent)
     view["effective_role"] = eff
     view["role_drift"] = bool(C.resolve_role((agent or {}).get("role") or "") != eff)
@@ -134,18 +147,19 @@ def public_view(agent):
 
 
 def create_agent(name, role, scopes, expires_days=None, notes="", created_by="console",
-                 display_name=None, env="live"):
+                 display_name=None, env="live", strategy_version=None):
     """新建智能体并签发令牌。返回 (agent_view, token)。"""
     data = _load()
     if any(a["name"] == name for a in data["agents"]):
         raise ValueError(f"智能体名称 {name} 已存在")
+    _check_strategy_version(strategy_version)
     _check_role_scopes(role, scopes)
     agent_id = "agt-" + secrets.token_hex(3)
     rand = secrets.token_urlsafe(24)
     token = f"sfk_{env}_{agent_id[-4:]}_{rand}"
     expires_at = None
     if expires_days:
-        expires_at = (datetime.now().astimezone()
+        expires_at = (clock.now()
                       + timedelta(days=int(expires_days))).isoformat(timespec="seconds")
     agent = {
         "agent_id": agent_id,
@@ -162,6 +176,7 @@ def create_agent(name, role, scopes, expires_days=None, notes="", created_by="co
         "rotated_at": None,
         "last_seen_at": None,
         "notes": notes or "",
+        "strategy_version": strategy_version,
     }
     data["agents"].append(agent)
     _save(data)
@@ -198,7 +213,7 @@ def is_expired(agent):
     if not agent.get("expires_at"):
         return False
     try:
-        return datetime.fromisoformat(agent["expires_at"]) <= datetime.now().astimezone()
+        return datetime.fromisoformat(agent["expires_at"]) <= clock.now()
     except ValueError:
         return False
 
@@ -220,12 +235,14 @@ def touch_last_seen(agent_id):
 
 
 def update_agent(agent_id, patch):
-    """局部更新（name/display_name/role/scopes/status/expires_at/notes）。"""
+    """局部更新（name/display_name/role/scopes/status/expires_at/notes/strategy_version）。"""
     data = _load()
     for a in data["agents"]:
         if a["agent_id"] == agent_id:
             allowed = ("name", "display_name", "role", "scopes",
-                       "status", "expires_at", "notes")
+                       "status", "expires_at", "notes", "strategy_version")
+            if "strategy_version" in patch:
+                _check_strategy_version(patch["strategy_version"])
             if "role" in patch or "scopes" in patch:
                 _check_role_scopes(patch.get("role", a.get("role")),
                                    patch.get("scopes", a.get("scopes") or {}))
@@ -267,23 +284,17 @@ def list_agents():
     return [_public(a) for a in _load()["agents"]]
 
 
-def agent_stats(events_file, hours=24):
-    """每智能体近 N 小时调用统计（从事件日志聚合）。返回 {agent_id: {calls, failed}}。"""
-    cutoff = datetime.now().astimezone() - timedelta(hours=hours)
+def agent_stats_from_events(events, hours=24):
+    """每智能体近 N 小时调用统计（从事件对象序列聚合）。"""
+    cutoff = clock.now() - timedelta(hours=hours)
     stats = {}
-    try:
-        lines = Path(events_file).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return stats
-    for line in lines[-2000:]:
-        try:
-            e = json.loads(line)
-        except json.JSONDecodeError:
+    for e in events:
+        if not isinstance(e, dict):
             continue
         try:
             if datetime.fromisoformat(e["ts"]) < cutoff:
                 continue
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, TypeError):
             continue
         aid = e.get("agent_id")
         if not aid:
@@ -295,3 +306,18 @@ def agent_stats(events_file, hours=24):
         elif e.get("status") == "denied":
             s["denied"] += 1
     return stats
+
+
+def agent_stats(events_file, hours=24):
+    """每智能体近 N 小时调用统计（从单一日志文件聚合，保留旧接口）。"""
+    try:
+        lines = Path(events_file).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    events = []
+    for line in lines[-2000:]:
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return agent_stats_from_events(events, hours=hours)

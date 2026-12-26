@@ -38,6 +38,23 @@ import _env  # noqa: E402  数据根隔离
 
 DATA_ROOT = _env.isolate("mcp-http")
 EVENTS_FILE = DATA_ROOT / "_agent_events.jsonl"
+EVENTS_DIR = DATA_ROOT / "_events"
+
+
+def read_recent_events(limit=200):
+    files = [EVENTS_FILE, Path(str(EVENTS_FILE) + ".1")]
+    if EVENTS_DIR.is_dir():
+        files.extend(sorted(EVENTS_DIR.glob("*.jsonl")))
+    out = []
+    for f in files:
+        if not f.exists():
+            continue
+        for line in f.read_text(encoding="utf-8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return out[-limit:]
 
 
 def api(method, path, body=None, headers=None):
@@ -207,6 +224,7 @@ class TestMcpHttp(unittest.TestCase):
         self.assertIn("sf_contract", names)          # 元工具
         self.assertIn("sf_stats", names)             # read 组
         self.assertNotIn("sf_approve", names)        # 人专属：不进清单
+        self.assertNotIn("sf_init_rubric", names)    # 受审计人专属：不进清单
         self.assertNotIn("sf_new_project", names)    # admin 组
         self.assertTrue(set(C.HUMAN_ONLY_TOOLS).isdisjoint(names))
 
@@ -221,13 +239,9 @@ class TestMcpHttp(unittest.TestCase):
         self.assertFalse(res["isError"])
         self.assertTrue(res["structuredContent"]["ok"])
         self.assertIn("content", res)                # 文本 JSON 向后兼容
-        # 审计：事件经中间件落盘，via=mcp-http
+        # 审计：事件经中间件落盘到按日归档，via=mcp-http
         last = None
-        for line in EVENTS_FILE.read_text(encoding="utf-8").splitlines()[-20:]:
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        for ev in read_recent_events():
             if ev.get("tool") == "sf_stats" and ev.get("via") == "mcp-http":
                 last = ev
         self.assertIsNotNone(last, "未找到 via=mcp-http 的调用事件")
@@ -260,6 +274,16 @@ class TestMcpHttp(unittest.TestCase):
                                         "arguments": {"pr_id": "PR-0001"}}},
                             token=self.token, sid=sid)
         self.assertEqual(st, 200)                    # 协议层成功，业务层 isError
+        res = body["result"]
+        self.assertTrue(res["isError"])
+        self.assertEqual(res["structuredContent"]["error"]["code"], "HUMAN_ONLY")
+        # 受审计 init-rubric 同样人专属硬拦
+        st, _hd, body = mcp({"jsonrpc": "2.0", "id": 81, "method": "tools/call",
+                             "params": {"name": "sf_init_rubric",
+                                        "arguments": {"project": "default",
+                                                      "version": "rubric-v2",
+                                                      "from": "rubric-v1"}}},
+                            token=self.token, sid=sid)
         res = body["result"]
         self.assertTrue(res["isError"])
         self.assertEqual(res["structuredContent"]["error"]["code"], "HUMAN_ONLY")

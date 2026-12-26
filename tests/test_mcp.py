@@ -274,6 +274,28 @@ class TestMCPProtocol(unittest.TestCase):
         ids = [s["id"] for s in d["result"]["scenarios"]]
         self.assertIn("SC-701", ids)
 
+    def test_init_rubric_tool_requires_version_and_copies(self):
+        # 缺 version：schema 必填校验前置拒绝
+        r = self.client.call("sf_init_rubric", {"project": TEST_PROJECT})
+        self.assertIn("error", r)
+        self.assertIn("version", r["error"]["message"])
+        # 初始化 v1（内置模板），再从 v1 复制 v2
+        d = self.client.payload(self.client.call("sf_init_rubric", {
+            "project": TEST_PROJECT, "version": "rubric-v1"}))
+        self.assertTrue(d["ok"], d)
+        self.assertEqual((d["result"]["version"], d["result"]["created"]),
+                         ("rubric-v1", True))
+        d = self.client.payload(self.client.call("sf_init_rubric", {
+            "project": TEST_PROJECT, "version": "rubric-v2", "from": "rubric-v1"}))
+        self.assertTrue(d["ok"], d)
+        self.assertEqual((d["result"]["version"], d["result"]["source"]),
+                         ("rubric-v2", "rubric-v1"))
+        # 重名返回结构化 CONFLICT（isError=true）
+        r = self.client.call("sf_init_rubric", {
+            "project": TEST_PROJECT, "version": "rubric-v2", "from": "rubric-v1"})
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(r["result"]["structuredContent"]["error"]["code"], "CONFLICT")
+
     def test_required_param_validation(self):
         r = self.client.call("sf_approve", {})                       # 缺 pr_id
         self.assertIn("error", r)

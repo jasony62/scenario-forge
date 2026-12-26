@@ -81,7 +81,7 @@ export async function buildAgentKitMarkdown(role, agentId) {
     `- 会写什么数据：${ROLE_WRITES[role] || '—'}`,
     `- 授权范围：${kit.scope_summary || ''}`,
     `- 可用工具（${(kit.tool_list || []).length} 个）：${(kit.tool_list || []).join('、')}`,
-    '- 不可执行（人专属，调用会得 403 HUMAN_ONLY）：审批提案、驳回提案、删除项目、删除画像、删除需求卡',
+    '- 不可执行（人专属，调用会得 403 HUMAN_ONLY）：审批提案、驳回提案、删除项目、删除画像、删除需求卡、金丝雀巡检、标尺卷冻结',
     '',
     '## 2. MCP 配置',
     '',

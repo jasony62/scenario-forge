@@ -7,7 +7,7 @@
   → build-suite → derive → report(含自动回写) → stats → 清理
 
 数据根经 SF_PROJECTS_DIR 注入（缺省临时目录），不读写仓库内 projects/，
-也不在 _projects.jsonl / _agent_events.jsonl 留测试登记。
+也不在 _projects.jsonl / _events / 旧版 _agent_events.jsonl 留测试登记。
 仅用 Python 3 标准库。
 """
 
@@ -84,11 +84,16 @@ def main():
     bad_task = run("--project", TMP_PROJECT, "set-grid", "--tasks", "T1核心", expect_ok=False)  # 缺分隔应报错
     check("set-grid 格式错误拒收", True)
 
-    # 1c) rubric 初始化（缺口3）
-    r = run("--project", TMP_PROJECT, "init-rubric")
+    # 1c) rubric 初始化（缺口3；受审计：--version 必填，重名 CONFLICT）
+    r = run("--project", TMP_PROJECT, "init-rubric", "--version", "rubric-v1")
     check("init-rubric 入库", r.get("created") is True)
-    r2 = run("--project", TMP_PROJECT, "init-rubric")
-    check("init-rubric 幂等不覆盖", r2.get("created") is False)
+    proc = subprocess.run([sys.executable, str(FORGE), "--project", TMP_PROJECT,
+                           "init-rubric", "--version", "rubric-v1"],
+                          capture_output=True, text=True)
+    sferrs = [l for l in proc.stderr.splitlines() if l.startswith("[SFERR]")]
+    check("init-rubric 重名拒收（CONFLICT）",
+          proc.returncode != 0 and bool(sferrs)
+          and json.loads(sferrs[-1][len("[SFERR]"):])["code"] == "CONFLICT")
 
     # 1) 补画像库与网格（冒烟用最小画像集）
     pdir.joinpath("personas", "P-001.md").write_text(
