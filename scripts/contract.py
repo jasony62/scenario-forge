@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.30.0"
+VERSION = "0.31.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -677,7 +677,8 @@ AGENT_ADMIN_ENDPOINTS = [
      "returns": ["run", "events", "total", "count", "offset", "limit", "truncated"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION"]},
     {"id": "friction", "method": "GET", "path": "/api/friction", "capability": "friction",
-     "summary": "四项摩擦指标聚合（错误率/调用密度/自省返工率/绕行率）；"
+     "summary": "四项摩擦指标聚合（错误率/调用密度/自省返工率/绕行率）+ 支撑内容归因"
+                "（按 (prompt_role, prompt_version) 分组给出入口误用率与一次成功率）；"
                 "绕行巡检须显式 offbook=1（默认不扫描项目文件）",
      "params": {"query": {**Q_PROJECT,
                           "days": {"type": "integer", "required": False,
@@ -689,10 +690,13 @@ AGENT_ADMIN_ENDPOINTS = [
                                             "desc": "绕行巡检 grace 窗口秒数，默认 300"}}},
      "returns": ["ok", "project", "window_days", "error_rate", "call_density",
                  "rework_rate", "self_rework_rate", "offbook_rate", "metrics",
-                 "counts", "by_run", "offbook_check"],
+                 "counts", "by_run", "by_prompt_version", "offbook_check"],
      "errors": ["NOT_FOUND", "VALIDATION"],
      "note": "管理员专属（控制台/本机 CLI）；智能体令牌 403 FORBIDDEN_SCOPE；"
-             "不新增 MCP 工具，也不进入免鉴权 /health"},
+             "不新增 MCP 工具，也不进入免鉴权 /health。by_prompt_version 依据台账里的"
+             "prompt_role/prompt_version（智能体写库时由 append_ledger 盖章，取该项目生效版："
+             "项目覆盖优先），无戳事件归 prompt_version=null 组；入口误用=每个 run 首条调用"
+             "失败，一次成功率=首条即成功且该 run 内无失败"},
     {"id": "bench-trend", "method": "GET", "path": "/api/bench-trend",
      "capability": "bench-trend",
      "summary": "标尺卷跨版本趋势（只读）：按 strategy_version 聚合 scores.jsonl，"

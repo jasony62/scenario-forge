@@ -1833,6 +1833,101 @@ class TestFrictionMetrics(unittest.TestCase):
             self._rmtree(pdir)
 
 
+    def test_05_prompt_version_attribution(self):
+        """支撑内容归因：按 (prompt_role, prompt_version) 分组，入口误用与一次成功率按 run 计。"""
+        from datetime import timedelta
+        proj = "unittest-friction-pv"
+        pdir = self._mkdir_project(proj)
+        try:
+            now = self._now()
+
+            def ev(mins, run_id, status, pv=None, role=None):
+                e = {"ts": self._iso(now - timedelta(minutes=mins)), "project": proj,
+                     "agent_id": "agt-pv", "tool": "sf_stats", "status": status,
+                     "run_id": run_id}
+                if pv is not None:
+                    e["prompt_version"] = pv
+                if role is not None:
+                    e["prompt_role"] = role
+                return e
+
+            # v2：R10 首调即失败（入口误用）后转好；R11 全程干净 → 入口误用率 0.5
+            # v3：R12 一条即干净 → 入口误用率 0
+            # 无戳：R13 → 落 unknown 组
+            self._append_events([
+                ev(90, "R10", "fail", 2, "scene_manage"),
+                ev(80, "R10", "ok", 2, "scene_manage"),
+                ev(70, "R11", "ok", 2, "scene_manage"),
+                ev(60, "R12", "ok", 3, "scene_manage"),
+                ev(50, "R13", "ok"),
+            ])
+            rc, out, err = run("--project", proj, "friction")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(out["counts"]["events_with_prompt_version"], 4)
+            rows = {(r["prompt_role"], r["prompt_version"]): r
+                    for r in out["by_prompt_version"]}
+            v2 = rows[("scene_manage", 2)]
+            self.assertEqual((v2["calls"], v2["runs"]), (3, 2))
+            self.assertEqual(v2["entry_misuse"], 1)
+            self.assertEqual(v2["entry_misuse_rate"], 0.5)
+            self.assertEqual(v2["first_pass_rate"], 0.5)
+            self.assertEqual(v2["error_rate"], round(1 / 3, 4))
+            v3 = rows[("scene_manage", 3)]
+            self.assertEqual(v3["entry_misuse_rate"], 0.0)
+            self.assertEqual(v3["first_pass_rate"], 1.0)
+            unknown = rows[(None, None)]
+            self.assertEqual(unknown["calls"], 1)
+            self.assertEqual(unknown["first_pass_rate"], 1.0)
+        finally:
+            self._rmtree(pdir)
+
+    def test_06_ledger_carries_prompt_stamp(self):
+        """写库条目盖支撑内容戳：智能体条目带 prompt_role/version/source，未知角色不阻断写库。"""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import prompts as PR
+        proj = "unittest-prompt-stamp"
+        pdir = self._mkdir_project(proj)
+        try:
+            agent_env = {"SF_ACTOR_JSON": json.dumps(
+                {"actor_type": "agent", "actor_name": "tester",
+                 "actor_role": "scene_manage"}, ensure_ascii=False)}
+            rc, out, err = run("--project", proj, "add-persona", "--name", "测试画像",
+                               "--anchor", "内部使用者", env=agent_env)
+            self.assertEqual(rc, 0, err)
+            entry = [json.loads(line) for line in
+                     (pdir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+                     if line.strip()][-1]
+            self.assertEqual(entry["prompt_role"], "scene_manage")
+            self.assertEqual(entry["prompt_version"], 0)
+            self.assertEqual(entry["prompt_source"], "default")
+
+            # 项目级覆盖后，同一角色的新条目记覆盖版本
+            self.assertEqual(PR.save_prompt("scene_manage", proj, "# 覆盖版\n先读目录再取单条。",
+                                            saved_by="unittest"), 1)
+            rc, out, err = run("--project", proj, "add-persona", "--name", "测试画像2",
+                               "--anchor", "内部使用者", env=agent_env)
+            self.assertEqual(rc, 0, err)
+            entry = [json.loads(line) for line in
+                     (pdir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+                     if line.strip()][-1]
+            self.assertEqual((entry["prompt_version"], entry["prompt_source"]), (1, "override"))
+
+            # 未知角色：戳缺省，写库不受影响
+            bad_env = {"SF_ACTOR_JSON": json.dumps(
+                {"actor_type": "agent", "actor_name": "tester", "actor_role": "no_such_role"},
+                ensure_ascii=False)}
+            rc, out, err = run("--project", proj, "add-persona", "--name", "测试画像3",
+                               "--anchor", "内部使用者", env=bad_env)
+            self.assertEqual(rc, 0, err)
+            entry = [json.loads(line) for line in
+                     (pdir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+                     if line.strip()][-1]
+            self.assertNotIn("prompt_version", entry)
+            self.assertEqual(entry["actor_role"], "no_such_role")
+        finally:
+            self._rmtree(pdir)
+
+
 class TestCanaryPatrol(ForgeTestBase):
     """3c：金丝雀缺陷巡检（临时副本隔离 + 诚实捕获口径）。"""
 

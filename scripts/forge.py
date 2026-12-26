@@ -243,8 +243,25 @@ def actor_context():
     if not isinstance(ctx, dict):
         return None
     allowed = ("actor_type", "actor_id", "actor_name", "run_id", "via",
-               "strategy_version")
+               "strategy_version", "actor_role")
     return {k: v for k, v in ctx.items() if k in allowed and v not in (None, "")}
+
+
+def _prompt_stamp(proj, ctx):
+    """支撑内容戳：按执行者角色取该项目生效的提示词版本（项目覆盖优先）。
+
+    取不到（无角色/未知角色/文件损坏）时返回空 dict——台账照写，不抛错，
+    不让支撑内容的元数据故障阻断业务写库。"""
+    role = (ctx or {}).get("actor_role")
+    if not role:
+        return {}
+    try:
+        import prompts as PR
+        info = PR.get_prompt(role, proj.name)
+    except Exception:
+        return {}
+    return {"prompt_role": info.get("role"), "prompt_version": info.get("version"),
+            "prompt_source": info.get("source")}
 
 
 def apply_actor(rec):
@@ -259,12 +276,17 @@ def append_ledger(proj, entry):
     """追加台账（append-only）并为条目分配 event_id（LE-序号），返回该条目。
 
     若环境注入了执行者上下文（SF_ACTOR_JSON，由 server 鉴权层产生），
-    自动并入 actor_* / run_id / via 字段；CLI 直跑无上下文时不写。"""
+    自动并入 actor_* / run_id / via 字段；CLI 直跑无上下文时不写。
+    智能体条目另盖支撑内容戳（prompt_role/prompt_version/prompt_source），
+    供 friction 按提示词版本归因入口误用与错误率。"""
     ctx = actor_context()
     if ctx:
         proc = {k: v for k, v in ctx.items() if k not in entry or not entry.get(k)}
         if proc:
             entry.update(proc)
+        for k, v in _prompt_stamp(proj, ctx).items():
+            if k not in entry or entry.get(k) in (None, ""):
+                entry[k] = v
     proj.ledger.parent.mkdir(parents=True, exist_ok=True)
     seq = 0
     if proj.ledger.exists():
@@ -2869,6 +2891,64 @@ def cmd_friction(proj, args):
         "self_rework_rate": rework_rate,
         "offbook_rate": offbook_rate,
     }
+
+    # ⑤ 按支撑内容版本归因（提示词版本 = 候选人的「作答须知」版本）
+    # 分组键 (prompt_role, prompt_version)：无戳事件归 unknown 组，不算通过也照样计数。
+    # 入口误用 = 每个 run 的首条调用失败（参数/用法没读懂，最典型的支撑内容缺口感）；
+    # 一次成功率 = 首条调用即成功且该 run 内无失败（口径与 4.2 的「一次成功率」对齐）。
+    ordered = sorted(window_events, key=lambda item: item[0])
+    first_of_run, run_bucket = {}, {}
+    buckets = {}
+    for _ts, ev in ordered:
+        if _is_suspect_offbook_event(ev):
+            continue
+        pv_raw = ev.get("prompt_version")
+        pv = pv_raw if isinstance(pv_raw, int) and not isinstance(pv_raw, bool) else None
+        role_raw = str(ev.get("prompt_role") or ev.get("role") or "").strip()
+        key = role_raw or "-"
+        bucket = buckets.setdefault(key, {"role": role_raw or None, "versions": {}})
+        vb = bucket["versions"].setdefault(
+            pv if pv is not None else "unknown",
+            {"prompt_version": pv, "calls": 0, "ok": 0, "failed": 0, "denied": 0,
+             "runs": set(), "entry_misuse": 0, "clean_runs": set()})
+        vb["calls"] += 1
+        status = ev.get("status")
+        if status == "fail":
+            vb["failed"] += 1
+        elif status == "denied":
+            vb["denied"] += 1
+        else:
+            vb["ok"] += 1
+        rid = str(ev.get("run_id") or "").strip()
+        if rid:
+            vb["runs"].add(rid)
+            if rid not in first_of_run:
+                first_of_run[rid] = (key, pv if pv is not None else "unknown")
+                if status not in ("ok",):
+                    vb["entry_misuse"] += 1
+                else:
+                    vb["clean_runs"].add(rid)
+            elif status != "ok":
+                vb["clean_runs"].discard(rid)
+    by_prompt_version = []
+    for role_key in sorted(buckets):
+        versions = buckets[role_key]["versions"]
+        for ver_key in sorted(versions, key=lambda v: (isinstance(v, str), v if isinstance(v, int) else 0, str(v))):
+            vb = versions[ver_key]
+            calls_n, runs_n = vb["calls"], len(vb["runs"])
+            by_prompt_version.append({
+                "prompt_role": buckets[role_key]["role"],
+                "prompt_version": vb["prompt_version"],
+                "calls": calls_n,
+                "ok": vb["ok"],
+                "failed": vb["failed"],
+                "denied": vb["denied"],
+                "error_rate": round((vb["failed"] + vb["denied"]) / calls_n, 4) if calls_n else 0.0,
+                "runs": runs_n,
+                "entry_misuse": vb["entry_misuse"],
+                "entry_misuse_rate": round(vb["entry_misuse"] / runs_n, 4) if runs_n else 0.0,
+                "first_pass_rate": round(len(vb["clean_runs"]) / runs_n, 4) if runs_n else 0.0,
+            })
     out = {
         "ok": True,
         "project": proj.name,
@@ -2894,8 +2974,14 @@ def cmd_friction(proj, args):
             "endpoint_contract_calls": endpoint_contract_calls,
             "rework_calls": rework_calls,
             "suspect_offbook": suspect_count,
+            "events_with_prompt_version": sum(
+                1 for _ts, ev in window_events
+                if not _is_suspect_offbook_event(ev)
+                and isinstance(ev.get("prompt_version"), int)
+                and not isinstance(ev.get("prompt_version"), bool)),
         },
         "by_run": by_run,
+        "by_prompt_version": by_prompt_version,
         "offbook_check": offbook_check,
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))

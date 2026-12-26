@@ -368,6 +368,23 @@ python3 scripts/forge.py --project default set-approval-policy --json '{"mode":"
 | 自省返工率 `rework_rate` / `self_rework_rate` | 「取全量契约后又按 `endpoint=` 单取」的次数 ÷ 取契约次数；全量契约＝`tool=sf_contract` 且无 `endpoint`、`section` 为空或 `all`；同一 `run_id`（缺省按 `agent_id`）内按时间顺序配对。`/api/contract` 调用现经中间件记事件，事件保留可选 `section`/`endpoint` 字段 |
 | 绕行率 `offbook_rate` | 归档 `op=suspect_offbook` 事件数 ÷ 成功写调用数（`status=ok` 且 `tool` 属于写工具集：智能体写工具 + 人审/管理写端点）；无写调用记 0.0 |
 
+**按支撑内容版本归因（`by_prompt_version`）**：智能体写库时 `append_ledger` 会给条目
+盖章 `prompt_role` / `prompt_version` / `prompt_source`，取的是**该项目当前生效的提示词版本**
+（项目覆盖优先于角色默认，未知角色/读取失败时不盖章、不阻断写库）。`friction` 据此按
+`(prompt_role, prompt_version)` 分组输出：
+
+| 字段 | 口径 |
+|---|---|
+| `calls` / `ok` / `failed` / `denied` / `error_rate` | 与全局同口径，只是限定在该版本组内 |
+| `runs` | 组内出现过的 `run_id` 数 |
+| `entry_misuse` / `entry_misuse_rate` | **入口误用**：每个 run 的第一条调用失败即记 1（参数/用法没读懂，最典型的支撑内容缺口），除以该组 run 数 |
+| `first_pass_rate` | **一次成功率**：首条调用即成功，且该 run 内无任何失败 |
+
+无戳事件（人工 CLI 调用、历史事件）归 `prompt_version=null` 组，照样计数、不当作通过。
+`counts.events_with_prompt_version` 给出带戳事件数，用来判断样本是否够看。改一版提示词前后
+比这两行，就能看出「看不看得懂」有没有变好——**前提是考卷不动**，否则分数上涨分不清是
+支撑内容改善还是题目变简单。
+
 **绕行巡检只由管理员显式触发**：`python3 scripts/forge.py --project P friction --check-offbook`
 或 `GET /api/friction?project=P&offbook=1`，默认**不扫描**任何项目文件；绝不在免鉴权的
 `/api/health` 中执行。去噪与判定：

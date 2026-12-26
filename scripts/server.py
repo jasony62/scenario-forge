@@ -679,6 +679,18 @@ class Handler(BaseHTTPRequestHandler):
             v = src.get(k)
             if v:
                 ev[k] = str(v)[:128]
+        # 支撑内容戳：该角色在此项目当前生效的提示词版本（项目覆盖优先）。
+        # 取不到就留 None，绝不因元数据故障影响请求本身。
+        role = ev.get("role")
+        if role:
+            try:
+                import prompts as _PR
+                info = _PR.get_prompt(role, ev.get("project") or "default")
+                ev["prompt_role"] = info.get("role")
+                ev["prompt_version"] = info.get("version")
+                ev["prompt_source"] = info.get("source")
+            except Exception:
+                pass
         return ev
 
     def _begin_event(self, path, proj, agent):
@@ -737,6 +749,7 @@ class Handler(BaseHTTPRequestHandler):
             self._cred = ("agent", agent)
             self._actor = {"actor_type": "agent", "actor_id": agent["agent_id"],
                            "actor_name": agent["name"],
+                           "actor_role": AG.effective_role(agent),
                            "strategy_version": agent.get("strategy_version"),
                            "run_id": self.headers.get("X-SF-Run-Id") or None,
                            "via": self.headers.get("X-SF-Via") or "http"}

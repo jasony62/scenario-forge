@@ -65,7 +65,9 @@ def read_events():
 
 EVENT_FIELDS = {"ts", "request_id", "agent_id", "agent_name", "role", "project", "tool",
                 "group", "target", "status", "error_code", "http_status",
-                "duration_ms", "run_id", "via", "client"}
+                "duration_ms", "run_id", "via", "client",
+                # 支撑内容戳（v0.31.0）：智能体调用带该角色在当前项目生效的提示词版本
+                "prompt_role", "prompt_version", "prompt_source"}
 
 
 def req(base, method, path, body=None, headers=None, cookiejar=None):

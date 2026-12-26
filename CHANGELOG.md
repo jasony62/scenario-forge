@@ -3,6 +3,20 @@
 代码版本以 `scripts/contract.py` 的 `VERSION` 为准（`/health`、响应头 `X-SF-Version` 同源）。
 标「文档」的条目只改说明，代码版本不变。
 
+## v0.31.0
+
+- **支撑内容可归因**：`append_ledger` 给智能体条目盖章 `prompt_role` / `prompt_version` /
+  `prompt_source`，取该项目当前生效的提示词版本（项目覆盖优先；未知角色或读取失败不盖章、
+  不阻断写库）。`actor_context` 白名单加 `actor_role`，服务端按令牌映射的角色注入。
+- **`friction` 新增 `by_prompt_version`**：按 `(prompt_role, prompt_version)` 分组给出
+  `calls/ok/failed/denied/error_rate/runs`，外加两个支撑内容信号——**入口误用率**
+  （每个 run 首条调用失败 ÷ run 数）与**一次成功率**（首条即成功且该 run 内无失败）。
+  无戳事件归 `null` 组照样计数；`counts.events_with_prompt_version` 给出样本量。
+- 只改聚合、**不新增端点、不新增 MCP 工具**（端点 66 / 工具 46 不变），不在 `AGENT_ADMIN_ENDPOINTS`
+  之外开口子；契约 `friction` 的 `returns` 与 `note` 同步，`docs/api-schema.json` 重导。
+- 测试 274 → **276**（`test_05_prompt_version_attribution` 分组/入口误用/一次成功率；
+  `test_06_ledger_carries_prompt_stamp` 默认版→覆盖版→未知角色三态）。
+
 ## v0.30.0
 
 - **判分输入随卷冻结（修 BENCH-004 暴露的漂移）**：`derive` 把成员的 `acceptance_ref`
