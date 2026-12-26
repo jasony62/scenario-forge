@@ -153,6 +153,69 @@ class TestVacuous(unittest.TestCase):
         vacuous, detail = AS.is_vacuous(asserts)
         self.assertFalse(vacuous, detail)
 
+    def test_prohibitive_assert_not_misjudged_inside_group(self):
+        """禁止型断言（否定前瞻）对普通文本天然通过，不能靠逐条回放判空转；
+        它的"能失败"由组内正向断言提供，整组仍被判非空转。"""
+        asserts = [
+            {"kind": "field_equals", "path": "result.status", "value": "ok"},
+            {"kind": "regex", "path": "result.text", "pattern": r"^\S[\s\S]{9,}$"},
+            {"kind": "regex", "path": "result.text", "pattern": "^(?!.*(TODO|待补充))"},
+        ]
+        vacuous, detail = AS.is_vacuous(asserts)
+        self.assertFalse(vacuous, detail)
+        self.assertEqual(detail["skipped_prohibitive"][0]["index"], 2)
+        self.assertTrue(AS.check(asserts, {"result": {"status": "ok", "text": "先列影响面清单，再逐项验证结论。"}})["ok"])
+        self.assertFalse(AS.check(asserts, {"result": {"status": "ok", "text": "先列影响面清单，再逐项验证 TODO 待补充。"}})["ok"])
+
+    def test_prohibitive_alone_still_vacuous(self):
+        """禁止型断言单独成组仍判空转：对任何普通文本都通过，等于没判。"""
+        vacuous, _ = AS.is_vacuous([
+            {"kind": "regex", "path": "result.text", "pattern": "^(?!.*TODO)"},
+        ])
+        self.assertTrue(vacuous)
+
+
+class TestNumericComparison(unittest.TestCase):
+    """field_lte / field_gte：常量阈值与 limit_path 取阈值两条路。"""
+
+    def test_lte_pass_and_fail_with_constant(self):
+        a = [{"kind": "field_lte", "path": "steps", "value": 12}]
+        self.assertTrue(AS.check(a, {"steps": 12})["ok"])
+        self.assertTrue(AS.check(a, {"steps": 5})["ok"])
+        self.assertFalse(AS.check(a, {"steps": 13})["ok"])
+
+    def test_limit_path_takes_threshold_from_observation(self):
+        a = [{"kind": "field_lte", "path": "steps", "limit_path": "expect.max_steps"}]
+        self.assertTrue(AS.check(a, {"steps": 12, "expect": {"max_steps": 12}})["ok"])
+        self.assertFalse(AS.check(a, {"steps": 13, "expect": {"max_steps": 12}})["ok"])
+
+    def test_missing_limit_is_not_pass(self):
+        a = [{"kind": "field_lte", "path": "steps", "limit_path": "expect.max_steps"}]
+        r = AS.check(a, {"steps": 1})
+        self.assertFalse(r["ok"])
+        self.assertIn("阈值缺失", r["failed"][0]["reason"])
+
+    def test_non_numeric_value_is_not_pass(self):
+        a = [{"kind": "field_gte", "path": "elapsed_s", "value": 0}]
+        self.assertFalse(AS.check(a, {"elapsed_s": "120"})["ok"])
+        self.assertTrue(AS.check(a, {"elapsed_s": 120})["ok"])
+
+    def test_validate_rejects_bad_threshold_forms(self):
+        bad = [
+            [{"kind": "field_lte", "path": "s", "value": 1, "limit_path": "e.m"}],
+            [{"kind": "field_lte", "path": "s"}],
+            [{"kind": "field_lte", "path": "s", "value": True}],
+            [{"kind": "field_lte", "path": "s", "limit_path": "s"}],
+        ]
+        for asserts in bad:
+            self.assertTrue(AS.validate(asserts), asserts)
+
+    def test_numeric_assert_not_vacuous(self):
+        for asserts in ([{"kind": "field_lte", "path": "steps", "value": 12}],
+                        [{"kind": "field_lte", "path": "steps",
+                          "limit_path": "expect.max_steps"}]):
+            self.assertFalse(AS.is_vacuous(asserts)[0], asserts)
+
 
 class TestDocsConsistency(unittest.TestCase):
     def test_readme_regex_semantics_matches_implementation(self):

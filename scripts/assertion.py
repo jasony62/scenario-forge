@@ -19,12 +19,18 @@
 - 恒真检测（vacuous）：同一组断言对若干明显错误的观测仍全部通过，或组内任一条断言
   单独对错误观测恒过，即为恒真——这类判据等于没写，必须报出来，不能让它混进分数。
 - `regex` 使用 `re.search`（部分匹配）；要做整串匹配，pattern 必须自带 `^...$` 锚点。
+- `field_lte` / `field_gte`：数值比较。阈值二选一——写死 `value`，或用 `limit_path`
+  从同一份观测的另一个路径取（如场景卡阈值投影到 `expect.max_steps`）。
+  值或阈值不是数字（含 bool、缺失、null）一律不通过；`path` 与 `limit_path` 相同一律拒收
+  （自己比自己恒真）。
 """
 
 import re
 import subprocess
 
-KINDS = ("field_equals", "contains", "regex", "exit_code")
+KINDS = ("field_equals", "contains", "regex", "exit_code",
+         "field_lte", "field_gte")
+NUMERIC_KINDS = ("field_lte", "field_gte")
 _TOKEN = re.compile(r"[^.\[\]]+|\[\d+\]")
 
 
@@ -81,7 +87,37 @@ def check_one(assertion, observed):
             return False, "pattern 为空"
         return re.search(pattern, str(value)) is not None, "不匹配 %s" % pattern
 
+    if kind in NUMERIC_KINDS:
+        limit, source = _limit_of(assertion, observed)
+        if limit is None:
+            return False, "阈值缺失或非数值（%s）" % source
+        if not _is_number(value):
+            return False, "字段 %s 不是数值（%s）" % (assertion.get("path"),
+                                                 type(value).__name__)
+        ok = value <= limit if kind == "field_lte" else value >= limit
+        return ok, "实际 %r，阈值 %r（%s）" % (value, limit, source)
+
     return False, "未知 kind %r" % kind
+
+
+def _is_number(x):
+    """数值判定：排除 bool（True==1 会让 field_equals/比较静默变味）。"""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    return x == x and x not in (float("inf"), float("-inf"))
+
+
+def _limit_of(assertion, observed):
+    """取断言的比较阈值，返回 (数值 or None, 来源描述)。"""
+    if "limit_path" in assertion:
+        limit_path = assertion.get("limit_path")
+        found, value = get_path(observed, limit_path)
+        if not found:
+            return None, "limit_path %s 缺失" % limit_path
+        return (value, "limit_path %s" % limit_path) if _is_number(value) \
+            else (None, "limit_path %s 非数值" % limit_path)
+    value = assertion.get("value")
+    return (value, "常量 value") if _is_number(value) else (None, "value 非数值")
 
 
 def check(assertions, observed):
@@ -133,6 +169,21 @@ def validate(assertions):
                     re.compile(pattern)
                 except re.error as exc:
                     errors.append(at + " 的正则非法：%s" % exc)
+        if kind in NUMERIC_KINDS:
+            has_value = "value" in a
+            has_limit_path = "limit_path" in a
+            if has_value and has_limit_path:
+                errors.append(at + " 的 value 与 limit_path 只能二选一")
+            elif not has_value and not has_limit_path:
+                errors.append(at + " 缺阈值（value 或 limit_path 二选一）")
+            elif has_value and not _is_number(a.get("value")):
+                errors.append(at + " 的 value 必须是数值（bool/字符串/null 均拒收）")
+            elif has_limit_path:
+                lp = a.get("limit_path")
+                if not isinstance(lp, str) or not lp.strip():
+                    errors.append(at + " 的 limit_path 必须是非空字符串")
+                elif lp == a.get("path"):
+                    errors.append(at + " 的 limit_path 与 path 相同——自己比自己恒真")
     return errors
 
 
@@ -159,6 +210,31 @@ def _set_path(observed, path, value):
                 cur = cur.setdefault(token, {})
 
 
+def _numeric_wrong_observations(assertions):
+    """数值断言的错误观测：把被比较字段写成必然越界的方向值。
+
+    有常量 value 时按方向造越界值（lte 造大于阈值、gte 造小于阈值），这样"阈值大到
+    永远成立"能被逐条回放抓住；用 limit_path 时不写阈值，让"阈值缺失即不通过"兜住。
+    """
+    out = []
+    for a in assertions or []:
+        if not isinstance(a, dict) or a.get("kind") not in NUMERIC_KINDS:
+            continue
+        path = a.get("path")
+        if not path:
+            continue
+        limit = a.get("value")
+        if _is_number(limit):
+            probe = limit + abs(limit) + 1 if a["kind"] == "field_lte" \
+                else limit - abs(limit) - 1
+        else:
+            probe = 1e9
+        obs = {}
+        _set_path(obs, path, probe)
+        out.append(obs)
+    return out
+
+
 def _wrong_observations(assertions):
     """按断言引用的字段构造三组"值明显错误但字段存在"的观测。
 
@@ -173,7 +249,15 @@ def _wrong_observations(assertions):
         for p in paths:
             _set_path(obs, p, junk)
         out.append(obs)
-    return out
+    return out + _numeric_wrong_observations(assertions)
+
+
+def _is_prohibitive(a):
+    """禁止型断言：正则含否定前瞻 (?!) 或否定后顾 (?<!)，语义是"不得出现"。"""
+    if not isinstance(a, dict) or a.get("kind") != "regex":
+        return False
+    pattern = a.get("pattern") or ""
+    return "(?!" in pattern or "(?<!" in pattern
 
 
 def is_vacuous(assertions):
@@ -200,12 +284,20 @@ def is_vacuous(assertions):
         return True, {"reason": "三组错误观测全部通过，判据空转", "on_wrong": traces}
 
     vacuous_asserts = []
+    skipped = []
     for i, a in enumerate(assertions):
         if not isinstance(a, dict) or a.get("kind") == "exit_code":
             continue
+        if _is_prohibitive(a):
+            # 「禁止型」断言（含否定前瞻/后顾）对任意普通文本天然通过，"能失败"的证据
+            # 只能由组内正向断言提供；单独出现时整组回放已判空转，不进逐条回放。
+            skipped.append({"index": i, "reason": "prohibitive"})
+            continue
         item_traces = []
         item_vacuous = True
-        for obs in _wrong_observations([a]):
+        probes = (_numeric_wrong_observations([a]) if a.get("kind") in NUMERIC_KINDS
+                  else _wrong_observations([a]))
+        for obs in probes:
             r = check([a], obs)
             item_traces.append({"observed": obs, "ok": r["ok"]})
             if not r["ok"]:
@@ -220,4 +312,7 @@ def is_vacuous(assertions):
             "vacuous_asserts": vacuous_asserts,
             "on_wrong": traces,
         }
-    return False, {"reason": "至少一组错误观测被拒", "on_wrong": traces}
+    detail = {"reason": "至少一组错误观测被拒", "on_wrong": traces}
+    if skipped:
+        detail["skipped_prohibitive"] = skipped
+    return False, detail

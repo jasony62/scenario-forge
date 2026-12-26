@@ -62,7 +62,9 @@ PR_OPS = ["new_scenario", "append_failure_mode", "update_scenario",
           "delete_scenario", "status_change", "merge", "deprecate"]
 # update_scenario 允许修改的字段（id/status 不可改：id 永不复用，状态走 status_change）
 UPDATABLE_FIELDS = ["task", "expected_outcome", "failure_modes",
-                    "acceptance_ref", "persona_anchor", "task_axis"]
+                    "acceptance_ref", "persona_anchor", "task_axis", "thresholds"]
+# 场景卡阈值（题面参数，不是判据）：键白名单 + 数值约束，由 _check_thresholds 校验
+THRESHOLD_KEYS = ("max_steps", "max_elapsed_s")
 PR_ID_RE = re.compile(r"^PR-(\d{4})\.json$")
 
 # ---------------------------------------------------------------- 摩擦指标常量
@@ -545,6 +547,19 @@ def _failure_mode_is_result_style(text):
     return any(p.search(s) for p in _FAILURE_MODE_RESULT_PATTERNS)
 
 
+def _check_thresholds(value, where):
+    """场景卡 thresholds 校验：白名单键 + 非负数值。返回错误描述或 None。"""
+    if not isinstance(value, dict):
+        return f"{where} 必须是对象（如 {{\"max_steps\": 12}}）"
+    bad = [k for k in value if k not in THRESHOLD_KEYS]
+    if bad:
+        return f"{where} 含未知阈值键 {bad}（仅支持 {list(THRESHOLD_KEYS)}）"
+    for k, v in value.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            return f"{where}.{k} 必须是非负数值，收到 {v!r}"
+    return None
+
+
 def _check_failure_modes(failure_modes, field="failure_modes"):
     """提案校验：拒绝结论式/结果式 failure_modes，给出可解释的修正提示。"""
     if not isinstance(failure_modes, list):
@@ -593,6 +608,10 @@ def cmd_propose(proj, args):
             die(f"场景卡缺字段，拒收：{missing}", "MISSING_FIELD",
                 {"missing": missing})
         _check_failure_modes(sc.get("failure_modes"), "scenario.failure_modes")
+        if "thresholds" in sc:
+            terrh = _check_thresholds(sc.get("thresholds"), "scenario.thresholds")
+            if terrh:
+                die(terrh, "VALIDATION", {"field": ["thresholds"]})
         if sc["status"] not in SCENARIO_STATUSES:
             die(f"status 必须是 {SCENARIO_STATUSES} 之一，收到：{sc['status']}", "VALIDATION")
         if sc["persona_anchor"] not in persona_ids:
@@ -680,6 +699,10 @@ def cmd_propose(proj, args):
                 {"field": bad})
         if "failure_modes" in changes:
             _check_failure_modes(changes.get("failure_modes"), "changes.failure_modes")
+        if "thresholds" in changes:
+            terrh = _check_thresholds(changes.get("thresholds"), "changes.thresholds")
+            if terrh:
+                die(terrh, "VALIDATION", {"field": ["thresholds"]})
         sc = read_scenario(proj, sid)
         if sc is None:
             die(f"场景 {sid} 不存在", "NOT_FOUND")
@@ -1318,21 +1341,36 @@ def cmd_derive(proj, args):
                          ensure_ascii=False, indent=2))
         return
     proj.tasks.mkdir(parents=True, exist_ok=True)
+    # 标尺卷生成的场景集：成员卡取冻结快照，不取活库（否则卷冻结后改卡会改变判分口径）
+    snapshot = None
+    if suite.get("build_mode") == "bench" and suite.get("bench_ref"):
+        snapshot = paths.bench_snapshot_dir(suite["bench_ref"], proj.name)
     scenarios = []
     for m in suite.get("members", []):
         sid = m["scenario_id"]
-        sc = read_scenario(proj, sid)
+        sc = None
+        if snapshot is not None:
+            try:
+                sc = _read_snapshot_scenario(snapshot, sid)
+            except SystemExit:
+                sc = None
+        if sc is None:
+            sc = read_scenario(proj, sid)
         if sc is None:
             print(f"[警告] 成员 {sid} 已不在活库，跳过", file=sys.stderr)
             continue
-        scenarios.append({
+        snap = {
             "scenario_id": sid,
             "persona_anchor": sc.get("persona_anchor"),
             "task": sc.get("task"),
             "constraints": sc.get("failure_modes", []),
             "expected_outcome": sc.get("expected_outcome"),
             "acceptance_ref": sc.get("acceptance_ref"),
-        })
+        }
+        # 判分输入随卷冻结：题面阈值一并固化，report 不再回读活库
+        if isinstance(sc.get("thresholds"), dict) and sc["thresholds"]:
+            snap["thresholds"] = sc["thresholds"]
+        scenarios.append(snap)
     if not scenarios:
         die("场景集无可用成员（全部场景已不在活库），不派生", "CONFLICT")
     card = {
@@ -1546,8 +1584,32 @@ def _autopr_failure_mode(proj, sid, evidence):
     return True
 
 
-def _machine_checks(proj, evals):
+def _with_thresholds(observed, scenario):
+    """把场景卡题面阈值投影到观测的 expect.*，供断言的 limit_path 取用。
+
+    只在场景卡声明了 thresholds 时注入，深拷贝后返回——原始 observed 一字节不改
+    （report 剥离 observed 只留台账，注入值属于判分视图，不写成评估方给的观测）。
+    """
+    if not isinstance(observed, dict):
+        return observed
+    th = (scenario or {}).get("thresholds")
+    if not isinstance(th, dict) or not th:
+        return observed
+    out = json.loads(json.dumps(observed, ensure_ascii=False))
+    expect = out.get("expect")
+    if not isinstance(expect, dict):
+        expect = {}
+    for k, v in th.items():
+        expect.setdefault(k, v)
+    out["expect"] = expect
+    return out
+
+
+def _machine_checks(proj, evals, frozen=None):
     """执行判据集里声明的可执行断言（判据可执行的第一跳）。
+
+    frozen: {scenario_id: {acceptance_ref, thresholds}}——需求卡派生时冻结的判分输入。
+    给了就用它，不回读活库：卷冻结后改活库卡（阈值/判据引用）不得改变已派生的判分口径。
 
     只对「场景卡 acceptance_ref 指向的维度带了 asserts」的行做机检：
       - 断言写法非法（validate）或恒真空转（is_vacuous，整组+逐条）→ 结构化 VALIDATION 拒收；
@@ -1557,14 +1619,54 @@ def _machine_checks(proj, evals):
     这类分歧是「考卷比人严」或「人放水」的唯一客观线索，必须单独列出而不是并进均分。
     """
     checks, divergence, unobserved = {}, [], []
+    inv_checks, inv_unobserved = {}, []
     dims_with_asserts = dims_checked = 0
+    inv_applicable = inv_checked = inv_failed = 0
+    rubric_cache, inv_cache = {}, {}
     for e in evals:
         sid = e.get("scenario_id", "")
-        ref = (read_scenario(proj, sid) or {}).get("acceptance_ref", "")
+        sc = (frozen or {}).get(sid)
+        if not isinstance(sc, dict):
+            sc = read_scenario(proj, sid) or {}
+        ref = sc.get("acceptance_ref", "")
         if "#" not in ref:
             continue
         ver, dim = ref.split("#", 1)
-        rubric = load_rubric(proj, ver) or {}
+        if ver not in rubric_cache:
+            rubric_cache[ver] = load_rubric(proj, ver) or {}
+            inv_raw = (rubric_cache[ver].get("invariants")) or []
+            inv_errs = AS.validate(inv_raw) if inv_raw else []
+            if inv_errs:
+                die(f"判据集 {ver} 的 invariants 写法非法：{inv_errs[0]}", "VALIDATION",
+                    {"rubric_ref": ver, "errors": inv_errs})
+            if inv_raw and AS.is_vacuous(inv_raw)[0]:
+                die(f"判据集 {ver} 的 invariants 恒真（空转）：等于没写基线判据", "VALIDATION",
+                    {"rubric_ref": ver, "reason": "vacuous_asserts"})
+            inv_cache[ver] = inv_raw
+        rubric = rubric_cache[ver]
+        invariants = inv_cache[ver]
+        obs_any = e.get("observed")
+        if invariants:
+            inv_applicable += 1
+            if not isinstance(obs_any, dict):
+                inv_checks[sid] = {"rubric_ref": f"{ver}#invariants",
+                                   "status": "no_observation"}
+                inv_unobserved.append(sid)
+            else:
+                ires = AS.check(invariants, _with_thresholds(obs_any, sc))
+                inv_checked += 1
+                inv_failed += 0 if ires["ok"] else 1
+                inv_checks[sid] = {"rubric_ref": f"{ver}#invariants", "status": "checked",
+                                   "ok": ires["ok"], "failed": ires["failed"]}
+                min_total0 = ((rubric.get("pass_rule") or {}).get("min_total"))
+                total0 = e.get("total")
+                if (not ires["ok"] and isinstance(min_total0, (int, float))
+                        and isinstance(total0, (int, float)) and total0 >= min_total0):
+                    divergence.append({"scenario_id": sid,
+                                       "rubric_ref": f"{ver}#invariants",
+                                       "scope": "invariant",
+                                       "human_total": total0, "pass_line": min_total0,
+                                       "machine_failed": len(ires["failed"])})
         row = (rubric.get("dimensions") or {}).get(dim) or {}
         asserts = row.get("asserts")
         if not asserts:
@@ -1586,6 +1688,7 @@ def _machine_checks(proj, evals):
             checks[sid] = {"rubric_ref": ref, "status": "no_observation"}
             unobserved.append(sid)
             continue
+        obs = _with_thresholds(obs, sc)
         res = AS.check(asserts, obs)
         dims_checked += 1
         checks[sid] = {"rubric_ref": ref, "status": "checked",
@@ -1595,10 +1698,18 @@ def _machine_checks(proj, evals):
         if (not res["ok"] and isinstance(min_total, (int, float))
                 and isinstance(total, (int, float)) and total >= min_total):
             divergence.append({"scenario_id": sid, "rubric_ref": ref,
+                               "scope": "dimension",
                                "human_total": total, "pass_line": min_total,
                                "machine_failed": len(res["failed"])})
     pct = round(100 * dims_checked / dims_with_asserts, 1) if dims_with_asserts else None
     return {"checks": checks, "divergence": divergence,
+            "invariants": inv_checks,
+            "invariant_summary": {"applicable": inv_applicable, "checked": inv_checked,
+                                  "failed": inv_failed,
+                                  "pct": (round(100 * inv_checked / inv_applicable, 1)
+                                          if inv_applicable else None),
+                                  "unobserved": inv_unobserved,
+                                  "note": "基线不变量：每份报告都跑，与场景引用哪个维度无关"},
             "coverage": {"dims_with_asserts": dims_with_asserts,
                          "dims_checked": dims_checked, "pct": pct,
                          "unobserved": unobserved}}
@@ -1676,9 +1787,13 @@ def cmd_report(proj, args):
             "avg_total": avg_total, "failed_scenarios": failed,
             "summary": evidence.get("summary", ""),
         }
-        mc = _machine_checks(proj, evals)
+        frozen = {item.get("scenario_id"): item for item in card.get("scenarios", [])
+                  if isinstance(item, dict) and item.get("scenario_id")}
+        mc = _machine_checks(proj, evals, frozen)
         report["machine_checks"] = mc["checks"]
         report["machine_coverage"] = mc["coverage"]
+        report["machine_invariants"] = mc["invariants"]
+        report["machine_invariant_summary"] = mc["invariant_summary"]
         report["machine_divergence"] = mc["divergence"]
         saved_report = apply_actor(report)
         saved_report["strategy_version"] = strategy_version
@@ -2073,9 +2188,17 @@ def rubric_machine_coverage(rubric):
         detail[name] = {"assertable": usable, "asserts": len(asserts),
                         "human_only": False, "validate_errors": errors,
                         "vacuous": vacuous}
+    inv = (rubric or {}).get("invariants") or []
+    inv_info = {"count": len(inv), "usable": False}
+    if inv:
+        inv_errs = AS.validate(inv)
+        inv_vacuous = AS.is_vacuous(inv)[0] if not inv_errs else False
+        inv_info.update({"usable": not inv_errs and not inv_vacuous,
+                         "validate_errors": inv_errs, "vacuous": inv_vacuous})
     return {"dimensions": detail,
             "judged_dimensions": judged, "human_only_dimensions": human_only,
-            "machine_checkable_pct": round(100 * ok / judged, 1) if judged else None}
+            "machine_checkable_pct": round(100 * ok / judged, 1) if judged else None,
+            "invariants": inv_info}
 
 
 def cmd_rubrics(proj, _args):
@@ -2088,6 +2211,75 @@ def cmd_rubrics(proj, _args):
                       "machine_check": {r.get("version"): rubric_machine_coverage(r)
                                         for r in versions}},
                      ensure_ascii=False, indent=2))
+
+
+def cmd_rubric_retarget(proj, args):
+    """人专属：把场景卡的 acceptance_ref 从旧判据集批量迁到新判据集（维度号不变）。
+
+    判据集升版（rubric-vN → vN+1）后，场景卡仍指向旧版会让新断言不生效；逐张手改
+    20 张卡既慢又容易漏。本命令只做一件事：把 `旧#Dn` 换成 `新#Dn`，其余字段一字不动。
+    写库不新开通道——每张卡生成一条 update_scenario 提案并立即以人的名义批准，
+    与 approve 共用 apply_proposal 与台账；缺 --confirm 只打印将改动的清单。
+    """
+    from_version = _validate_rubric_version(getattr(args, "from_version", ""), "from")
+    to_version = _validate_rubric_version(getattr(args, "to_version", ""), "to")
+    if from_version == to_version:
+        die("--from 与 --to 不能相同", "VALIDATION")
+    src = proj.rubrics / f"{from_version}.json"
+    dst = proj.rubrics / f"{to_version}.json"
+    for path, label in ((src, from_version), (dst, to_version)):
+        if not path.exists():
+            die(f"判据集 {label} 不存在（先 init-rubric --version {label}）",
+                "NOT_FOUND", {"rubric": label})
+    target_dims = (load_json(dst).get("dimensions") or {})
+    plan, missing_dims = [], set()
+    for sid in list_scenario_ids(proj):
+        sc = read_scenario(proj, sid)
+        if not sc:
+            continue
+        ref = sc.get("acceptance_ref", "") or ""
+        prefix = f"{from_version}#"
+        if not ref.startswith(prefix):
+            continue
+        dim = ref[len(prefix):]
+        if dim not in target_dims:
+            missing_dims.add(dim)
+            continue
+        plan.append({"scenario_id": sid, "from": ref, "to": f"{to_version}#{dim}"})
+    if missing_dims:
+        die(f"目标判据集缺维度 {sorted(missing_dims)}，拒绝迁移（先补齐 v 版维度）",
+            "VALIDATION", {"missing_dimensions": sorted(missing_dims)})
+    if not plan:
+        print(json.dumps({"ok": True, "project": proj.name, "from": from_version,
+                          "to": to_version, "changes": [], "count": 0,
+                          "note": f"没有场景引用 {from_version}"}, ensure_ascii=False))
+        return
+    if not getattr(args, "confirm", False):
+        print(json.dumps({"ok": True, "dry_run": True, "project": proj.name,
+                          "from": from_version, "to": to_version, "count": len(plan),
+                          "changes": plan,
+                          "note": "只列清单未落库；加 --confirm 才改活库"},
+                         ensure_ascii=False))
+        return
+    applied = []
+    for item in plan:
+        pr_id = next_pr_id(proj)
+        pr = {"pr_id": pr_id, "op": "update_scenario", "scenario_id": item["scenario_id"],
+              "changes": {"acceptance_ref": item["to"]},
+              "reason": f"rubric retarget {from_version} -> {to_version}",
+              "status": "pending", "created_at": now_iso()}
+        dump_json(proj.pending / f"{pr_id}.json", pr)
+        ev = apply_proposal(proj, pr, approval="human")
+        pr["status"] = "approved"
+        pr["approved_at"] = now_iso()
+        pr["approved_by"] = "human:rubric-retarget"
+        dump_json(proj.pending / f"{pr_id}.json", pr)
+        applied.append({"scenario_id": item["scenario_id"], "ref": item["to"],
+                        "pr_id": pr_id,
+                        "ledger_event": ev["event_id"] if ev else ""})
+    print(json.dumps({"ok": True, "project": proj.name, "from": from_version,
+                      "to": to_version, "count": len(applied), "applied": applied},
+                     ensure_ascii=False))
 
 
 # ---------------------------------------------------------------- 需求卡状态机（缺口4）
@@ -2188,6 +2380,7 @@ def _report_summary(r):
         "avg_total": r.get("avg_total"),
         "failed_scenarios": r.get("failed_scenarios", []),
         "machine_coverage": r.get("machine_coverage"),
+        "machine_invariant_summary": r.get("machine_invariant_summary"),
         "machine_divergence": len(r.get("machine_divergence") or []),
         "summary": r.get("summary", ""),
         "actor": r.get("actor"), "evaluated_at": r.get("evaluated_at")}
@@ -4571,6 +4764,14 @@ def main():
 
     p = sub.add_parser("rubrics", help="列出全部判据集及全文（评分维度/通过规则/失败分级）")
     p.set_defaults(func=cmd_rubrics)
+
+    p = sub.add_parser("rubric-retarget",
+                       help="【人专属】批量把场景卡 acceptance_ref 迁到新判据集（维度号不变）")
+    p.add_argument("--from", dest="from_version", required=True, metavar="rubric-v2")
+    p.add_argument("--to", dest="to_version", required=True, metavar="rubric-v3")
+    p.add_argument("--confirm", action="store_true",
+                   help="缺省只打印将改动的清单，加上才写活库（走提案批准同一路径）")
+    p.set_defaults(func=cmd_rubric_retarget)
 
     p = sub.add_parser("personas", help="画像清单（编号/名称/锚点/负面属性）")
     p.set_defaults(func=cmd_personas)

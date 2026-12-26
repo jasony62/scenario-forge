@@ -2866,6 +2866,295 @@ class TestBenchTrend(ForgeTestBase):
         self.assertIn("NOT_FOUND", err)
 
 
+class TestScenarioThresholds(ForgeTestBase):
+    """场景卡 thresholds 是题面参数：机检前投影到 observed.expect.*，供 D2 断言取阈值。"""
+
+    SID = "SC-902"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        run("--project", TEST_PROJECT, "init-rubric", "--version", "rubric-v1")
+        rp = PDIR / "rubrics" / "rubric-v1.json"
+        rubric = json.loads(rp.read_text(encoding="utf-8"))
+        rubric["dimensions"]["D2"]["asserts"] = [
+            {"kind": "field_lte", "path": "steps", "limit_path": "expect.max_steps"},
+            {"kind": "field_lte", "path": "elapsed_s", "limit_path": "expect.max_elapsed_s"},
+        ]
+        rubric["dimensions"]["D2"].pop("human_only", None)
+        rp.write_text(json.dumps(rubric, ensure_ascii=False, indent=2), encoding="utf-8")
+        run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "proposed_by": "unittest",
+            "scenario": {"id": cls.SID, "persona_anchor": "P-001", "task": "效率阈值机检",
+                         "expected_outcome": "12 步内、10 分钟内完成",
+                         "failure_modes": ["绕远路"], "acceptance_ref": "rubric-v1#D2",
+                         "status": "active", "task_axis": "T1",
+                         "thresholds": {"max_steps": 12, "max_elapsed_s": 600}}},
+            ensure_ascii=False))
+        for item in run("--project", TEST_PROJECT, "pending")[1]["pending"]:
+            run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
+
+    def _report(self, observed=None, total=4.8):
+        out = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-th")[1]
+        suite = out["suite_id"]
+        run("--project", TEST_PROJECT, "derive", "--suite", suite)
+        dm = f"DM-{suite}"
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        det = run("--project", TEST_PROJECT, "demand-detail", "--demand", dm)[1]
+        evals = []
+        for sc in det["demand"]["scenarios"]:
+            ev = {"scenario_id": sc["scenario_id"], "scores": {"D2": 5}, "total": total,
+                  "failure_levels": [], "summary": "阈值机检"}
+            if observed is not None and sc["scenario_id"] == self.SID:
+                ev["observed"] = observed
+            evals.append(ev)
+        rc, res, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                           "--actor", "eval-agent",
+                           "--evidence", json.dumps({"scenario_evals": evals},
+                                                    ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        rpt = json.loads((PDIR / "reports" / f"RPT-{dm}.json").read_text(encoding="utf-8"))
+        run("--project", TEST_PROJECT, "close-suite", "--suite", suite, "--note", "unit-th")
+        return rpt
+
+    def test_within_thresholds_passes(self):
+        rpt = self._report({"result": {"status": "ok", "text": "12 步内完成"},
+                            "steps": 5, "elapsed_s": 120})
+        self.assertTrue(rpt["machine_checks"][self.SID]["ok"], rpt["machine_checks"][self.SID])
+        self.assertEqual(rpt["machine_divergence"], [])
+
+    def test_over_budget_is_divergence(self):
+        rpt = self._report({"result": {"status": "ok", "text": "12 步内完成"},
+                            "steps": 13, "elapsed_s": 120})
+        self.assertFalse(rpt["machine_checks"][self.SID]["ok"])
+        self.assertEqual(rpt["machine_divergence"][0]["scope"], "dimension")
+
+    def test_propose_rejects_bad_thresholds(self):
+        base = {"op": "new_scenario", "proposed_by": "unittest",
+                "scenario": {"id": "SC-903", "persona_anchor": "P-001", "task": "坏阈值",
+                             "expected_outcome": "x", "failure_modes": ["y"],
+                             "acceptance_ref": "rubric-v1#D2", "status": "active"}}
+        for bad in ({"max_stepz": 3}, {"max_steps": True}, {"max_steps": "12"}):
+            sc = dict(base["scenario"])
+            sc["thresholds"] = bad
+            rc, out, err = run("--project", TEST_PROJECT, "propose",
+                               "--json", json.dumps({"op": "new_scenario",
+                                                     "scenario": sc}, ensure_ascii=False))
+            self.assertNotEqual(rc, 0, bad)
+            self.assertIn("VALIDATION", err, bad)
+
+
+class TestFrozenJudgeInputs(ForgeTestBase):
+    """判分输入随卷冻结：derive 时把 acceptance_ref + thresholds 写进需求卡，
+    report 用冻结值，改活库卡不得改变已派生的判分口径。"""
+
+    SID = "SC-904"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        run("--project", TEST_PROJECT, "init-rubric", "--version", "rubric-v1")
+        rp = PDIR / "rubrics" / "rubric-v1.json"
+        rubric = json.loads(rp.read_text(encoding="utf-8"))
+        rubric["dimensions"]["D2"]["asserts"] = [
+            {"kind": "field_lte", "path": "steps", "limit_path": "expect.max_steps"}]
+        rubric["dimensions"]["D2"].pop("human_only", None)
+        rp.write_text(json.dumps(rubric, ensure_ascii=False, indent=2), encoding="utf-8")
+        run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "proposed_by": "unittest",
+            "scenario": {"id": cls.SID, "persona_anchor": "P-001", "task": "冻结判分输入",
+                         "expected_outcome": "8 步内完成", "failure_modes": ["绕路"],
+                         "acceptance_ref": "rubric-v1#D2", "status": "active",
+                         "task_axis": "T1", "thresholds": {"max_steps": 8}}},
+            ensure_ascii=False))
+        for item in run("--project", TEST_PROJECT, "pending")[1]["pending"]:
+            run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
+
+    def _derive(self, tag):
+        suite = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", tag)[1]["suite_id"]
+        run("--project", TEST_PROJECT, "derive", "--suite", suite)
+        return suite, f"DM-{suite}"
+
+    def _report(self, dm, observed, total=4.8):
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        det = run("--project", TEST_PROJECT, "demand-detail", "--demand", dm)[1]
+        evals = [{"scenario_id": sc["scenario_id"], "scores": {"D2": 5}, "total": total,
+                  "failure_levels": [], "summary": "冻结输入",
+                  "observed": {"result": {"status": "ok", "text": "8 步内完成"},
+                               "steps": observed}} for sc in det["demand"]["scenarios"]]
+        rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                         "--actor", "eval-agent",
+                         "--evidence", json.dumps({"scenario_evals": evals}, ensure_ascii=False))
+        self.assertEqual(rc, 0, err)
+        return json.loads((PDIR / "reports" / f"RPT-{dm}.json").read_text(encoding="utf-8"))
+
+    def test_demand_freezes_thresholds_and_report_uses_them(self):
+        suite, dm = self._derive("unit-frozen")
+        card = json.loads((PDIR / "tasks" / f"{dm}.json").read_text(encoding="utf-8"))
+        row = [x for x in card["scenarios"] if x["scenario_id"] == self.SID][0]
+        self.assertEqual(row["thresholds"], {"max_steps": 8})
+        # 冻结后把活库阈值改严，已派生的判分口径不得跟着变
+        out = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "update_scenario", "scenario_id": self.SID,
+            "changes": {"thresholds": {"max_steps": 5}}}, ensure_ascii=False))[1]
+        run("--project", TEST_PROJECT, "approve", "--pr", out["pr_id"])
+        self.assertEqual(card_read(self.SID)["thresholds"], {"max_steps": 5})
+        rpt = self._report(dm, 6)
+        self.assertTrue(rpt["machine_checks"][self.SID]["ok"], rpt["machine_checks"][self.SID])
+        run("--project", TEST_PROJECT, "close-suite", "--suite", suite, "--note", "unit-frozen")
+
+    def test_legacy_demand_without_thresholds_falls_back_to_live(self):
+        """老需求卡没冻结 thresholds 时回落到活库卡（兼容，不因缺字段拒收）。"""
+        suite, dm = self._derive("unit-legacy")
+        path = PDIR / "tasks" / f"{dm}.json"
+        card = json.loads(path.read_text(encoding="utf-8"))
+        for row in card["scenarios"]:
+            row.pop("thresholds", None)
+        path.write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8")
+        rpt = self._report(dm, 6)
+        self.assertFalse(rpt["machine_checks"][self.SID]["ok"])   # 活库已是 5 步
+        run("--project", TEST_PROJECT, "close-suite", "--suite", suite, "--note", "unit-legacy")
+
+
+class TestRubricRetarget(ForgeTestBase):
+    """判据集升版后的引用迁移：只换 `旧#Dn` → `新#Dn`，走提案批准同一写入口。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for ver, frm in (("rubric-v1", None), ("rubric-v2", "rubric-v1")):
+            args = ["--project", TEST_PROJECT, "init-rubric", "--version", ver]
+            if frm:
+                args += ["--from", frm]
+            rc, _, err = run(*args)
+            assert rc == 0, err
+
+    def _mk(self, sid, ref):
+        rc, out, err = run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "proposed_by": "unittest",
+            "scenario": {"id": sid, "persona_anchor": "P-001", "task": "迁移演练",
+                         "expected_outcome": "引用迁到新版判据集", "failure_modes": ["引用没迁"],
+                         "acceptance_ref": ref, "status": "active", "task_axis": "T1"}},
+            ensure_ascii=False))
+        assert rc == 0, err
+        pr = [x["pr_id"] for x in run("--project", TEST_PROJECT, "pending")[1]["pending"]
+              if x.get("scenario_id") == sid][0]
+        rc, _, err = run("--project", TEST_PROJECT, "approve", "--pr", pr)
+        assert rc == 0, err
+
+    def test_dry_run_then_confirm(self):
+        self._mk("SC-031", "rubric-v1#D1")
+        rc, out, err = run("--project", TEST_PROJECT, "rubric-retarget",
+                           "--from", "rubric-v1", "--to", "rubric-v2")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out["dry_run"])
+        self.assertIn("SC-031", [c["scenario_id"] for c in out["changes"]])
+        self.assertEqual(card_read("SC-031")["acceptance_ref"], "rubric-v1#D1")
+        rc, out, err = run("--project", TEST_PROJECT, "rubric-retarget",
+                           "--from", "rubric-v1", "--to", "rubric-v2", "--confirm")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(out.get("dry_run", False))
+        self.assertEqual(card_read("SC-031")["acceptance_ref"], "rubric-v2#D1")
+        self.assertIn('"acceptance_ref": "rubric-v2#D1"', ledger_text())
+        self.assertIn("rubric-v2#D1", ledger_text())
+
+    def test_missing_dimension_rejected(self):
+        self._mk("SC-032", "rubric-v1#D1")
+        v2 = json.loads((PDIR / "rubrics" / "rubric-v2.json").read_text(encoding="utf-8"))
+        del v2["dimensions"]["D1"]
+        v2["version"] = "rubric-v3"
+        (PDIR / "rubrics" / "rubric-v3.json").write_text(
+            json.dumps(v2, ensure_ascii=False, indent=2), encoding="utf-8")
+        rc, out, err = run("--project", TEST_PROJECT, "rubric-retarget",
+                           "--from", "rubric-v1", "--to", "rubric-v3", "--confirm")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("D1", err)
+        self.assertEqual(card_read("SC-032")["acceptance_ref"], "rubric-v1#D1")
+
+
+class TestMachineInvariants(ForgeTestBase):
+    """基线不变量：判据集顶层 invariants 每份报告都跑，与场景引用哪个维度无关。"""
+
+    SID = "SC-021"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        rc, _, err = run("--project", TEST_PROJECT, "init-rubric", "--version", "rubric-v1")
+        assert rc == 0, err
+        rp = PDIR / "rubrics" / "rubric-v1.json"
+        rubric = json.loads(rp.read_text(encoding="utf-8"))
+        rubric["invariants"] = [
+            {"kind": "regex", "path": "result.text", "pattern": r"^\S[\s\S]{9,}$"},
+            {"kind": "field_equals", "path": "result.status", "value": "ok"},
+        ]
+        rp.write_text(json.dumps(rubric, ensure_ascii=False, indent=2), encoding="utf-8")
+        run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "proposed_by": "unittest",
+            "scenario": {"id": cls.SID, "persona_anchor": "P-001", "task": "不变量机检",
+                         "expected_outcome": "产出可读结果", "failure_modes": ["卡点"],
+                         "acceptance_ref": "rubric-v1#D1", "status": "active",
+                         "task_axis": "T1"}}, ensure_ascii=False))
+        for item in run("--project", TEST_PROJECT, "pending")[1]["pending"]:
+            run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
+
+    def _report(self, observed, total=4.8):
+        out = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-inv")[1]
+        sid = out["suite_id"]
+        run("--project", TEST_PROJECT, "derive", "--suite", sid)
+        dm = f"DM-{sid}"
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev")
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev")
+        det = run("--project", TEST_PROJECT, "demand-detail", "--demand", dm)[1]
+        evals = []
+        for s in det["demand"]["scenarios"]:
+            ev = {"scenario_id": s["scenario_id"], "scores": {"D1": 5}, "total": total,
+                  "failure_levels": [], "summary": "不变量"}
+            if s["scenario_id"] == self.SID:
+                ev["observed"] = observed
+            evals.append(ev)
+        rc, _, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                         "--evidence", json.dumps({"scenario_evals": evals},
+                                                  ensure_ascii=False))
+        run("--project", TEST_PROJECT, "close-suite", "--suite", sid)
+        if rc != 0:
+            return rc, None, err, None
+        return rc, json.loads((PDIR / "reports" / f"RPT-{dm}.json").read_text()), err, dm
+
+    def test_invariants_run_without_dimension_asserts(self):
+        """D1 没有维度断言，但基线不变量仍然跑——这正是加这条的目的。"""
+        rc, rpt, err, _ = self._report({"result": {"status": "ok",
+                                                   "text": "能列出影响面清单并验证"}})
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn(self.SID, rpt["machine_checks"])
+        self.assertTrue(rpt["machine_invariants"][self.SID]["ok"])
+        self.assertEqual(rpt["machine_invariant_summary"]["checked"], 1)
+        self.assertEqual(rpt["machine_invariant_summary"]["failed"], 0)
+
+    def test_invariant_failure_is_scoped_divergence(self):
+        rc, rpt, err, _ = self._report({"result": {"status": "ok", "text": "占位"}})
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(rpt["machine_invariants"][self.SID]["ok"])
+        self.assertEqual(rpt["machine_invariant_summary"]["failed"], 1)
+        self.assertEqual(len(rpt["machine_divergence"]), 1)
+        self.assertEqual(rpt["machine_divergence"][0]["scope"], "invariant")
+
+    def test_vacuous_invariants_rejected(self):
+        rp = PDIR / "rubrics" / "rubric-v1.json"
+        keep = rp.read_text(encoding="utf-8")
+        rubric = json.loads(keep)
+        rubric["invariants"] = [{"kind": "regex", "path": "result.text", "pattern": ".*"}]
+        rp.write_text(json.dumps(rubric, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            rc, rpt, err, _ = self._report({"result": {"status": "ok", "text": "任意内容"}})
+            self.assertNotEqual(rc, 0)
+            self.assertIn("恒真", err)
+        finally:
+            rp.write_text(keep, encoding="utf-8")
+
+
 def cleanup_test_project():
     run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
 

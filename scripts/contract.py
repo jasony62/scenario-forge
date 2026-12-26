@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.26.0"
+VERSION = "0.30.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -179,6 +179,10 @@ PROPOSAL_OPS = {
             "scenario.acceptance_ref": _s("判据引用 rubric-vX#Dn", example="rubric-v1#D1"),
             "scenario.status": _s("candidate/active 等，枚举见 enums.scenario_status"),
             "scenario.task_axis": _s("任务轴 id，如 T1", required=False),
+            "scenario.thresholds": _s("题面参数（不是判据）：max_steps / max_elapsed_s，"
+                                      "非负数值；report 机检时投影到 observed.expect.* 供 "
+                                      "field_lte 的 limit_path 取用", typ="object",
+                                      required=False, example={"max_steps": 12}),
         },
     },
     "append_failure_mode": {
@@ -210,6 +214,8 @@ PROPOSAL_OPS = {
             "changes.acceptance_ref": _s("判据引用", required=False),
             "changes.persona_anchor": _s("画像编号（改后可重挂网格）", required=False),
             "changes.task_axis": _s("任务轴 id", required=False),
+            "changes.thresholds": _s("题面阈值（max_steps / max_elapsed_s，非负数值）",
+                                     typ="object", required=False),
         },
     },
     "delete_scenario": {
@@ -282,7 +288,9 @@ REPORT_FIELD_DECLS = {
         "type": "object", "required": False,
         "desc": "逐场景机检结果映射 {scenario_id: {rubric_ref, status: "
                 "checked|no_observation, ok: bool|null, failed: [{assert, reason}]}}；"
-                "仅 acceptance_ref 指向带 asserts 维度的场景有键。",
+                "仅 acceptance_ref 指向带 asserts 维度的场景有键。场景卡声明 thresholds "
+                "时，机检前会把阈值投影到 observed.expect.*（深拷贝，不改原始观测）。"
+                "判分输入（acceptance_ref/thresholds）随需求卡派生冻结，report 不回读活库。",
         "missing": "旧报告可能缺失或为 null；场景键缺失表示该场景未声明可机检断言"
                    "（不是通过）；status=no_observation 时 ok=null。",
     },
@@ -294,10 +302,25 @@ REPORT_FIELD_DECLS = {
         "missing": "旧报告可能缺失或为 null；dims_with_asserts=0 时 pct=null；"
                    "无 observed 的场景计入 unobserved，不算 checked。",
     },
+    "machine_invariants": {
+        "type": "object", "required": False,
+        "desc": "基线不变量机检结果 {scenario_id: {rubric_ref: '<ver>#invariants', "
+                "status: checked|no_observation, ok: bool|null, failed: [...]}}；判据集顶层 "
+                "invariants 对每个给了 observed 的场景都跑，与 acceptance_ref 指向哪一维无关。",
+        "missing": "判据集未声明 invariants 或旧报告 → 缺失/null；键缺失表示该场景未参与基线机检"
+                   "（不是通过）。",
+    },
+    "machine_invariant_summary": {
+        "type": "object", "required": False,
+        "desc": "基线不变量汇总 {applicable, checked, failed, pct, unobserved}；"
+                "pct = checked / applicable × 100（applicable=0 时 null）。",
+        "missing": "判据集未声明 invariants 或旧报告 → 缺失/null。",
+    },
     "machine_divergence": {
         "type": "array", "required": False,
         "desc": "机器判不通过但人给总分已过 pass_rule.min_total 的分歧数组，元素为 "
-                "{scenario_id, rubric_ref, human_total, pass_line, machine_failed}。",
+                "{scenario_id, rubric_ref, scope: dimension|invariant, human_total, "
+                "pass_line, machine_failed}。",
         "missing": "旧报告可能缺失或为 null；空数组表示无分歧。",
     },
 }
@@ -313,8 +336,12 @@ RUBRIC_FIELD_DECLS = {
     "dimensions[].asserts": {
         "type": "array", "required": False,
         "desc": "维度级可执行断言数组（组内 AND；原子 kind：field_equals / contains / "
-                "regex / exit_code）；写入/运行期 validate 拒收空串 contains、非法正则、"
-                "未知 kind；regex 为 re.search 部分匹配语义，整串匹配须自带 ^...$ 锚点。",
+                "regex / exit_code / field_lte / field_gte）；写入/运行期 validate 拒收"
+                "空串 contains、非法正则、未知 kind、阈值写法冲突（value 与 limit_path "
+                "只能二选一、path 与 limit_path 相同即恒真）、非数值阈值；regex 为 "
+                "re.search 部分匹配语义，整串匹配须自带 ^...$ 锚点。field_lte/field_gte "
+                "的阈值可写死 value，或用 limit_path 从同一份观测取（如场景卡 thresholds "
+                "投影到 expect.max_steps）；值或阈值非数值即不通过。",
         "missing": "缺失或空数组=该维度声明为不机检（计入覆盖率缺口）；"
                    "运行期 report 判非法或恒真（is_vacuous）时以 VALIDATION 拒收。",
     },
@@ -1110,7 +1137,8 @@ ENDPOINTS = [
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"]},
     {"id": "report", "method": "POST", "path": "/api/report", "capability": "report",
      "summary": "评估回写（一卷一卡）：demand_id 对应卷级卡，evidence.scenario_evals 逐场景评分（须覆盖卡内全部场景），"
-                "带 observed 时按判据断言机检并写 machine_checks/machine_coverage/machine_divergence；"
+                "带 observed 时按判据断言机检并写 machine_checks/machine_coverage/machine_divergence，"
+                "另跑判据集顶层 invariants 写 machine_invariants/machine_invariant_summary；"
                 "归档卷级报告并自动流转 delivered→evaluated；逐场景记台账、逐场景 F1/F2 回流；scenario_id 为遗留路径仅挂台账",
      "params": {"body": {**Q_PROJECT,
                          "demand_id": {"type": "string", "required": False,
@@ -1129,7 +1157,8 @@ ENDPOINTS = [
                                               "载荷里的 actor/strategy_version 不生效"}}},
      "returns": ["ok", "demand", "report_id", "demand_status", "evaluated", "avg_total",
                  "failed_scenarios", "prd_for", "bench_ref", "strategy_version",
-                 "ledgered", "legacy_mode"],
+                 "ledgered", "legacy_mode", "machine_checks", "machine_coverage",
+                 "machine_invariants", "machine_invariant_summary", "machine_divergence"],
      "fields": REPORT_FIELD_DECLS,
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"],
      "note": "卷级报告顶层带可选 bench_ref / strategy_version 坐标（缺省 null，旧报告读取兼容）；"
