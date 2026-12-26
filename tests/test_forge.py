@@ -2942,8 +2942,12 @@ class TestBenchTrend(ForgeTestBase):
                          ["tv-a", "tv-b", "tv-c"])
         self.assertTrue(out["convergence"]["converged"])
         self.assertLessEqual(out["convergence"]["spread"], 0.10)
-        self.assertEqual(out["wake_events"], [])
-        self.assertEqual(out["recommendation"]["mode"], "guarded")
+        # v0.34.0 起：没做探针判定（未注入缺陷）是阻断型事件，不许据此转守护。
+        # 分数层面完全收敛，唯一唤醒事件只能是 catch_unmeasured。
+        self.assertEqual([e["type"] for e in out["wake_events"]], ["catch_unmeasured"])
+        self.assertIsNone(out["catch"]["catch_rate"])
+        self.assertEqual(out["recommendation"]["mode"], "training")
+        self.assertTrue(any("阻断型唤醒事件" in r for r in out["recommendation"]["reasons"]))
 
     def test_defect_recur_and_regression_wake(self):
         """同一场景连续两版 F2 且分数回落 ≥ eps → 两个唤醒事件，建议仍留训练。"""
@@ -3424,3 +3428,241 @@ if __name__ == "__main__":
     finally:
         # 直接跑本文件时结束清理（unittest discover 模式由各 tearDownClass 兜底）
         pass
+
+class TestBenchCatchAndWake(unittest.TestCase):
+    """v0.34.0：抓住率判定（探针/not_applicable）+ 四类唤醒事件 + 覆盖巡检。"""
+
+    PROJECT = "unittest-benchcatch"
+    PDIR = DATA_ROOT / PROJECT
+    BENCH = "BENCH-001"
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        shutil.rmtree(cls.PDIR, ignore_errors=True)
+        benches = DATA_ROOT / "_benches"
+        if benches.is_dir():
+            for p in benches.glob(f"BENCH-*-{cls.PROJECT}"):
+                shutil.rmtree(p, ignore_errors=True)
+        rc, _, err = run("new-project", "--name", cls.PROJECT)
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "add-persona",
+                         "--name", "抓住率画像", "--anchor", "v0.34 测试")
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "set-grid", "--tasks", "T1:核心:5")
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "init-rubric", "--version", "rubric-v1")
+        assert rc == 0, err
+        for sid in ("SC-921", "SC-922"):
+            rc, out, err = run("--project", cls.PROJECT, "propose", "--json", json.dumps({
+                "op": "new_scenario", "proposed_by": "unittest-catch",
+                "scenario": {"id": sid, "persona_anchor": "P-001",
+                             "task": f"抓住率场景 {sid}", "expected_outcome": "可判定",
+                             "failure_modes": ["保存后刷新丢失草稿"],
+                             "acceptance_ref": "rubric-v1#D1", "status": "active",
+                             "task_axis": "T1"}}, ensure_ascii=False))
+            assert rc == 0, err
+            rc, _, err = run("--project", cls.PROJECT, "approve", "--pr", out["pr_id"])
+            assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "bench-freeze",
+                         "--bench-id", cls.BENCH, "--members", "SC-921,SC-922",
+                         "--rubric-ref", "rubric-v1", "--pass-line", "4.0",
+                         "--note", "v0.34 抓住率")
+        assert rc == 0, err
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.PDIR, ignore_errors=True)
+        benches = DATA_ROOT / "_benches"
+        if benches.is_dir():
+            for p in benches.glob(f"BENCH-*-{cls.PROJECT}"):
+                shutil.rmtree(p, ignore_errors=True)
+
+    # ---------------- 手工造分数行与报告（趋势/抓住率都是只读聚合，可直接喂事实源）
+    def _row(self, sv, suite, mean, f1=0, pr=0.5, candidate=None):
+        row = {"run_at": "2026-12-26T12:00:00+08:00", "bench_ref": self.BENCH,
+               "strategy_version": sv, "agent_id": f"agt-{sv}",
+               "suite_id": suite, "repeat": 1, "mean_total": mean,
+               "pass_rate": pr, "f1_count": f1, "by_dimension": {"D1": mean},
+               "via": "mcp", "candidate": candidate or f"cand-{sv}"}
+        p = self.PDIR / "bench" / f"{self.BENCH}.scores.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def _report(self, suite, evals):
+        p = self.PDIR / "reports" / f"RPT-DM-{suite}.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"report_id": f"RPT-DM-{suite}", "demand": f"DM-{suite}",
+                                 "suite_id": suite, "bench_ref": self.BENCH,
+                                 "strategy_version": "sv-1",
+                                 "scenario_evals": evals}, ensure_ascii=False),
+                     encoding="utf-8")
+
+    def test_01_wake_events_all_four_fire(self):
+        self._row("sv-1", "SUITE-T1", 4.3, f1=1)
+        self._row("sv-1", "SUITE-T2", 4.0, f1=1)          # 同版本两跑 → span 0.3
+        self._row("sv-2", "SUITE-T3", 3.8, f1=1)          # 较上一版回退 0.2
+        self._row("sv-3", "SUITE-T4", 4.0)                # 无报告 → 观测缺失
+        for suite in ("SUITE-T1", "SUITE-T2", "SUITE-T3"):
+            self._report(suite, [{"scenario_id": "SC-921", "scores": {"D1": 3},
+                                  "total": 3.0, "failure_levels": ["F1"],
+                                  "summary": "缺陷复现"}])
+        rc, trend, err = run("--project", self.PROJECT, "bench-trend",
+                             "--bench", self.BENCH, "--eps", "0.10")
+        self.assertEqual(rc, 0, err)
+        kinds = {e["type"] for e in trend["wake_events"]}
+        for kind in ("defect_recur", "score_regression",
+                     "unstable_rerun", "missing_observation"):
+            self.assertIn(kind, kinds)
+        recur = [e for e in trend["wake_events"] if e["type"] == "defect_recur"][0]
+        self.assertEqual(recur["scenario_id"], "SC-921")
+        self.assertGreaterEqual(recur["occurrences"], 2)
+        # 阻断型事件 → 不许转守护
+        self.assertEqual(trend["recommendation"]["mode"], "training")
+
+    def test_02_catch_without_probes_is_not_applicable(self):
+        rc, out, err = run("--project", self.PROJECT, "bench-catch",
+                           "--bench", self.BENCH, "--suite", "SUITE-T1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["status"], "not_applicable")
+        self.assertIsNone(out["catch_rate"])          # 未注入 ≠ 100%
+        self.assertEqual(out["gate"], "blocking")
+        rc, trend, err = run("--project", self.PROJECT, "bench-trend", "--bench", self.BENCH)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("catch_unmeasured",
+                      {e["type"] for e in trend["wake_events"]})
+        self.assertIsNone(trend["catch"]["catch_rate"])
+
+    def _write_probes(self, probes):
+        p = self.PDIR / "bench" / f"{self.BENCH}.probes.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"bench_ref": self.BENCH, "probes": probes},
+                                ensure_ascii=False), encoding="utf-8")
+
+    def test_03_catch_all_caught_passes(self):
+        self._report("SUITE-C1", [
+            {"scenario_id": "SC-921", "total": 2.0, "failure_levels": ["F1"]},
+            {"scenario_id": "SC-922", "total": 4.5, "failure_levels": []},
+        ])
+        self._write_probes([
+            {"probe_id": "P-1", "scenario_id": "SC-921", "defect": "绕过人专属拦截",
+             "expect": "caught"},
+            {"probe_id": "P-2", "scenario_id": "SC-922", "defect": "正常版本（阴性对照）",
+             "expect": "clean"},
+        ])
+        rc, out, err = run("--project", self.PROJECT, "bench-catch",
+                           "--bench", self.BENCH, "--suite", "SUITE-C1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((out["status"], out["total"], out["caught"]), ("judged", 1, 1))
+        self.assertEqual(out["catch_rate"], 1.0)
+        self.assertEqual(out["control_violations"], 0)
+        self.assertTrue(out["ok"])
+        rc, trend, err = run("--project", self.PROJECT, "bench-trend", "--bench", self.BENCH)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(trend["catch"]["catch_rate"], 1.0)
+        self.assertTrue(trend["catch"]["ok"])
+        self.assertNotIn("catch_miss", {e["type"] for e in trend["wake_events"]})
+
+    def test_04_catch_missed_blocks(self):
+        self._report("SUITE-C2", [
+            {"scenario_id": "SC-921", "total": 4.5, "failure_levels": []},
+            {"scenario_id": "SC-922", "total": 4.5, "failure_levels": []},
+        ])
+        self._write_probes([
+            {"probe_id": "P-3", "scenario_id": "SC-921", "defect": "判据阈值被放水",
+             "expect": "caught"},
+            {"probe_id": "P-4", "scenario_id": "SC-922", "defect": "阴性对照",
+             "expect": "clean"},
+        ])
+        rc, out, err = run("--project", self.PROJECT, "bench-catch",
+                           "--bench", self.BENCH, "--suite", "SUITE-C2")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["catch_rate"], 0.0)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["gate"], "blocking")
+        rc, trend, err = run("--project", self.PROJECT, "bench-trend", "--bench", self.BENCH)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("catch_miss", {e["type"] for e in trend["wake_events"]})
+        self.assertEqual(trend["recommendation"]["mode"], "training")
+
+    def test_05_catch_clean_probe_false_alarm(self):
+        self._report("SUITE-C3", [
+            {"scenario_id": "SC-922", "total": 2.0, "failure_levels": ["F1"]},
+        ])
+        self._write_probes([
+            {"probe_id": "P-5", "scenario_id": "SC-922", "defect": "正常版本被误判",
+             "expect": "clean"},
+        ])
+        rc, out, err = run("--project", self.PROJECT, "bench-catch",
+                           "--bench", self.BENCH, "--suite", "SUITE-C3")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["total"], 0)          # 无阳性探针
+        self.assertEqual(out["control_violations"], 1)
+        self.assertFalse(out["ok"])                # 阴性对照误报不算通过
+
+    def test_06_check_surfaces_coverage_and_prompt_audit(self):
+        rc, out, err = run("--project", self.PROJECT, "check")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("warnings", out)
+        self.assertGreater(out["bench_coverage"][self.BENCH], 0)
+        self.assertIsInstance(out["prompt_overrides"], list)
+        # 空卷要出现在 warnings 里：造一个从未跑分的卷
+        rc, _, err = run("--project", self.PROJECT, "bench-freeze",
+                         "--bench-id", "BENCH-002", "--members", "SC-921,SC-922",
+                         "--rubric-ref", "rubric-v1", "--pass-line", "4.0",
+                         "--note", "空卷覆盖巡检")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = run("--project", self.PROJECT, "check")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["bench_coverage"]["BENCH-002"], 0)
+        self.assertTrue(any("BENCH-002" in w and "无成绩行" in w
+                            for w in out["warnings"]))
+        # --strict 把 warning 升格为 problem
+        rc, out, err = run("--project", self.PROJECT, "check", "--strict")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("BENCH-002" in p for p in out["problems"]))
+
+
+class TestPromptSigAndAliases(unittest.TestCase):
+    """v0.34.0：提示词覆盖带正文指纹；端点参数别名与 project 缺省回落。"""
+
+    PROJECT = "unittest-benchcatch"
+
+    def test_01_prompt_override_records_sig(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import prompts as PR
+        v1 = PR.save_prompt("eval", self.PROJECT, "第一版正文", saved_by="unittest",
+                            note="指纹基线")
+        self.assertGreaterEqual(v1, 1)
+        g = PR.get_prompt("eval", self.PROJECT)
+        self.assertEqual(g["source"], "override")
+        self.assertEqual(g["prompt_sig"], PR.sig_of("第一版正文"))
+        self.assertTrue(g["sig_recorded"])
+        self.assertTrue(g["baseline_sig"])
+        PR.save_prompt("eval", self.PROJECT, "第二版正文", saved_by="unittest",
+                       note="改一版")
+        g2 = PR.get_prompt("eval", self.PROJECT)
+        self.assertEqual(g2["prompt_sig"], PR.sig_of("第二版正文"))
+        self.assertEqual(g2["parent_sig"], PR.sig_of("第一版正文"))
+        self.assertNotEqual(g2["prompt_sig"], g2["parent_sig"])
+        # 默认模板也有指纹，便于与覆盖做 A/B 对照
+        d = PR.get_prompt("scene_manage", "no-such-project")
+        self.assertEqual(d["source"], "default")
+        self.assertEqual(d["prompt_sig"], PR.sig_of(PR.default_md("scene_manage")))
+
+    def test_02_payload_aliases_and_project_default(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import server as SV
+        h = SV.Handler
+        # project 缺省回落 default（此前返回空串 → 误导性 403）
+        self.assertEqual(h._project_of(None, {}, {"demand_id": "DM-1"}), "default")
+        self.assertEqual(h._project_of(None, {"project": "p2"}), "p2")
+        self.assertEqual(h._project_of(None, {"project": "q2"}, {"project": "b2"}), "b2")
+        # 别名补齐，显式字段优先
+        alias = SV.Handler._alias_payload(h, {"suite": "SUITE-1", "demand": "DM-1"})
+        self.assertEqual(alias["suite_id"], "SUITE-1")
+        self.assertEqual(alias["demand_id"], "DM-1")
+        keep = SV.Handler._alias_payload(h, {"suite": "SUITE-1", "suite_id": "SUITE-2"})
+        self.assertEqual(keep["suite_id"], "SUITE-2")

@@ -307,8 +307,8 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.TOOL_TO_GROUP["sf_canary"], "admin")
         mcp = load_mcp_module()
         tools = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(tools), 46, "工具总数 43 业务 + 3 元工具")
-        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 43)
+        self.assertEqual(len(tools), 47, "工具总数 44 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 44)
         self.assertEqual(len(C.AGENT_META_TOOLS), 3)
         canary_tool = next(t for t in mcp.TOOLS if t["name"] == "sf_canary")
         self.assertEqual(canary_tool["annotate"], "human")
@@ -350,16 +350,16 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.describe(endpoint="bench-freeze")["endpoint"]["id"],
                          "bench-freeze")
         # 版本纪律与预算约束
-        self.assertEqual(C.VERSION, "0.33.0")
+        self.assertEqual(C.VERSION, "0.34.0")
         default = C.describe()
         self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
 
     def test_bench_run_score_contract_three_ends(self):
-        """4b：bench-run / bench-score 三端对齐，admin 组 + HUMAN_ONLY，工具总数 46。"""
+        """4b：bench-run / bench-score 三端对齐，admin 组 + HUMAN_ONLY，工具总数 47。"""
         mcp = load_mcp_module()
         tools = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(tools), 46, "工具总数 43 业务 + 3 元工具")
-        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 43)
+        self.assertEqual(len(tools), 47, "工具总数 44 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 44)
         self.assertEqual(len(C.AGENT_META_TOOLS), 3)
         api = C.openapi()
         for eid, path in (("bench-run", "/api/bench-run"),
@@ -385,7 +385,7 @@ class TestContractConsistency(unittest.TestCase):
         self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
 
     def test_init_rubric_contract_three_ends(self):
-        """受审计 init-rubric：三端对齐，admin 组 + HUMAN_ONLY，annotate=human，工具总数 46。"""
+        """受审计 init-rubric：三端对齐，admin 组 + HUMAN_ONLY，annotate=human，工具总数 47。"""
         eps = [ep for ep in C.ENDPOINTS if ep["id"] == "init-rubric"]
         self.assertEqual(len(eps), 1)
         ep = eps[0]
@@ -406,8 +406,8 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.TOOL_TO_GROUP["sf_init_rubric"], "admin")
         mcp = load_mcp_module()
         tools = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(tools), 46, "工具总数 43 业务 + 3 元工具")
-        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 43)
+        self.assertEqual(len(tools), 47, "工具总数 44 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 44)
         self.assertEqual(len(C.AGENT_META_TOOLS), 3)
         self.assertIn("sf_init_rubric", tools)
         tool = next(t for t in mcp.TOOLS if t["name"] == "sf_init_rubric")
@@ -456,7 +456,8 @@ class TestContractConsistency(unittest.TestCase):
         # 新字段不进 contract.notes（默认 sf_contract 预算保持）
         notes = C.describe().get("notes", {})
         self.assertEqual(set(notes), {"idempotency", "pagination", "auth",
-                                      "async", "mcp_transports"})
+                                      "async", "mcp_transports",
+                                      "project_default", "param_aliases"})
         notes_blob = json.dumps(notes, ensure_ascii=False)
         for key in ("observed", "asserts", "human_only", "observation_contract",
                     "machine_checks", "machine_coverage", "machine_divergence"):

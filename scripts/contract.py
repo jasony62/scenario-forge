@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.33.0"
+VERSION = "0.34.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -415,6 +415,7 @@ CAPABILITIES = [
     ("bench-freeze", "bench-freeze", "POST /api/bench-freeze", "sf_bench_freeze"),
     ("bench-run", "bench-run", "POST /api/bench-run", "sf_bench_run"),
     ("bench-score", "bench-score", "POST /api/bench-score", "sf_bench_score"),
+    ("bench-catch", "bench-catch", "POST /api/bench-catch", "sf_bench_catch"),
     ("list", "list", "GET /api/scenarios", "sf_list_scenarios"),
     ("scenario-detail", "scenario-detail", "GET /api/scenario-detail", "sf_scenario_detail"),
     ("personas", "personas", "GET /api/personas", "sf_personas"),
@@ -469,7 +470,7 @@ TOOL_GROUPS = {
     ],
     "suite": ["sf_build_suite", "sf_custom_suite", "sf_close_suite"],
     "demand": ["sf_derive", "sf_demand_status"],
-    "eval": ["sf_report"],
+    "eval": ["sf_report", "sf_bench_catch"],
     # admin 组永不对智能体开放（人专属；含 sf_delete_demand/sf_delete_persona 删库类）
     "admin": [
         "sf_new_project", "sf_rename_project", "sf_delete_project",
@@ -1165,6 +1166,31 @@ ENDPOINTS = [
      "returns": ["ok", "suite_id", "members", "build_mode", "non_active", "ledger_event",
                  "fingerprint"],
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"]},
+    {"id": "bench-catch", "method": "POST", "path": "/api/bench-catch",
+     "capability": "bench-catch",
+     "summary": "考卷抓住率判定：按探针清单看注入的缺陷是否被对应场景卡判失败，"
+                "追加 BENCH-xxx.catch.jsonl；无探针清单时 status=not_applicable"
+                "（未注入 ≠ 100% 抓住），并被 bench-trend 记为阻断型事件",
+     "params": {"body": {**Q_PROJECT,
+                         "bench": {"type": "string", "required": True,
+                                   "desc": "标尺卷编号，如 BENCH-006（也接受 bench_id）"},
+                         "bench_id": {"type": "string", "required": False,
+                                      "desc": "bench 的别名"},
+                         "suite": {"type": "string", "required": True,
+                                   "desc": "场景集编号 SUITE-xxxx（也接受 suite_id）"},
+                         "suite_id": {"type": "string", "required": False,
+                                      "desc": "suite 的别名"},
+                         "probes": {"type": "string", "required": False,
+                                    "desc": "探针清单路径（缺省 bench/<卷>.probes.json）"}}},
+     "returns": ["ok", "project", "bench_id", "bench_ref", "suite_id",
+                 "snapshot_project", "members_hash", "report", "probes_file",
+                 "status", "total", "caught", "catch_rate", "control_violations",
+                 "gate", "probes", "catch_file", "reason", "note"],
+     "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION"],
+     "note": "系统不内置执行者：注入缺陷版本由外置执行者在独立工作区造好，探针清单声明"
+             "'哪个缺陷应由哪张卡抓住'。判定口径取并集（F1/F2、observed.result.status=fail|blocked、"
+             "total < pass_line）。阴性探针 expect=clean 用于发现'整卷乱判失败'。"
+             "catch_rate 必须 1.0 且阴性探针无误报才算通过；未通过或未测一律阻断转守护。"},
     {"id": "report", "method": "POST", "path": "/api/report", "capability": "report",
      "summary": "评估回写（一卷一卡）：demand_id 对应卷级卡，evidence.scenario_evals 逐场景评分（须覆盖卡内全部场景），"
                 "带 observed 时按判据断言机检并写 machine_checks/machine_coverage/machine_divergence，"
@@ -1454,6 +1480,10 @@ def describe(section=None, endpoint=None):
                      "智能体用 Bearer/X-SF-Agent-Token sfk_…（按项目×能力组授权），人专属操作 403 HUMAN_ONLY",
             "async": "不提供异步任务接口：本地回环 + 单项目数据量小；单次超时 "
                      "HTTP 30s / MCP 60s，超时返回 TIMEOUT，建议拆分批量操作",
+            "project_default": "请求体或查询串不带 project 时回落 default；智能体令牌若未授权 default，"
+                               "会得到 403 FORBIDDEN_SCOPE（details.allowed 列出已授权项目、details.hint 说明如何补 project）",
+            "param_aliases": "兼容简写：suite→suite_id、demand→demand_id、scenario→scenario_id、"
+                             "bench→bench_ref、status→to；显式规范字段优先。契约与报错一律用规范名",
             "mcp_transports": "两种：stdio（scripts/mcp-server.py，本机子进程）与 "
                              "Streamable HTTP（POST /mcp，远程/容器/多机）；两者工具表与 scope 口径相同",
         },

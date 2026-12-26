@@ -50,6 +50,7 @@ import policy as P  # noqa: E402  项目级审批策略（assisted 模式的自�
 import bundle as B  # noqa: E402  项目包导入导出（.sfproj.json）
 import clock  # noqa: E402  当前时间单点（SF_NOW 可冻结）
 import assertion as AS  # noqa: E402  判据可执行断言（零依赖小 DSL）
+import prompts as PR  # noqa: E402  角色提示词（覆盖与正文指纹，巡检用）
 
 ROOT = paths.ROOT
 PROJECTS_DIR = paths.projects_dir()
@@ -4424,6 +4425,144 @@ def _bench_version_series(proj, bench_id):
     return series
 
 
+def _bench_catch_file(proj, bench_id):
+    return paths.project_bench_dir(proj.name) / f"{bench_id}.catch.jsonl"
+
+
+def _bench_probes_file(proj, bench_id):
+    return paths.project_bench_dir(proj.name) / f"{bench_id}.probes.json"
+
+
+def _load_catch_rows(proj, bench_id):
+    return _load_bench_score_rows(_bench_catch_file(proj, bench_id))
+
+
+def _probe_caught(ev, pass_line, forbidden):
+    """判某张卡是否"抓住"了注进样本的缺陷。
+
+    抓住 = 该卡被判失败或阻断：有 F1/F2 失败等级、观测状态为 fail/blocked，
+    或总分低于 pass_line。三者任一即算抓住（判据口径不唯一，取并集保守判"抓住"）。
+    """
+    levels = set(ev.get("failure_levels") or [])
+    if levels & set(forbidden):
+        return True, "failure_levels=" + ",".join(sorted(levels & set(forbidden)))
+    obs = (ev.get("observed") or {}).get("result") or {}
+    status = str(obs.get("status") or "").strip().lower()
+    if status in ("fail", "failed", "blocked"):
+        return True, f"observed.result.status={status}"
+    total = ev.get("total")
+    if isinstance(total, (int, float)) and isinstance(pass_line, (int, float)) \
+            and total < pass_line:
+        return True, f"total {total} < pass_line {pass_line}"
+    return False, "未判失败（未抓住）"
+
+
+def cmd_bench_catch(proj, args):
+    """按探针清单判定考卷抓住率：注入缺陷被对应卡抓住的比例。
+
+    只读报告 + 追加 BENCH-xxx.catch.jsonl，不改分数、不改标尺卷、不写活库。
+    探针清单 `bench/<卷>.probes.json`：{"probes":[{probe_id,scenario_id,defect,
+    expect:"caught"|"clean"}]}——"caught" 指注入缺陷必须被该卡判失败（阳性探针），
+    "clean" 指该卡不得误判失败（阴性对照）。无清单时如实返回 not_applicable，
+    绝不把"没注入"当成"100% 抓住"。
+    """
+    raw_bench = getattr(args, "bench", "") or getattr(args, "bench_id", "") or ""
+    suite_id = str(getattr(args, "suite", "") or getattr(args, "suite_id", "") or "").strip()
+    missing = []
+    if not str(raw_bench).strip():
+        missing.append("bench")
+    if not suite_id:
+        missing.append("suite")
+    if missing:
+        die(f"bench-catch 需要 {missing}", "MISSING_FIELD", {"missing": missing})
+    bench_id, manifest, manifest_file = _load_bench_manifest(proj, raw_bench)
+    snapshot, snapshot_project, _actual_hash = _bench_snapshot_verify(bench_id, manifest)
+    pass_line = manifest.get("pass_line")
+    forbidden = _bench_forbidden_levels(snapshot, manifest)
+
+    probes_file = Path(getattr(args, "probes", "") or "") if getattr(args, "probes", "") \
+        else _bench_probes_file(proj, bench_id)
+    probes = []
+    if probes_file.is_file():
+        try:
+            raw = load_json(probes_file)
+        except (OSError, json.JSONDecodeError) as e:
+            die(f"探针清单损坏：{e}", "VALIDATION", {"probes": str(probes_file)})
+        probes = raw.get("probes") if isinstance(raw, dict) else raw
+        if not isinstance(probes, list):
+            die("探针清单 probes 须为数组", "VALIDATION", {"probes": str(probes_file)})
+    if not probes:
+        out = {"ok": True, "project": proj.name, "bench_id": bench_id, "suite_id": suite_id,
+               "probes_file": str(probes_file), "status": "not_applicable",
+               "catch_rate": None, "caught": 0, "total": 0, "control_violations": 0,
+               "reason": "无探针清单（尚未注入缺陷版本），抓住率不可判——不等于 100%",
+               "gate": "blocking", "note": "补齐 bench/<卷>.probes.json 后再判；"
+                                           "未注入时不许据此宣称考卷有效"}
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return None
+
+    report = _find_report_for_suite(proj, suite_id)
+    if report is None:
+        die(f"场景集 {suite_id} 对应报告不存在（先 derive 并 report）", "NOT_FOUND",
+            {"suite": suite_id})
+    evals = {str(e.get("scenario_id")): e for e in (report.get("scenario_evals") or [])
+             if isinstance(e, dict)}
+    details, caught, positives, control_violations = [], 0, 0, 0
+    for pr in probes:
+        if not isinstance(pr, dict):
+            die("探针条目须为对象", "VALIDATION", {"probe": pr})
+        sid = str(pr.get("scenario_id") or "").strip()
+        expect = str(pr.get("expect") or "caught").strip().lower()
+        if expect not in ("caught", "clean"):
+            die("探针 expect 只能是 caught/clean", "VALIDATION", {"probe_id": pr.get("probe_id")})
+        ev = evals.get(sid)
+        if ev is None:
+            details.append({"probe_id": pr.get("probe_id"), "scenario_id": sid,
+                            "expect": expect, "verdict": "missing_observation",
+                            "basis": "报告里没有该卡的评测条目，无法判定"})
+            if expect == "caught":
+                positives += 1
+            continue
+        hit, basis = _probe_caught(ev, pass_line, forbidden)
+        if expect == "caught":
+            positives += 1
+            ok = hit
+            caught += 1 if ok else 0
+        else:
+            ok = not hit
+            control_violations += 0 if ok else 1
+        details.append({"probe_id": pr.get("probe_id"), "scenario_id": sid,
+                        "defect": pr.get("defect"), "expect": expect,
+                        "verdict": "caught" if (expect == "caught" and ok)
+                                   else ("clean" if (expect == "clean" and ok)
+                                         else ("missed" if expect == "caught" else "false_alarm")),
+                        "basis": basis})
+    total = positives
+    catch_rate = round(caught / total, 4) if total else None
+    ok_all = (control_violations == 0) and (total > 0) and caught == total
+    row = {"run_at": now_iso(), "bench_ref": bench_id, "suite_id": suite_id,
+           "probes_hash": "sha256:" + hashlib.sha256(
+               json.dumps(probes, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12],
+           "total": total, "caught": caught, "catch_rate": catch_rate,
+           "control_violations": control_violations, "ok": ok_all, "via": "cli"}
+    target = _bench_catch_file(proj, bench_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print(json.dumps({"ok": ok_all, "project": proj.name, "bench_id": bench_id,
+                      "bench_ref": bench_id, "suite_id": suite_id,
+                      "report": f"RPT-DM-{suite_id}", "probes_file": str(probes_file),
+                      "snapshot_project": snapshot_project, "members_hash": manifest.get("members_hash"),
+                      "status": "judged", "total": total, "caught": caught,
+                      "catch_rate": catch_rate, "control_violations": control_violations,
+                      "gate": "pass" if ok_all else "blocking",
+                      "probes": details, "catch_file": str(target),
+                      "note": "抓住率非 1.0 或阴性探针误报时阻断转守护；系统不内置执行者，"
+                              "注入版本由外置执行者提供"},
+                     ensure_ascii=False, indent=2))
+    return None
+
+
 def cmd_bench_trend(proj, args):
     """标尺卷跨版本趋势：收敛判定 + 唤醒事件 + 是否该从训练转守护。
 
@@ -4480,6 +4619,27 @@ def cmd_bench_trend(proj, args):
         vals = [s["mean_total"] for s in tail]
         spread = round(max(vals) - min(vals), 2)
         converged = spread <= eps and sum(s["f1_count"] for s in tail) == 0
+    # ⑤ 抓住率：最近一次探针判定未通过（或从未注入探针）
+    catch_rows = _load_catch_rows(proj, bench_id)
+    last_catch = catch_rows[-1] if catch_rows else None
+    catch = {"records": len(catch_rows), "catch_rate": None, "ok": None,
+             "suite_id": None, "control_violations": None, "run_at": None}
+    if last_catch:
+        catch.update({"catch_rate": last_catch.get("catch_rate"),
+                      "ok": last_catch.get("ok"),
+                      "suite_id": last_catch.get("suite_id"),
+                      "control_violations": last_catch.get("control_violations"),
+                      "run_at": last_catch.get("run_at")})
+        if last_catch.get("ok") is not True:
+            wake_events.append({"type": "catch_miss",
+                                "catch_rate": last_catch.get("catch_rate"),
+                                "control_violations": last_catch.get("control_violations"),
+                                "suite_id": last_catch.get("suite_id"),
+                                "basis": "注入缺陷未被考卷全部抓住（或阴性探针误报）"})
+    else:
+        wake_events.append({"type": "catch_unmeasured",
+                            "basis": "从未做探针判定（未注入缺陷版本），抓住率不可判"})
+
     gate_file = paths.project_bench_dir(proj.name) / f"{bench_id}.gate.json"
     gate = None
     if gate_file.is_file():
@@ -4487,7 +4647,9 @@ def cmd_bench_trend(proj, args):
             gate = load_json(gate_file)
         except (OSError, json.JSONDecodeError):
             gate = None
-    blocking = [e for e in wake_events if e["type"] in ("defect_recur", "score_regression")]
+    blocking = [e for e in wake_events
+                if e["type"] in ("defect_recur", "score_regression",
+                                 "catch_miss", "catch_unmeasured")]
     mode = "guarded" if (converged and not blocking) else "training"
     reasons = []
     if len(tail) < window:
@@ -4498,7 +4660,8 @@ def cmd_bench_trend(proj, args):
         if sum(s["f1_count"] for s in tail) > 0:
             reasons.append("窗口内仍有 F1（阻断级缺陷），不许转守护")
     if blocking:
-        reasons.append(f"存在 {len(blocking)} 个阻断型唤醒事件（缺陷复发/分数回退）")
+        reasons.append(f"存在 {len(blocking)} 个阻断型唤醒事件"
+                       "（缺陷复发/分数回退/抓住率未达标或未测）")
     print(json.dumps({
         "ok": True, "project": proj.name, "bench_id": bench_id,
         "bench_ref": bench_id, "manifest_file": str(manifest_file),
@@ -4512,6 +4675,7 @@ def cmd_bench_trend(proj, args):
                         "window_versions": [s["strategy_version"] for s in tail],
                         "f1_in_window": sum(s["f1_count"] for s in tail)},
         "wake_events": wake_events,
+        "catch": catch,
         "gate": gate,
         "gate_alignment": (None if gate is None else {
             "decided": gate.get("mode"),
@@ -4566,8 +4730,42 @@ def cmd_check(proj, _args):
         card = load_json(p)
         if card.get("suite_id") not in suite_ids:
             problems.append(f"需求卡 {card['demand_id']} 引用不存在的场景集 {card.get('suite_id')}")
+    # ⑥ 标尺卷成绩覆盖：空卷等于没有计量（卷存在但从未跑分）
+    bench_coverage, warnings = {}, []
+    for p in sorted(paths.project_bench_dir(proj.name).glob("BENCH-*.json")):
+        if p.name.endswith((".scores.jsonl", ".gate.json", ".catch.jsonl", ".probes.json")):
+            continue
+        bid = p.stem
+        rows = _load_bench_score_rows(paths.bench_scores_file(proj.name, bid))
+        bench_coverage[bid] = len(rows)
+        if not rows:
+            warnings.append(f"标尺卷 {bid} 无成绩行（0 行）：考卷存在但未被任何版本跑过，"
+                            "bench-trend 无法据此判收敛")
+    # ⑦ 提示词覆盖必须带正文指纹（否则改了什么、A/B 对应哪版都对不上）
+    prompt_overrides = []
+    try:
+        self_store = PR._load_store()
+        for role, rs in sorted((self_store.get("roles") or {}).items()):
+            for pname, ov in sorted((rs.get("overrides") or {}).items()):
+                entry = {"role": role, "project": pname,
+                         "version": ov.get("version"),
+                         "prompt_sig": ov.get("prompt_sig"),
+                         "sig_recorded": bool(ov.get("prompt_sig")),
+                         "note": ov.get("note") or ""}
+                prompt_overrides.append(entry)
+                if not ov.get("prompt_sig"):
+                    warnings.append(f"提示词覆盖 {role}@{pname} v{ov.get('version')} 无正文指纹："
+                                    "无法与运行事件 prompt_sig 对照，建议重存一次以补指纹")
+    except Exception as e:  # 提示词库损坏不该让巡检整体失败
+        warnings.append(f"提示词库读取失败：{e}")
+    strict = bool(getattr(_args, "strict", False))
+    if strict:
+        problems = problems + warnings
     ok = not problems
     print(json.dumps({"project": proj.name, "ok": ok, "problems": problems,
+                      "warnings": warnings,
+                      "bench_coverage": bench_coverage,
+                      "prompt_overrides": prompt_overrides,
                       "checked": {"scenarios": len(sids_on_disk),
                                   "grid_cells": len(grid.get("cells", {})),
                                   "suites": len(suite_ids),
@@ -5160,7 +5358,19 @@ def main():
     p.add_argument("--eps", default="0.10", help="收敛容差（默认 0.10，与方差门同阈值）")
     p.set_defaults(func=cmd_bench_trend)
 
-    p = sub.add_parser("check", help="数据一致性巡检（孤儿引用/网格一致/id 复用")
+    p = sub.add_parser("bench-catch",
+                       help="考卷抓住率判定：注入缺陷被对应卡抓住的比例（只读报告，追加 catch.jsonl）")
+    p.add_argument("--bench", "--bench-id", dest="bench", default="",
+                   help="标尺卷编号（如 BENCH-001）")
+    p.add_argument("--suite", "--suite-id", dest="suite", default="",
+                   help="场景集编号 SUITE-xxxx（取该集报告的评测条目判定）")
+    p.add_argument("--probes", default="",
+                   help="探针清单路径（缺省 bench/<卷>.probes.json）")
+    p.set_defaults(func=cmd_bench_catch)
+
+    p = sub.add_parser("check", help="数据一致性巡检（孤儿引用/网格一致/id 复用 + 成绩覆盖/提示词指纹）")
+    p.add_argument("--strict", action="store_true",
+                   help="把 warnings（空卷/无指纹覆盖）升格为 problems，进程以非零退出")
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("propose", help="新建提案写入 pending/")

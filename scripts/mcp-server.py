@@ -174,6 +174,19 @@ def _bench_score_cli(kw):
     return args
 
 
+def _bench_catch_body(kw):
+    body = {"project": _pj(kw)}
+    bench = kw.get("bench") or kw.get("bench_id")
+    if bench:
+        body["bench"] = str(bench)
+    suite = kw.get("suite") or kw.get("suite_id")
+    if suite:
+        body["suite"] = str(suite)
+    if kw.get("probes"):
+        body["probes"] = str(kw["probes"])
+    return None, body
+
+
 def _bench_score_body(kw):
     body = {"project": _pj(kw)}
     bench = kw.get("bench") or kw.get("bench_id")
@@ -813,6 +826,30 @@ TOOLS = [
         "args": _bench_score_cli,
     },
     {
+        "name": "sf_bench_catch",
+        "description": "考卷抓住率判定（评估侧自检，非人专属）：按 bench/<卷>.probes.json 探针清单，"
+                       "看注入的缺陷是否被对应场景卡判失败，追加 BENCH-xxx.catch.jsonl。"
+                       "探针 expect=caught 是阳性（必须判失败），expect=clean 是阴性对照（不得误报）。"
+                       "判定取并集：failure_levels 命中 F1/F2、observed.result.status 为 fail/blocked、"
+                       "或 total < pass_line。无清单时 status=not_applicable、catch_rate=null"
+                       "（未注入 ≠ 100% 抓住）。catch_rate 必须 1.0 且无误报才 ok=true；"
+                       "bench-trend 会把未通过/未测记为阻断型唤醒事件，不许据此转守护。"
+                       "返回 {ok,status,total,caught,catch_rate,control_violations,gate,probes,catch_file}。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "活项目名，缺省 default"),
+            "bench": _p("bench", "标尺卷编号（如 BENCH-006；bench_id 为别名）"),
+            "bench_id": _p("bench_id", "bench 的别名"),
+            "suite": _p("suite", "场景集编号 SUITE-xxxx（suite_id 为别名）"),
+            "suite_id": _p("suite_id", "suite 的别名"),
+            "probes": _p("probes", "探针清单路径（缺省 bench/<卷>.probes.json）"),
+        }, "required": ["bench", "suite"]},
+        "annotate": "write",
+        "args": lambda kw: ["--project", kw.get("project") or "default", "bench-catch",
+                            "--bench", str(kw.get("bench") or kw.get("bench_id") or ""),
+                            "--suite", str(kw.get("suite") or kw.get("suite_id") or "")]
+                           + (["--probes", kw["probes"]] if kw.get("probes") else []),
+    },
+    {
         "name": "sf_update_persona",
         "description": "改画像：名称/锚点/负面属性任选其一。改名时自动迁移网格 persona_axis "
                        "与 cells 键（场景卡不受影响，锚定的是 P 编号）。"
@@ -1013,6 +1050,7 @@ TOOL_HTTP = {
     "sf_bench_freeze": ("POST", "/api/bench-freeze", _bench_freeze_body),
     "sf_bench_run": ("POST", "/api/bench-run", _bench_run_body),
     "sf_bench_score": ("POST", "/api/bench-score", _bench_score_body),
+    "sf_bench_catch": ("POST", "/api/bench-catch", _bench_catch_body),
 }
 
 

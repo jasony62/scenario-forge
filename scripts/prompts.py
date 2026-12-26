@@ -12,6 +12,7 @@ projects/_agent_prompts.json（history 保留最近 10 版）。
 未知变量原样保留并在响应 warnings 提示。
 """
 
+import hashlib
 import json
 import re
 import sys
@@ -26,6 +27,15 @@ ROOT = paths.ROOT
 PROMPTS_FILE = paths.projects_dir() / "_agent_prompts.json"
 MAX_MD_BYTES = 20 * 1024
 HISTORY_KEEP = 10
+
+
+def sig_of(md):
+    """正文指纹（sha256 前 12 位，与执行事件 prompt_sig 同口径）。
+
+    用途：版本号不变而正文被改，也能凭指纹发现；覆盖记录必须带指纹，
+    否则无法把"改了什么"与"做了什么版本的 A/B"对上。
+    """
+    return hashlib.sha256((md or "").encode("utf-8")).hexdigest()[:12]
 
 def resolve(role):
     """旧角色名（如 dev）解析为现用角色名。"""
@@ -53,7 +63,10 @@ sf_init_rubric、sf_bench_freeze、sf_bench_run、sf_bench_score、sf_canary。
 1. 首次接入先调用 sf_contract（默认给枚举/状态机/错误码与目录，别一次读全量）
    与 sf_enums，不要凭记忆猜字段结构；需要具体端点时用 endpoint=<id> 单取。
    查询参数固定：project / scenario / demand / suite / bench / endpoint / section / limit / offset，
-   写错会得到 400 VALIDATION。
+   写错会得到 400 VALIDATION。写端点一律用契约里的规范字段名（suite_id / demand_id / scenario_id /
+   bench_ref），简写（suite / demand / scenario / bench）虽被兼容映射，但契约报错以规范名为准。
+   请求体与查询串都可带 project；缺省回落 `default`——只授权了别的项目时会被 403，
+   此时按 details.allowed 显式补 project，而不是换端点重试。
 2. 调用 sf_whoami 确认身份与权限。
 3. 调用 sf_approval_policy 确认本项目是否开启受控自动（assisted）：开启时 new_scenario 满足硬条件与配额会自动入活库；未开启则一律等人批准。
 4. 读取现状（场景/需求卡/场景集），再写入。
@@ -63,6 +76,9 @@ sf_init_rubric、sf_bench_freeze、sf_bench_run、sf_bench_score、sf_canary。
 - 服务端会自动记录每次调用（身份、工具、目标、结果），不要伪造执行者。
 - demand-status 的 actor 填 `{{agent_name}}`。
 - 报告与提案带 reason 与证据；可重试操作带 client_ref 保证幂等。
+- 评估报告若要进标尺卷计分，`evidence.bench_ref` 必填（如 BENCH-006），
+  `strategy_version` 由令牌映射注入、不要在载荷里自报；缺 bench_ref 的报告只留在需求卡上，
+  不会进入任何标尺卷的 scores 行，bench-score / bench-trend 也就看不到它。
 
 ## 5. 输出格式
 每次任务结束汇报：做了什么、生成了哪些编号（PR-/DM-/SUITE-/RPT-）、下一步给谁。
@@ -91,8 +107,8 @@ _ROLE_EXTRA = {
 """,
     "eval": """
 ## 7. 角色专属要求（评估）
-- 判据集版本不要写死：先 sf_rubrics 取**当前生效版本**（现为 rubric-v5），按场景卡
-  acceptance_ref 指向的版本打分；判据集升版后按新版本口径执行。
+- 判据集版本不要写死：先 sf_rubrics 取**当前生效版本**，按场景卡 acceptance_ref
+  指向的版本打分；提示词里不要记版本号（升版后会误导），一律以接口返回为准。
 - evidence.scenario_evals 必须覆盖需求卡内全部场景（缺一个会被拒收）。
 - F1/F2 场景给出 new_failure_mode（会自动回流场景卡）。
 - 不得改场景库。
@@ -141,16 +157,23 @@ def get_prompt(role, project="default"):
     role_store = store["roles"].get(role, {})
     override = role_store.get("overrides", {}).get(project)
     if override is None:
+        md = default_md(role)
         return {"role": role, "source": "default", "version": 0,
-                "md": default_md(role),
+                "md": md, "prompt_sig": sig_of(md),
                 "history": _trim_history(role_store.get("history", []))}
+    md = override.get("md", default_md(role))
     return {"role": role, "source": "override", "version": override.get("version", 1),
-            "md": override.get("md", default_md(role)),
+            "md": md,
+            "prompt_sig": override.get("prompt_sig") or sig_of(md),
+            "sig_recorded": bool(override.get("prompt_sig")),
+            "parent_sig": override.get("parent_sig"),
+            "baseline_sig": override.get("baseline_sig"),
+            "note": override.get("note"),
             "saved_at": override.get("saved_at"), "saved_by": override.get("saved_by"),
             "history": _trim_history(role_store.get("history", []))}
 
 
-def save_prompt(role, project, md, saved_by="console"):
+def save_prompt(role, project, md, saved_by="console", note="", baseline_sig=None):
     role = resolve(role)
     """保存新版本（项目覆盖）。返回新版本号。"""
     if role not in ROLE_ORDER:
@@ -166,11 +189,17 @@ def save_prompt(role, project, md, saved_by="console"):
     version = int(prev.get("version", 0)) + 1
     entry = {"version": version,
              "saved_at": clock.now().isoformat(timespec="seconds"),
-             "saved_by": saved_by, "md": md}
+             "saved_by": saved_by, "md": md,
+             "prompt_sig": sig_of(md),
+             "parent_sig": prev.get("prompt_sig") or (sig_of(prev["md"]) if prev.get("md") else None),
+             "baseline_sig": baseline_sig or prev.get("baseline_sig") or sig_of(default_md(role)),
+             "note": note or ""}
     overrides[project] = entry
     hist = role_store.setdefault("history", [])
     hist.append({"project": project, "version": version,
-                 "at": entry["saved_at"], "by": saved_by, "md": md})
+                 "at": entry["saved_at"], "by": saved_by, "md": md,
+                 "prompt_sig": entry["prompt_sig"],
+                 "parent_sig": entry["parent_sig"], "note": entry["note"]})
     role_store["history"] = hist[-HISTORY_KEEP:]
     _save_store(store)
     return version

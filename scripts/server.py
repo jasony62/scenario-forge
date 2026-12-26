@@ -74,6 +74,7 @@ ASSET_TYPES = {
 }
 
 MAX_BODY = 64 * 1024        # 64 KB
+DEFAULT_PROJECT = "default"  # 未指定 project 时的回落项目（与智能体 scope 校验同口径）
 FORGE_TIMEOUT = 30          # 同步超时；批量操作建议拆小（无异步任务接口）
 STATE = {"token": "", "cors": False, "sessions": {}}   # sessions: sid → expires_ts
 SESSION_TTL = 12 * 3600     # 管理员会话有效期（秒）
@@ -587,10 +588,28 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(length).decode("utf-8") if length else ""
 
     def _project_of(self, q, payload=None):
-        """项目名优先级：POST 体 project > 查询串 project > default。"""
+        """项目名优先级：POST 体 project > 查询串 project > default。
+
+        缺省回落到 default（与智能体 scope 校验同一口径）：此前缺省返回空串，
+        会让只授权了 default 的智能体收到"项目 default 不在授权范围"的误导 403。
+        """
         if payload and payload.get("project"):
             return str(payload["project"])
-        return q.get("project", "")
+        return str(q.get("project") or "") or DEFAULT_PROJECT
+
+    # 端点参数别名：外部智能体常按直觉写 suite/demand/scenario/bench，
+    # 缺规范字段名时按别名补齐（显式字段优先，不覆盖）。
+    PAYLOAD_ALIASES = {"suite": "suite_id", "demand": "demand_id",
+                       "scenario": "scenario_id", "bench": "bench_ref",
+                       "status": "to", "evidence_json": "evidence"}
+
+    def _alias_payload(self, payload):
+        if not isinstance(payload, dict):
+            return payload
+        for src, dst in self.PAYLOAD_ALIASES.items():
+            if src in payload and dst not in payload:
+                payload[dst] = payload[src]
+        return payload
 
     # ------------------------------------------------------------ 鉴权中间件（设计文档 §5.3）
     def _session_id(self):
@@ -759,8 +778,12 @@ class Handler(BaseHTTPRequestHandler):
                            "via": self.headers.get("X-SF-Via") or "http"}
             # 契约自省可被任何有效智能体令牌拉取（不绑定项目 scope），并记事件以统计自省返工
             if path == "/api/contract":
+                # 未显式给 project 时，自省事件记到该智能体唯一授权的项目上
+                # （project 缺省回落 default 后，不能把事件错记到 default）
+                requested = bool((self._payload or {}).get("project")
+                                 or (self._q or {}).get("project"))
                 ev_proj = proj
-                if not ev_proj:
+                if not requested:
                     scoped = sorted(agent.get("scopes") or {})
                     if len(scoped) == 1:
                         ev_proj = scoped[0]
@@ -789,8 +812,12 @@ class Handler(BaseHTTPRequestHandler):
                 return False
             if proj not in scopes:
                 self._deny("FORBIDDEN_SCOPE",
-                           f"项目 {proj or 'default'} 不在智能体 {agent['name']} 的授权范围",
-                           {"project": proj or "default", "allowed": sorted(scopes)},
+                           f"项目 {proj} 不在智能体 {agent['name']} 的授权范围",
+                           {"project": proj, "allowed": sorted(scopes),
+                            "hint": (f"请求未带 project 时回落 {DEFAULT_PROJECT}；"
+                                     f"可在请求体或查询串显式指定 project")
+                                    if proj == DEFAULT_PROJECT else
+                                    "请求体或查询串的 project 须在 allowed 内"},
                            agent, path, proj)
                 return False
             groups = scopes.get(proj) or []
@@ -1237,7 +1264,7 @@ class Handler(BaseHTTPRequestHandler):
         # 查询串在 POST 也生效（与 GET 同口径：体 project > 查询串 project > default），
         # 否则 /api/propose?project=x 会静默落默认项目
         self._q = {k: v[0] for k, v in parse_qs(u.query).items()}
-        self._payload, self._ev = payload, None
+        self._payload, self._ev = self._alias_payload(payload), None
         proj = self._project_of(self._q, payload)
         pa = project_arg(proj)
         path = u.path
@@ -1440,6 +1467,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err("MISSING_FIELD", "缺少 pr_id 或 reason（驳回必填理由）",
                                  {"missing": [k for k in ("pr_id", "reason") if not payload.get(k)]})
             return self._send(*self._forge(pa + ["reject", "--pr", pr, "--reason", reason]))
+        if path == "/api/bench-catch":
+            bench = payload.get("bench") or payload.get("bench_ref") or payload.get("bench_id") or ""
+            suite = payload.get("suite_id") or payload.get("suite") or ""
+            if not bench or not suite:
+                return self._err("MISSING_FIELD", "缺少 bench 或 suite_id",
+                                 {"missing": [k for k, v in
+                                              (("bench", bench), ("suite_id", suite)) if not v]})
+            args = pa + ["bench-catch", "--bench", str(bench), "--suite", str(suite)]
+            if payload.get("probes"):
+                args += ["--probes", str(payload["probes"])]
+            return self._send(*self._forge(args))
         if path == "/api/report":
             did = payload.get("demand_id", "")
             sid = payload.get("scenario_id", "")
