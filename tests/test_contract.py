@@ -349,7 +349,7 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.describe(endpoint="bench-freeze")["endpoint"]["id"],
                          "bench-freeze")
         # 版本纪律与预算约束
-        self.assertEqual(C.VERSION, "0.25.0")
+        self.assertEqual(C.VERSION, "0.26.0")
         default = C.describe()
         self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
 
@@ -430,6 +430,65 @@ class TestContractConsistency(unittest.TestCase):
                          "init-rubric")
         default = C.describe()
         self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
+
+    def test_report_rubric_field_declarations(self):
+        """判据机检字段在 report/reports/rubrics 端点结构化声明，含类型与缺失语义。"""
+        report_fields = C.describe(endpoint="report")["endpoint"]["fields"]
+        self.assertEqual(report_fields, C.describe(endpoint="reports")["endpoint"]["fields"])
+        for key in ("scenario_evals[].observed", "machine_checks",
+                    "machine_coverage", "machine_divergence"):
+            self.assertIn(key, report_fields)
+            self.assertTrue(report_fields[key].get("type"), key)
+            self.assertTrue(report_fields[key].get("desc"), key)
+            self.assertTrue(report_fields[key].get("missing"), key)
+        rubric_fields = C.describe(endpoint="rubrics")["endpoint"]["fields"]
+        for key in ("observation_contract", "dimensions[].asserts",
+                    "dimensions[].human_only", "dimensions[].human_only_reason",
+                    "machine_check"):
+            self.assertIn(key, rubric_fields)
+            self.assertTrue(rubric_fields[key].get("type"), key)
+            self.assertTrue(rubric_fields[key].get("desc"), key)
+            self.assertTrue(rubric_fields[key].get("missing"), key)
+        # regex 语义与实现一致，写入契约字段说明
+        self.assertIn("re.search", rubric_fields["dimensions[].asserts"]["desc"])
+        self.assertIn("^...$", rubric_fields["dimensions[].asserts"]["desc"])
+        # 新字段不进 contract.notes（默认 sf_contract 预算保持）
+        notes = C.describe().get("notes", {})
+        self.assertEqual(set(notes), {"idempotency", "pagination", "auth",
+                                      "async", "mcp_transports"})
+        notes_blob = json.dumps(notes, ensure_ascii=False)
+        for key in ("observed", "asserts", "human_only", "observation_contract",
+                    "machine_checks", "machine_coverage", "machine_divergence"):
+            self.assertNotIn(key, notes_blob)
+        default = C.describe()
+        self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
+        # 落盘 api-schema.json 同步声明（section=all + openapi x-sf-fields）
+        on_disk = json.loads((ROOT / "docs" / "api-schema.json").read_text(encoding="utf-8"))
+        disk_by_id = {e["id"]: e for e in on_disk["endpoints"]}
+        self.assertEqual(disk_by_id["report"]["fields"], report_fields)
+        self.assertEqual(disk_by_id["rubrics"]["fields"], rubric_fields)
+        self.assertEqual(
+            on_disk["openapi"]["paths"]["/api/report"]["post"].get("x-sf-fields"),
+            report_fields)
+        self.assertEqual(
+            on_disk["openapi"]["paths"]["/api/rubrics"]["get"].get("x-sf-fields"),
+            rubric_fields)
+
+    def test_regex_semantics_documented_consistently(self):
+        """README 与三端工具/契约描述都写明 re.search，不残留 re.fullmatch。"""
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("re.search", readme)
+        self.assertIn("^...$", readme)
+        self.assertNotIn("re.fullmatch", readme)
+        rubric_fields = C.describe(endpoint="rubrics")["endpoint"]["fields"]
+        self.assertIn("re.search", rubric_fields["dimensions[].asserts"]["desc"])
+        mcp = load_mcp_module()
+        rubrics_tool = next(t for t in mcp.TOOLS if t["name"] == "sf_rubrics")
+        report_tool = next(t for t in mcp.TOOLS if t["name"] == "sf_report")
+        self.assertIn("re.search", rubrics_tool["description"])
+        self.assertIn("observed", report_tool["description"])
+        for t in mcp.TOOLS:
+            self.assertNotIn("re.fullmatch", t["description"])
 
     def test_docs_schema_file_fresh(self):
         """docs/api-schema.json 必须与代码生成完整一致（改契约后须重导出）。"""

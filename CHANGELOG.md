@@ -3,6 +3,25 @@
 代码版本以 `scripts/contract.py` 的 `VERSION` 为准（`/health`、响应头 `X-SF-Version` 同源）。
 标「文档」的条目只改说明，代码版本不变。
 
+## v0.26.0
+
+- **`report` 运行期恒真断言拦截**：`_machine_checks` 在 `assertion.validate` 之后调用加强版
+  `assertion.is_vacuous`（整组回放 + 逐条回放，同组正常断言不再能掩盖恒真条目；`exit_code`
+  成败来自外部命令，不纳入观测回放误判）；判恒真时以结构化 `VALIDATION` 拒收
+  （`details.reason=vacuous_asserts`、`vacuous=true`、带 `detail.vacuous_asserts`），
+  不再静默放行；`rubrics` 覆盖率同步复用加强版检测。`rubric-v2` 现有 D1/D3/D4 断言与正常
+  断言组不误伤。
+- **正则语义文档修正**：`assertion.py` 实际为 `re.search` 部分匹配（非 `re.fullmatch`），
+  整串匹配需自带 `^...$` 锚点；同步 README、契约字段说明与 MCP 工具描述。
+- **契约补字段声明**：`report` / `reports` / `rubrics` 端点新增结构化 `fields` 声明，
+  补全 `scenario_evals[].observed`、`asserts`、`human_only`、`human_only_reason`、
+  `observation_contract`、`machine_checks` / `machine_coverage` / `machine_divergence`
+  与 `machine_check` 的类型、说明与缺失语义；OpenAPI 以 `x-sf-fields` 暴露；不扩写
+  `contract.notes`（默认 `sf_contract` 保持预算），重导 `docs/api-schema.json`。
+- 契约版本 0.25.0 → **0.26.0**，端点 66 / 工具 46 不变；测试 245 → **256** 全过
+  （新增 `report` 恒真正则/同组恒真条目/无观测仍拒收/正常断言不误伤、`is_vacuous` 逐条与
+  `exit_code` 阴性对照、README 正则语义一致、契约字段声明与落盘 api-schema 一致性断言）。
+
 ## v0.25.0
 
 - **受审计的判据集初始化 `init-rubric`**：既有命令扩展为 `init-rubric --version rubric-vN

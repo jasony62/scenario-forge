@@ -16,8 +16,9 @@
   错误会静默变成"通过"）。
 - 一组断言之间是 AND：全过才算该维度机检通过。
 - `contains` 的 value 不得为空串：空串包含恒真，是最常见的"判据空转"。
-- 恒真检测（vacuous）：同一组断言对若干明显错误的观测仍全部通过，即为恒真——这类
-  判据等于没写，必须报出来，不能让它混进分数。
+- 恒真检测（vacuous）：同一组断言对若干明显错误的观测仍全部通过，或组内任一条断言
+  单独对错误观测恒过，即为恒真——这类判据等于没写，必须报出来，不能让它混进分数。
+- `regex` 使用 `re.search`（部分匹配）；要做整串匹配，pattern 必须自带 `^...$` 锚点。
 """
 
 import re
@@ -176,13 +177,47 @@ def _wrong_observations(assertions):
 
 
 def is_vacuous(assertions):
-    """恒真检测：对三组"字段在、值错"的观测仍全过 → 判据空转。返回 (vacuous, detail)。"""
+    """恒真检测：返回 (vacuous, detail)。
+
+    两层判定，任一命中即判恒真（空转）：
+    1. 整组：三组"字段在、值错"的观测仍全过；
+    2. 逐条：组内任一条非 exit_code 断言单独对三组错误观测仍全过。
+       整组 AND 会被同组正常断言掩盖，例如 [field_equals ok, regex .*] 整组会因
+       field_equals 失败而看似不空转，但 regex .* 本身恒真，必须逐条揪出。
+    exit_code 的成败来自外部命令而非 observed，不纳入逐条观测回放，避免误判。
+    """
     if not isinstance(assertions, list) or not assertions:
         return True, {"reason": "断言为空", "on_wrong": []}
     traces = []
+    group_vacuous = True
     for obs in _wrong_observations(assertions):
         r = check(assertions, obs)
         traces.append({"observed": obs, "ok": r["ok"]})
         if not r["ok"]:
-            return False, {"reason": "至少一组错误观测被拒", "on_wrong": traces}
-    return True, {"reason": "三组错误观测全部通过，判据空转", "on_wrong": traces}
+            group_vacuous = False
+            break
+    if group_vacuous:
+        return True, {"reason": "三组错误观测全部通过，判据空转", "on_wrong": traces}
+
+    vacuous_asserts = []
+    for i, a in enumerate(assertions):
+        if not isinstance(a, dict) or a.get("kind") == "exit_code":
+            continue
+        item_traces = []
+        item_vacuous = True
+        for obs in _wrong_observations([a]):
+            r = check([a], obs)
+            item_traces.append({"observed": obs, "ok": r["ok"]})
+            if not r["ok"]:
+                item_vacuous = False
+                break
+        if item_vacuous:
+            vacuous_asserts.append({"index": i, "assert": a, "on_wrong": item_traces})
+    if vacuous_asserts:
+        return True, {
+            "reason": "存在恒真断言条目（同组其他断言会掩盖它）：asserts[%d]"
+                      % vacuous_asserts[0]["index"],
+            "vacuous_asserts": vacuous_asserts,
+            "on_wrong": traces,
+        }
+    return False, {"reason": "至少一组错误观测被拒", "on_wrong": traces}

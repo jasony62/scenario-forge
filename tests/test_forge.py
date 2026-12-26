@@ -2691,6 +2691,101 @@ class TestMachineCheck(ForgeTestBase):
         self.assertFalse(rpt["machine_checks"][self.SID]["ok"])
 
 
+class TestMachineCheckVacuous(ForgeTestBase):
+    """report 运行期恒真拦截：恒真正则/条目不得静默放行，正常断言不误伤。"""
+
+    SID = "SC-902"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        run("--project", TEST_PROJECT, "init-rubric", "--version", "rubric-v1")
+        run("--project", TEST_PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "proposed_by": "unittest",
+            "scenario": {"id": cls.SID, "persona_anchor": "P-001", "task": "恒真拦截",
+                         "expected_outcome": "提交成功", "failure_modes": ["卡点"],
+                         "acceptance_ref": "rubric-v1#D2", "status": "active",
+                         "task_axis": "T1"}}, ensure_ascii=False))
+        for item in run("--project", TEST_PROJECT, "pending")[1]["pending"]:
+            run("--project", TEST_PROJECT, "approve", "--pr", item["pr_id"])
+
+    def _set_asserts(self, asserts):
+        rp = PDIR / "rubrics" / "rubric-v1.json"
+        rubric = json.loads(rp.read_text(encoding="utf-8"))
+        rubric["dimensions"]["D2"]["asserts"] = asserts
+        rp.write_text(json.dumps(rubric, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _report(self, asserts, observed):
+        self._set_asserts(asserts)
+        out = run("--project", TEST_PROJECT, "build-suite", "--iteration-ref", "unit-mc-vac")[1]
+        sid = out["suite_id"]
+        run("--project", TEST_PROJECT, "derive", "--suite", sid)
+        dm = f"DM-{sid}"
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        run("--project", TEST_PROJECT, "demand-status", "--demand", dm, "--actor", "dev-agent")
+        det = run("--project", TEST_PROJECT, "demand-detail", "--demand", dm)[1]
+        evals = []
+        for s in det["demand"]["scenarios"]:
+            ev = {"scenario_id": s["scenario_id"], "scores": {"D2": 5}, "total": 4.8,
+                  "failure_levels": [], "summary": "机检"}
+            if observed is not None and s["scenario_id"] == self.SID:
+                ev["observed"] = observed
+            evals.append(ev)
+        rc, res, err = run("--project", TEST_PROJECT, "report", "--demand", dm,
+                           "--actor", "eval-agent",
+                           "--evidence", json.dumps({"scenario_evals": evals},
+                                                    ensure_ascii=False))
+        run("--project", TEST_PROJECT, "close-suite", "--suite", sid, "--note", "unit-mc-vac")
+        return rc, res, err, dm
+
+    def _assert_vacuous_error(self, rc, err):
+        self.assertNotEqual(rc, 0, "恒真断言不应被放行")
+        lines = [l for l in err.splitlines() if l.startswith("[SFERR]")]
+        self.assertTrue(lines, err)
+        e = json.loads(lines[-1][len("[SFERR]"):])
+        self.assertEqual(e["code"], "VALIDATION")
+        self.assertEqual(e["details"].get("reason"), "vacuous_asserts")
+        self.assertTrue(e["details"].get("vacuous"))
+        self.assertEqual(e["details"].get("scenario_id"), self.SID)
+        return e
+
+    def test_vacuous_regex_rejected_at_report(self):
+        rc, _res, err, dm = self._report(
+            [{"kind": "regex", "path": "result.text", "pattern": ".*"}],
+            {"result": {"text": "任意内容"}})
+        self._assert_vacuous_error(rc, err)
+        self.assertFalse((PDIR / "reports" / f"RPT-{dm}.json").exists())
+
+    def test_vacuous_item_in_mixed_group_rejected(self):
+        """同组里有正常 field_equals 也不能掩盖恒真 regex 条目。"""
+        rc, _res, err, _dm = self._report(
+            [{"kind": "field_equals", "path": "result.status", "value": "ok"},
+             {"kind": "regex", "path": "result.text", "pattern": ".*"}],
+            {"result": {"status": "ok", "text": "任意内容"}})
+        e = self._assert_vacuous_error(rc, err)
+        items = e["details"].get("detail", {}).get("vacuous_asserts", [])
+        self.assertTrue(items)
+        self.assertEqual(items[0]["index"], 1)
+
+    def test_vacuous_rejected_even_without_observation(self):
+        rc, _res, err, _dm = self._report(
+            [{"kind": "regex", "path": "result.text", "pattern": ".*"}], None)
+        self._assert_vacuous_error(rc, err)
+
+    def test_normal_asserts_not_misjudged(self):
+        asserts = [
+            {"kind": "field_equals", "path": "result.status", "value": "ok"},
+            {"kind": "regex", "path": "result.text", "pattern": r"^\S[\s\S]{9,}$"},
+        ]
+        rc, res, err, dm = self._report(
+            asserts, {"result": {"status": "ok", "text": "订单 AB123456"}})
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(res.get("ok"))
+        rpt = json.loads((PDIR / "reports" / f"RPT-{dm}.json").read_text(encoding="utf-8"))
+        self.assertEqual(rpt["machine_checks"][self.SID]["status"], "checked")
+        self.assertTrue(rpt["machine_checks"][self.SID]["ok"])
+
+
 class TestBenchTrend(ForgeTestBase):
     """收敛与唤醒：bench-trend 只读聚合 scores.jsonl，判收敛、报唤醒事件、给建议。"""
 

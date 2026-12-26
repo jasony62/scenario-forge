@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.25.0"
+VERSION = "0.26.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -262,6 +262,81 @@ PROPOSAL_ENVELOPE = {
     "reason": _s("提案理由（审核可见）", required=False),
     "client_ref": _s("客户端幂等键：同键重复提交返回已有提案", required=False,
                      example="run-20261222-01"),
+}
+
+# ---------------------------------------------------------------- 判据机检字段声明
+# 结构化字段说明（类型 + 缺失语义）承载在端点 fields 中，不写进 contract.notes，
+# 以保持默认 sf_contract 的上下文预算。
+
+REPORT_FIELD_DECLS = {
+    "scenario_evals[].observed": {
+        "type": "object", "required": False,
+        "desc": "evidence.scenario_evals[].observed 观测对象（可选）；断言 path（a.b[0].c）"
+                "从中取值，字段缺失即不通过。归档报告会剥离 observed，仅保留在台账 "
+                "evidence_ref。",
+        "missing": "未提供或非对象 → 该场景 machine_checks.status=no_observation、"
+                   "ok=null，计入 machine_coverage.unobserved，不算通过；归档报告 "
+                   "scenario_evals 不含 observed 为正常保留策略。",
+    },
+    "machine_checks": {
+        "type": "object", "required": False,
+        "desc": "逐场景机检结果映射 {scenario_id: {rubric_ref, status: "
+                "checked|no_observation, ok: bool|null, failed: [{assert, reason}]}}；"
+                "仅 acceptance_ref 指向带 asserts 维度的场景有键。",
+        "missing": "旧报告可能缺失或为 null；场景键缺失表示该场景未声明可机检断言"
+                   "（不是通过）；status=no_observation 时 ok=null。",
+    },
+    "machine_coverage": {
+        "type": "object", "required": False,
+        "desc": "机检覆盖 {dims_with_asserts: integer, dims_checked: integer, "
+                "pct: number|null, unobserved: [scenario_id]}，按场景评估行统计；"
+                "pct = dims_checked / dims_with_asserts × 100（保留 1 位）。",
+        "missing": "旧报告可能缺失或为 null；dims_with_asserts=0 时 pct=null；"
+                   "无 observed 的场景计入 unobserved，不算 checked。",
+    },
+    "machine_divergence": {
+        "type": "array", "required": False,
+        "desc": "机器判不通过但人给总分已过 pass_rule.min_total 的分歧数组，元素为 "
+                "{scenario_id, rubric_ref, human_total, pass_line, machine_failed}。",
+        "missing": "旧报告可能缺失或为 null；空数组表示无分歧。",
+    },
+}
+
+RUBRIC_FIELD_DECLS = {
+    "observation_contract": {
+        "type": "object", "required": False,
+        "desc": "判据集可选的观测契约（字段/类型/必填条件/缺失语义），约定评估方如何产出 "
+                "evidence.scenario_evals[].observed；当前 report 只透传存储，不强制校验其结构。",
+        "missing": "缺失表示该判据集未声明正式观测契约，不影响 report 机检；"
+                   "字段语义以该判据集自带说明为准。",
+    },
+    "dimensions[].asserts": {
+        "type": "array", "required": False,
+        "desc": "维度级可执行断言数组（组内 AND；原子 kind：field_equals / contains / "
+                "regex / exit_code）；写入/运行期 validate 拒收空串 contains、非法正则、"
+                "未知 kind；regex 为 re.search 部分匹配语义，整串匹配须自带 ^...$ 锚点。",
+        "missing": "缺失或空数组=该维度声明为不机检（计入覆盖率缺口）；"
+                   "运行期 report 判非法或恒真（is_vacuous）时以 VALIDATION 拒收。",
+    },
+    "dimensions[].human_only": {
+        "type": "boolean", "required": False,
+        "desc": "维度是否声明为人工判读（true 时单列 human_only_dimensions，不进机检分母）。",
+        "missing": "缺失/false 视为待机检维度，计入 machine_check 分母。",
+    },
+    "dimensions[].human_only_reason": {
+        "type": "string", "required": False,
+        "desc": "声明 human_only=true 时的可读理由，用于说明为何有意不机检。",
+        "missing": "缺失时 machine_check 维度 reason 回落为「声明为人工判读」。",
+    },
+    "machine_check": {
+        "type": "object", "required": False,
+        "desc": "rubrics 返回的机检覆盖映射 {rubric_version: {dimensions: {Dn: "
+                "{assertable: bool, asserts: integer, human_only: bool, reason?, "
+                "validate_errors?, vacuous?}}, judged_dimensions: integer, "
+                "human_only_dimensions: integer, machine_checkable_pct: number|null}}。",
+        "missing": "空判据集或无维度时该版本值为 null；非 human_only 且无 asserts "
+                   "的维度在 dimensions 中标 reason=无可执行断言。",
+    },
 }
 
 # ---------------------------------------------------------------- 端点/能力
@@ -863,6 +938,7 @@ ENDPOINTS = [
                           **_page_query(20)}},
      "returns": ["project", "count", "total", "offset", "limit", "truncated",
                  "reports", "report", "bench_ref", "strategy_version"],
+     "fields": REPORT_FIELD_DECLS,
      "errors": ["NOT_FOUND", "VALIDATION"]},
     {"id": "demand-detail", "method": "GET", "path": "/api/demand-detail", "capability": "demand-detail",
      "summary": "需求卡详情：卡全文（任务/约束/预期结果/状态历史）+ 归属场景集状态 + 最新报告",
@@ -947,9 +1023,12 @@ ENDPOINTS = [
      "returns": ["ok", "task_axis", "ledger_event"],
      "errors": ["MISSING_FIELD", "VALIDATION", "NOT_FOUND"]},
     {"id": "rubrics", "method": "GET", "path": "/api/rubrics", "capability": "rubrics",
-     "summary": "全部判据集全文（评分维度/通过规则/失败分级）——评估前先看它",
+     "summary": "全部判据集全文（评分维度/通过规则/失败分级/观测契约/断言）与机检覆盖率 "
+                "machine_check——评估前先看它",
      "params": {"query": Q_PROJECT},
-     "returns": ["project", "count", "rubrics"], "errors": ["NOT_FOUND"]},
+     "returns": ["project", "count", "rubrics", "machine_check"],
+     "fields": RUBRIC_FIELD_DECLS,
+     "errors": ["NOT_FOUND"]},
     {"id": "propose", "method": "POST", "path": "/api/propose", "capability": "propose",
      "summary": "提交提案（op 分七种，见 x-sf-proposal-ops；支持 client_ref 幂等）",
      "params": {"body": {**Q_PROJECT,
@@ -1031,6 +1110,7 @@ ENDPOINTS = [
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"]},
     {"id": "report", "method": "POST", "path": "/api/report", "capability": "report",
      "summary": "评估回写（一卷一卡）：demand_id 对应卷级卡，evidence.scenario_evals 逐场景评分（须覆盖卡内全部场景），"
+                "带 observed 时按判据断言机检并写 machine_checks/machine_coverage/machine_divergence；"
                 "归档卷级报告并自动流转 delivered→evaluated；逐场景记台账、逐场景 F1/F2 回流；scenario_id 为遗留路径仅挂台账",
      "params": {"body": {**Q_PROJECT,
                          "demand_id": {"type": "string", "required": False,
@@ -1043,14 +1123,18 @@ ENDPOINTS = [
                                        "desc": "标尺卷编号（可选报告坐标，如 BENCH-001）；"
                                                "非空时须有令牌映射的 strategy_version，否则 VALIDATION"},
                          "evidence": {"type": "object", "required": True,
-                                      "desc": "{scenario_evals:[{scenario_id,scores:{D1..D5},total,failure_levels,summary,new_failure_mode?}],summary,bench_ref?}；"
+                                      "desc": "{scenario_evals:[{scenario_id,scores:{D1..D5},total,"
+                                              "failure_levels,summary,observed?,new_failure_mode?}],summary,bench_ref?}；"
+                                              "observed 为观测对象（字段见 fields），未提供记 no_observation；"
                                               "载荷里的 actor/strategy_version 不生效"}}},
      "returns": ["ok", "demand", "report_id", "demand_status", "evaluated", "avg_total",
                  "failed_scenarios", "prd_for", "bench_ref", "strategy_version",
                  "ledgered", "legacy_mode"],
+     "fields": REPORT_FIELD_DECLS,
      "errors": ["MISSING_FIELD", "NOT_FOUND", "VALIDATION", "CONFLICT"],
      "note": "卷级报告顶层带可选 bench_ref / strategy_version 坐标（缺省 null，旧报告读取兼容）；"
-             "时间复用 evaluated_at。strategy_version 由服务端按令牌映射注入，不信任载荷自报。"},
+             "时间复用 evaluated_at。strategy_version 由服务端按令牌映射注入，不信任载荷自报。"
+             "判据断言非法或恒真（is_vacuous）时整份报告 VALIDATION 拒收，不静默放行。"},
     {"id": "close-suite", "method": "POST", "path": "/api/close-suite",
      "capability": "close-suite",      "summary": "关轮：suite 置 closed 并回写成员结论（优先取本卷卷级报告的逐场景评分，遗留数据回落台账最近一条）",
      "params": {"body": {**Q_PROJECT, "suite_id": {"type": "string", "required": True},
@@ -1179,6 +1263,8 @@ def openapi(server_base="http://127.0.0.1:8765"):
                 "application/json": {"schema": body_schema(ep)}}}
         if ep.get("note"):
             item["description"] = ep["note"]
+        if ep.get("fields"):
+            item["x-sf-fields"] = ep["fields"]
         paths[ep["path"]] = {ep["method"].lower(): item}
     return {
         "openapi": "3.1.0",
@@ -1241,10 +1327,16 @@ def _endpoint_index():
 def _endpoint_detail(eid):
     for ep in ENDPOINTS:
         if ep["id"] == eid:
-            return {k: ep[k] for k in ("id", "method", "path", "capability", "summary")
-                    if k in ep} | {"params": ep.get("params", {}),
-                                   "returns": ep.get("returns", []),
-                                   "errors": ep.get("errors", [])}
+            out = {k: ep[k] for k in ("id", "method", "path", "capability", "summary")
+                    if k in ep} | {
+                "params": ep.get("params", {}),
+                "returns": ep.get("returns", []),
+                "errors": ep.get("errors", [])}
+            if ep.get("fields"):
+                out["fields"] = ep["fields"]
+            if ep.get("note"):
+                out["note"] = ep["note"]
+            return out
     raise KeyError(eid)
 
 
@@ -1282,7 +1374,8 @@ def describe(section=None, endpoint=None):
         "proposal_ops": PROPOSAL_OPS,
         "capabilities": capabilities(),
         "mcp_http": MCP_HTTP,
-        "endpoints": [{k: ep[k] for k in ("id", "method", "path", "capability", "summary")
+        "endpoints": [{k: ep[k] for k in ("id", "method", "path", "capability", "summary",
+                                          "fields")
                        if k in ep} | {"params": ep.get("params", {}),
                                       "returns": ep.get("returns", []),
                                       "errors": ep.get("errors", [])}

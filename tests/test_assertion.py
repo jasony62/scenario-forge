@@ -50,6 +50,14 @@ class TestKinds(unittest.TestCase):
         self.assertFalse(AS.check_one({"kind": "regex", "path": "t", "pattern": r"^\d+$"},
                                       {"t": "abc"})[0])
 
+    def test_regex_uses_search_not_fullmatch(self):
+        """实现是 re.search（部分匹配）：整串匹配必须自带 ^...$ 锚点。"""
+        unanchored = {"kind": "regex", "path": "t", "pattern": "abc"}
+        self.assertTrue(AS.check_one(unanchored, {"t": "xxabcxx"})[0])
+        anchored = {"kind": "regex", "path": "t", "pattern": "^abc$"}
+        self.assertFalse(AS.check_one(anchored, {"t": "xxabcxx"})[0])
+        self.assertTrue(AS.check_one(anchored, {"t": "abc"})[0])
+
     def test_exit_code(self):
         self.assertTrue(AS.check_one({"kind": "exit_code",
                                       "command": [sys.executable, "-c", "pass"]},
@@ -115,6 +123,45 @@ class TestVacuous(unittest.TestCase):
 
     def test_empty_is_vacuous(self):
         self.assertTrue(AS.is_vacuous([])[0])
+
+    def test_mixed_group_hidden_vacuous_detected(self):
+        """同组正常断言会掩盖恒真条目：逐条检测必须把恒真 regex 揪出来。"""
+        asserts = [
+            {"kind": "field_equals", "path": "result.status", "value": "ok"},
+            {"kind": "regex", "path": "result.text", "pattern": ".*"},
+        ]
+        vacuous, detail = AS.is_vacuous(asserts)
+        self.assertTrue(vacuous, detail)
+        self.assertIn("vacuous_asserts", detail)
+        self.assertEqual(detail["vacuous_asserts"][0]["index"], 1)
+
+    def test_mixed_group_normal_not_misjudged(self):
+        """含正常锚定正则与 field_equals 的组不能被误判为恒真。"""
+        asserts = [
+            {"kind": "field_equals", "path": "result.status", "value": "ok"},
+            {"kind": "regex", "path": "result.text", "pattern": r"^\S[\s\S]{9,}$"},
+        ]
+        vacuous, detail = AS.is_vacuous(asserts)
+        self.assertFalse(vacuous, detail)
+
+    def test_exit_code_not_flagged_inside_normal_group(self):
+        """exit_code 成败来自命令而非 observed，不纳入逐条观测回放误判。"""
+        asserts = [
+            {"kind": "field_equals", "path": "result.status", "value": "ok"},
+            {"kind": "exit_code", "command": [sys.executable, "-c", "pass"], "expect": 0},
+        ]
+        vacuous, detail = AS.is_vacuous(asserts)
+        self.assertFalse(vacuous, detail)
+
+
+class TestDocsConsistency(unittest.TestCase):
+    def test_readme_regex_semantics_matches_implementation(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("`re.search`", readme)
+        self.assertIn("`^...$`", readme)
+        self.assertNotIn("re.fullmatch", readme)
+        src = (ROOT / "scripts" / "assertion.py").read_text(encoding="utf-8")
+        self.assertIn("re.search(pattern", src)
 
 
 if __name__ == "__main__":

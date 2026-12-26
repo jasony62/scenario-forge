@@ -552,7 +552,11 @@ TOOLS = [
         "name": "sf_report",
         "description": "评估智能体回写评分证据（一卷一卡）：demand_id 对应卷级需求卡，"
                        "evidence={scenario_evals:[{scenario_id,scores:{D1..D5},total,failure_levels:[F1..F4],"
-                       "summary,new_failure_mode?}],summary?}——须覆盖卡内全部场景。"
+                       "summary,observed?,new_failure_mode?}],summary?}——须覆盖卡内全部场景。"
+                       "observed 为可选观测对象（字段见 endpoint=report 的 fields）；未提供记 "
+                       "machine_checks.status=no_observation（不算通过），归档报告剥离 observed 仅留台账。"
+                       "报告写 machine_checks / machine_coverage / machine_divergence；判据断言非法或恒真"
+                       "（is_vacuous）整份报告 VALIDATION 拒收。"
                        "报告顶层写入 bench_ref（可选）与 strategy_version；strategy_version 由令牌映射注入，"
                        "评估者载荷自报无效。"
                        "归档卷级报告（reports/RPT-DM-卷号.json）并自动流转 delivered→evaluated，"
@@ -563,7 +567,9 @@ TOOLS = [
             "scenario_id": _p("scenario_id", "场景编号（遗留路径，与 demand_id 二选一）"),
             "actor": _p("actor", "评估方，记入报告与流转历史（令牌调用时以服务端注入为准）"),
             "bench_ref": _p("bench_ref", "标尺卷编号（可选坐标，如 BENCH-001）"),
-            "evidence": {"type": "object", "description": "评分证据 JSON（scenario_evals 数组）"},
+            "evidence": {"type": "object", "description":
+                         "评分证据 JSON（scenario_evals 数组；每项可带 observed 观测对象，"
+                         "缺失记 no_observation 不算通过）"},
         }, "required": ["evidence"]},
         "annotate": "write",
         "args": lambda kw: ["--project", kw.get("project") or "default", "report"]
@@ -668,10 +674,14 @@ TOOLS = [
     },
     {
         "name": "sf_rubrics",
-        "description": "读取项目内全部判据集（rubric）全文：五维评分维度（判定问题与打分方法）、"
-                       "通过规则（总分阈值与禁用失败等级）、F1–F4 失败分级处置动作。"
+        "description": "读取项目内全部判据集（rubric）全文：五维评分维度（判定问题、打分方法、"
+                       "可选 observation_contract 观测契约与 dimensions[].asserts 可执行断言、"
+                       "human_only / human_only_reason 人工判读声明）、通过规则（总分阈值与"
+                       "禁用失败等级）、F1–F4 失败分级处置动作；返回 machine_check 机检覆盖率。"
+                       "断言 regex 为 re.search 部分匹配语义，整串匹配须自带 ^...$ 锚点。"
                        "评估智能体打分前必读；写场景卡 acceptance_ref 时查维度编号也用它。"
-                       "返回 {project,count,rubrics:[{version,dimensions,pass_rule,failure_levels}]}。",
+                       "返回 {project,count,rubrics:[{version,observation_contract?,dimensions,"
+                       "pass_rule,failure_levels}],machine_check}（字段类型与缺失语义见 fields）。",
         "inputSchema": {"type": "object", "properties": {
             "project": _p("project", "项目名"),
         }},

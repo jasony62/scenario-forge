@@ -1549,7 +1549,8 @@ def _autopr_failure_mode(proj, sid, evidence):
 def _machine_checks(proj, evals):
     """执行判据集里声明的可执行断言（判据可执行的第一跳）。
 
-    只对「场景卡 acceptance_ref 指向的维度带了合法 asserts」的行做机检：
+    只对「场景卡 acceptance_ref 指向的维度带了 asserts」的行做机检：
+      - 断言写法非法（validate）或恒真空转（is_vacuous，整组+逐条）→ 结构化 VALIDATION 拒收；
       - 评估未提供 observed（观测）→ 记 no_observation（诚实缺口，不算通过）；
       - 提供了 observed → 跑断言，全组 AND，字段缺失即不通过。
     对照信号 divergence：机器判不通过、但人给的总分已过 pass_rule.min_total。
@@ -1572,6 +1573,13 @@ def _machine_checks(proj, evals):
         if errors:
             die(f"场景 {sid} 的判据 {ref} 断言写法非法：{errors[0]}", "VALIDATION",
                 {"scenario_id": sid, "rubric_ref": ref, "errors": errors})
+        vacuous, vacuous_detail = AS.is_vacuous(asserts)
+        if vacuous:
+            die(f"场景 {sid} 的判据 {ref} 断言恒真（空转）：{vacuous_detail.get('reason')}",
+                "VALIDATION",
+                {"scenario_id": sid, "rubric_ref": ref, "reason": "vacuous_asserts",
+                 "vacuous": True, "errors": [vacuous_detail.get("reason")],
+                 "detail": vacuous_detail})
         dims_with_asserts += 1
         obs = e.get("observed")
         if not isinstance(obs, dict):

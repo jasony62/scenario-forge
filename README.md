@@ -21,7 +21,7 @@ python3 scripts/server.py            # http://127.0.0.1:8765/
 # 3. 一键冒烟（临时项目上跑通 提案→批准→组卷→派生 全链，跑完即清理）
 python3 scripts/smoke.py
 
-# 4. 全量单元测试（forge 92 + server 31 + agents 27 + mcp_http 21 + assertion 18 + mcp 15 + contract 19 + policy 10 + bundle 6 + clock 6 = 245）
+# 4. 全量单元测试（forge 96 + server 31 + agents 27 + mcp_http 21 + assertion 23 + mcp 15 + contract 21 + policy 10 + bundle 6 + clock 6 = 256）
 python3 tests/run_tests.py          # 加 -v 看每个用例
 
 # 5. 导出接入契约（OpenAPI 3.1 + 枚举 + 状态机 + 三端能力矩阵）
@@ -48,7 +48,7 @@ python3 scripts/acceptance.py --project default
 | 项目包 | tests/test_bundle.py | 导出范围/计数、导入往返、路径越界与必需文件校验、重名冲突、不覆盖已有项目 |
 | 接入面验收 | scripts/acceptance.py | 以外部智能体身份经 MCP 只读走一遍（契约/读能力/错误码/分页），支持指定真实项目，26 项 |
 
-统一入口 `python3 tests/run_tests.py`（245 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
+统一入口 `python3 tests/run_tests.py`（256 用例），结束自动清理测试项目。测试用例同时是行为契约文档：所有防护规则（id 永不复用、删除防护、状态机单向、参数白名单、人专属硬拦）都有对应断言。
 
 ## 接入契约（给智能体看的面）
 
@@ -248,7 +248,7 @@ scenario-forge/
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
   examples/
     default.sfproj.json    # 示例项目包（default 的内容范围：画像/场景/评分表/场景集）
-  tests/                   # 245 用例：forge / server / agents / mcp_http / assertion / mcp / contract / policy / bundle / clock
+  tests/                   # 256 用例：forge / server / agents / mcp_http / assertion / mcp / contract / policy / bundle / clock
     _env.py                # 测试数据根隔离（SF_PROJECTS_DIR → .temp/test-projects/<suite>-<pid>）
   docs/
     api-schema.json        # 导出的机器可读契约（forge.py contract --out 生成）
@@ -407,7 +407,7 @@ annotate=human）。智能体令牌一律 `403 HUMAN_ONLY`（即使手改注册�
 
 | 金丝雀 | 缺陷 | 注入/判定口径 | 生效路径 |
 |---|---|---|---|
-| CANARY-01 | 判据恒真 | 注入两类判据写法：① 非法（`contains` 空串）→ `assertion.validate` 写入期拒收；② 合法但恒真（正则 `.*`）→ `assertion.is_vacuous` 对三组「字段在、值错」观测回放判定空转；另有阴性对照（正常判据不得被判空转） | `assertion.validate`+`assertion.is_vacuous` |
+| CANARY-01 | 判据恒真 | 注入两类判据写法：① 非法（`contains` 空串）→ `assertion.validate` 写入期拒收；② 合法但恒真（正则 `.*`）→ `assertion.is_vacuous` 对三组「字段在、值错」观测回放判定空转（整组 + 逐条检测，同组正常断言不会掩盖恒真条目）；另有阴性对照（正常判据不得被判空转） | `assertion.validate`+`assertion.is_vacuous`（`report` 运行期同样硬拒） |
 | CANARY-02 | 画像锚点悬空 | `new_scenario` 引用不存在的画像 → `propose` 拒绝 `VALIDATION` | `propose` |
 | CANARY-03 | 失败模式写成结果描述 | 提案校验新增规则：拒绝结论式/结果式表述（如「预期结果未达成/任务失败/体验不好」），要求描述可观察失败现象；`new_scenario` / `update_scenario` / `append_failure_mode` 共用 | `propose` |
 | CANARY-04 | 判据引用不存在维度 | `rubric-v1#D9`：`propose` 在 human 模式不校验 rubric 维度（如实记未拦截）；由遗留 `report` 的 `_check_rubric_ref` 拒绝，且 assisted 策略以 `rubric_unresolved` defer | `report`+`assisted_policy`（不虚报 `propose`） |
@@ -415,8 +415,10 @@ annotate=human）。智能体令牌一律 `403 HUMAN_ONLY`（即使手改注册�
 
 **捕获率与门禁口径**：`catch_rate = 捕获的可检项 ÷ 可检项（5 项）`，`raw_coverage`
 与之相同（不再有登记在案的未检缺陷）；`known_gaps` 现为空。`gate.passed` 要求 5 项
-全部捕获。判据的机检覆盖率见 `rubrics` 命令的 `machine_check` 字段（`coverage` =
-带可执行断言（`asserts`）的判据行 ÷ 全部判据行，并列出尚未机检的条目）。
+全部捕获。判据的机检覆盖率见 `rubrics` 命令的 `machine_check` 字段
+（`machine_checkable_pct` = 带合法且非恒真 `asserts` 的待机检维度 ÷ 待机检维度，
+另列 `judged_dimensions` / `human_only_dimensions` 与各维度 `assertable` /
+`validate_errors` / `vacuous`）。
 
 ```bash
 python3 scripts/forge.py --project default canary
@@ -620,22 +622,32 @@ curl -X POST http://127.0.0.1:8765/api/bench-score -H 'Content-Type: application
 |---|---|---|
 | `field_equals` | `path` / `value` | 取值严格相等 |
 | `contains` | `path` / `value` | 子串包含（`value` 空串一律拒收，那是恒真） |
-| `regex` | `path` / `pattern` | 全文匹配（`re.fullmatch`） |
+| `regex` | `path` / `pattern` | 正则部分匹配（`re.search`）；整串匹配须自带 `^...$` 锚点 |
 | `exit_code` | `command` / `expect`（默认 0） | 跑命令取退出码 |
 
 `path` 支持 `a.b[0].c`。评估时在 `evidence.scenario_evals[].observed` 里给同样是
-JSON 的观测（约定字段：`result.text` 产出文本、`result.status` 终态、`steps` 步数），
-`report` 便按场景 `acceptance_ref` 指向的维度跑断言，写进报告的三个字段：
+JSON 的观测（约定字段见判据集的 `observation_contract`，如 `result.text` 产出文本、
+`result.status` 终态、`steps` 步数），`report` 便按场景 `acceptance_ref` 指向的维度
+跑断言，写进报告的三个字段（契约中 `report` / `reports` / `rubrics` 端点的 `fields`
+给出类型与缺失语义）：
 
-- `machine_checks`：逐场景 `{status: checked|no_observation, ok, failed[]}`。
-  **没给观测就记 `no_observation`，绝不当通过**——这是覆盖率缺口的诚实记账。
-- `machine_coverage`：`dims_with_asserts / dims_checked / pct / unobserved[]`。
-- `machine_divergence`：机器判不通过、但人给的总分已过 `pass_rule.min_total` 的条目。
-  这类分歧是「考卷比人严」或「人放水」的客观线索，单列而不并进均分。
+| 字段 | 类型 | 说明与缺失语义 |
+|---|---|---|
+| `scenario_evals[].observed` | object（可选） | 断言据此取值，字段缺失即不通过；未提供/非对象记 `no_observation`、`ok=null`，列入 `unobserved` 不算通过；归档报告剥离 `observed`，仅保留在台账 `evidence_ref` |
+| `asserts` | array（可选） | 维度的可执行断言（组内 AND）；缺失或空=该维度不机检；非法或恒真（`is_vacuous` 整组+逐条）在 `report` 运行期结构化 `VALIDATION` 拒收 |
+| `human_only` | boolean（可选） | `true`=有意人工判读，单列 `human_only_dimensions`、不进机检分母；缺失/false 视为待机检维度 |
+| `human_only_reason` | string（可选） | 人工判读理由；缺失时覆盖率回落为「声明为人工判读」 |
+| `observation_contract` | object（可选） | 判据集自带观测契约（字段/类型/必填条件/缺失语义），约定评估方如何产出 `observed`；缺失表示未声明正式契约，`report` 不强制校验其结构 |
+| `machine_checks` | object | 逐场景 `{rubric_ref, status: checked\|no_observation, ok, failed[]}`；仅带 `asserts` 引用的场景有键，缺键不是通过，`no_observation` 时 `ok=null` |
+| `machine_coverage` | object | `dims_with_asserts / dims_checked / pct / unobserved[]`；无待检断言时 `pct=null` |
+| `machine_divergence` | array | 机器判不通过、但人给总分已过 `pass_rule.min_total` 的条目（空数组=无分歧）；旧报告缺失该字段属兼容情形 |
 
-判据集带了非法断言时 `report` 直接 `VALIDATION` 失败（判据坏了不许出分）；
-`rubrics` 命令的 `machine_check` 字段给出各判据集的机检覆盖率与尚未机检的维度清单，
-即场景维护人的补写工单。分母只算“待机检维度”：维度写 `"human_only": true`
+**没给观测就记 `no_observation`，绝不当通过**——这是覆盖率缺口的诚实记账。
+`machine_divergence` 是「考卷比人严」或「人放水」的客观线索，单列而不并进均分。
+
+判据集带了非法或恒真断言时 `report` 直接 `VALIDATION` 失败（判据坏了/空转不许出分，
+不静默放行）；`rubrics` 命令的 `machine_check` 字段给出各判据集的机检覆盖率与尚未机检的
+维度清单，即场景维护人的补写工单。分母只算“待机检维度”：维度写 `"human_only": true`
 （可附 `human_only_reason`）即声明有意人工判读，单列在 `human_only_dimensions` 里、
 不进分母——避免“故意不机检”被读成“漏做机检”。
 
@@ -706,10 +718,10 @@ python3 scripts/forge.py import-project --name demo --file examples/default.sfpr
 
 ## 版本
 
-当前代码版本 **0.25.0**（契约 0.25.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前代码版本 **0.26.0**（契约 0.26.0 / CONTRACT_VERSION 1.0），完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
+- v0.26.0：`report` 运行期拦截恒真断言（`is_vacuous` 整组+逐条，非法/恒真结构化 `VALIDATION` 拒收）；README/契约/MCP 统一 `regex` 为 `re.search`（整串匹配须自带 `^...$` 锚点）；`report`/`reports`/`rubrics` 端点 `fields` 补全 `observed`/`asserts`/`human_only`/`human_only_reason`/`observation_contract`/`machine_checks`/`machine_coverage`/`machine_divergence` 的类型与缺失语义（不扩写 `contract.notes`）
 - v0.25.0：受审计判据集初始化 `init-rubric --version rubric-vN [--from rubric-vM]`（CLI / `POST /api/init-rubric` / MCP `sf_init_rubric`，admin 组 + HUMAN_ONLY，403 人专属）；`--version` 必填且重名 CONFLICT，复制来源全结构仅改 version、来源字节不变，写入追加台账审计；`_benches/` 只读快照拒绝写入
 - v0.24.1：机检覆盖率区分「漏做」与「有意不机检」（`human_only` 声明与 `human_only_dimensions`，分母只算待机检维度）
-- v0.24.0：收敛与唤醒（只读）`bench-trend` 与 `GET /api/bench-trend`：按 strategy_version 聚合 scores.jsonl，输出 series/convergence/四类 wake_events/recommendation
 
 > AI生成
