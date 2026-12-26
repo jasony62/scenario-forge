@@ -1,5 +1,5 @@
 {
-  "version": "0.34.0",
+  "version": "0.35.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -582,7 +582,7 @@
     }
   },
   "capabilities": {
-    "version": "0.34.0",
+    "version": "0.35.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -632,6 +632,18 @@
         "cli": "bench-catch",
         "http": "POST /api/bench-catch",
         "mcp": "sf_bench_catch"
+      },
+      {
+        "capability": "bench-list",
+        "cli": "bench-list",
+        "http": "GET /api/benches",
+        "mcp": "sf_bench_list"
+      },
+      {
+        "capability": "canary-result",
+        "cli": "canary-result",
+        "http": "GET /api/canary-result",
+        "mcp": "sf_canary_result"
       },
       {
         "capability": "list",
@@ -850,7 +862,7 @@
         "mcp": "sf_set_approval_policy"
       }
     ],
-    "count": 44,
+    "count": 46,
     "diff": {
       "cli_missing": [],
       "http_missing": [],
@@ -3121,6 +3133,60 @@
       ]
     },
     {
+      "id": "bench-list",
+      "method": "GET",
+      "path": "/api/benches",
+      "capability": "bench-list",
+      "summary": "标尺卷清单（只读）：卷面元数据 + 成绩行数 + 最近一行 + 抓住率状态 + 探针 + 闸门",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "project",
+        "benches",
+        "summary"
+      ],
+      "errors": [
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "id": "canary-result",
+      "method": "GET",
+      "path": "/api/canary-result",
+      "capability": "canary-result",
+      "summary": "金丝雀巡检结果（只读）：读 bench/CANARY-RESULT.json，不触发新巡检",
+      "params": {
+        "query": {
+          "project": {
+            "type": "string",
+            "required": false,
+            "desc": "项目名，缺省 default"
+          }
+        }
+      },
+      "returns": [
+        "ok",
+        "project",
+        "exists",
+        "generated_at",
+        "version",
+        "counts",
+        "canaries"
+      ],
+      "errors": [
+        "NOT_FOUND",
+        "VALIDATION"
+      ]
+    },
+    {
       "id": "bench-trend",
       "method": "GET",
       "path": "/api/bench-trend",
@@ -3491,7 +3557,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.34.0",
+      "version": "0.35.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -7401,6 +7467,102 @@
           "description": "管理员专属（控制台/本机 CLI）；智能体令牌 403 FORBIDDEN_SCOPE；不新增 MCP 工具，也不进入免鉴权 /health。by_prompt_version 依据台账里的prompt_role/prompt_version（智能体写库时由 append_ledger 盖章，取该项目生效版：项目覆盖优先），无戳事件归 prompt_version=null 组；入口误用=每个 run 首条调用失败，一次成功率=首条即成功且该 run 内无失败；prompt_sigs 是该版本出现过的提示词正文指纹（sha256 前 12 位），同版本多指纹即正文在版本号不变时被改过"
         }
       },
+      "/api/benches": {
+        "get": {
+          "operationId": "bench_list",
+          "summary": "标尺卷清单（只读）：卷面元数据 + 成绩行数 + 最近一行 + 抓住率状态 + 探针 + 闸门",
+          "tags": [
+            "bench-list"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "project",
+                      "benches",
+                      "summary"
+                    ]
+                  }
+                }
+              }
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ],
+          "description": "以 bench/<BENCH>.json 清单枚举；scores.rows=0 表示该卷没被任何版本跑过；catch.status=unmeasured 表示未注入缺陷版本、抓住率不可判（不等于 100%）"
+        }
+      },
+      "/api/canary-result": {
+        "get": {
+          "operationId": "canary_result",
+          "summary": "金丝雀巡检结果（只读）：读 bench/CANARY-RESULT.json，不触发新巡检",
+          "tags": [
+            "canary-result"
+          ],
+          "responses": {
+            "200": {
+              "description": "成功",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "x-returns": [
+                      "ok",
+                      "project",
+                      "exists",
+                      "generated_at",
+                      "version",
+                      "counts",
+                      "canaries"
+                    ]
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "VALIDATION: VALIDATION"
+            },
+            "404": {
+              "description": "NOT_FOUND: NOT_FOUND"
+            },
+            "default": {
+              "description": "结构化错误：见 components.schemas.Error"
+            }
+          },
+          "parameters": [
+            {
+              "name": "project",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              },
+              "description": "项目名，缺省 default"
+            }
+          ],
+          "description": "exists=false 表示尚无巡检结果（需人执行 canary）；执行本身仍为人专属 sf_canary"
+        }
+      },
       "/api/bench-trend": {
         "get": {
           "operationId": "bench_trend",
@@ -8023,7 +8185,7 @@
         }
       }
     },
-    "x-sf-version": "0.34.0",
+    "x-sf-version": "0.35.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -8993,7 +9155,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.34.0",
+      "version": "0.35.0",
       "contract_version": "1.0",
       "matrix": [
         {
@@ -9043,6 +9205,18 @@
           "cli": "bench-catch",
           "http": "POST /api/bench-catch",
           "mcp": "sf_bench_catch"
+        },
+        {
+          "capability": "bench-list",
+          "cli": "bench-list",
+          "http": "GET /api/benches",
+          "mcp": "sf_bench_list"
+        },
+        {
+          "capability": "canary-result",
+          "cli": "canary-result",
+          "http": "GET /api/canary-result",
+          "mcp": "sf_canary_result"
         },
         {
           "capability": "list",
@@ -9261,7 +9435,7 @@
           "mcp": "sf_set_approval_policy"
         }
       ],
-      "count": 44,
+      "count": 46,
       "diff": {
         "cli_missing": [],
         "http_missing": [],
@@ -9291,6 +9465,8 @@
         "/api/runs",
         "/api/run-detail",
         "/api/friction",
+        "/api/benches",
+        "/api/canary-result",
         "/api/bench-trend",
         "/api/init-rubric",
         "/api/canary",
@@ -9350,7 +9526,8 @@
         "sf_demands",
         "sf_reports",
         "sf_rubrics",
-        "sf_approval_policy"
+        "sf_approval_policy",
+        "sf_canary_result"
       ],
       "scenario_edit": [
         "sf_propose",
@@ -9369,7 +9546,8 @@
       ],
       "eval": [
         "sf_report",
-        "sf_bench_catch"
+        "sf_bench_catch",
+        "sf_bench_list"
       ],
       "admin": [
         "sf_new_project",

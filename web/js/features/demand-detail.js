@@ -43,7 +43,8 @@ export async function openDemandDetail(dm) {
        </table>
        <div style="margin-top:10px"><b>状态流转历史</b></div>
        <ul style="font-size:12px;color:var(--sub);max-height:150px;overflow:auto;padding-left:16px">${hist}</ul>
-       <div style="margin-top:12px;display:flex;justify-content:flex-end">
+       <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+         <div style="display:flex;gap:6px;flex-wrap:wrap">${nextSteps(c.status, dm)}</div>
          <a href="javascript:void(0)" style="color:var(--warn);font-size:13px" data-action="demand:delete-from-detail" data-demand="${esc(dm)}">删除此卡…</a>
        </div>`,
       { okText: '关闭', noCancel: true, wide: true });
@@ -82,4 +83,32 @@ registerAction('demand:delete', d => openDeleteDemand(d.demand));
 registerAction('demand:delete-from-detail', d => {
   closeModal();
   return openDeleteDemand(d.demand);
+});
+
+// 状态流转（人可在控制台代执行）：一次只前进一站，actor 必填
+const NEXT = {
+  derived: { to: 'claimed', label: '标记开发已领取' },
+  claimed: { to: 'delivered', label: '标记已交付（可评审）' },
+  delivered: { to: 'evaluated', label: '标记评估完成' },
+};
+function nextSteps(status, dm) {
+  const n = NEXT[status];
+  if (!n) return '<span style="color:var(--sub);font-size:12px">已到终态（评估完成），无可流转</span>';
+  return `<button class="btn" data-action="demand:status" data-demand="${esc(dm)}" data-to="${esc(n.to)}" data-label="${esc(n.label)}">${esc(n.label)} →</button>
+    <span style="color:var(--sub);font-size:12px;align-self:center">状态单向：已派生 → 已领取 → 已交付 → 已评估；不可回退</span>`;
+}
+
+registerAction('demand:status', async d => {
+  const actor = await modal(`流转 ${d.demand} → ${STATUS_CN[d.to] || d.to}`,
+    `<div>把需求卡 <b>${esc(d.demand)}</b> 推进到「${esc(STATUS_CN[d.to] || d.to)}」。状态单向不可回退，推进后记入卡内历史与台账。</div>
+     <div style="margin-top:8px">执行者 actor（记入台账，缺省 human(console)）：</div>
+     <input type="text" id="ds-actor" value="human(console)">`,
+    { okText: '确认流转',
+      onSubmit: async fields => apiPost('/api/demand-status', {
+        demand_id: d.demand, to: d.to, actor: (fields['ds-actor'] || '').trim() || 'human(console)' }) });
+  if (!actor) return;
+  closeModal();
+  toast(`已流转：${d.demand} → ${STATUS_CN[d.to] || d.to}`);
+  loadDemands();
+  openDemandDetail(d.demand);
 });

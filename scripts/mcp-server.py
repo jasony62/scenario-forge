@@ -307,6 +307,32 @@ TOOLS = [
         "annotate": "read",
     },
     {
+        "name": "sf_bench_list",
+        "description": "标尺卷清单（只读）：枚举活项目 bench/ 下的 BENCH-xxx 清单，逐卷给出"
+                       "卷面元数据（base_project/frozen_at/frozen_by/rubric_ref/pass_line/members_count）、"
+                       "scores.rows 成绩行数与 strategy_versions 数、最近一行（mean_total/pass_rate/"
+                       "f1_count/candidate/suite_id）、catch 状态（unmeasured/pass/blocking，含 catch_rate）、"
+                       "probes 是否存在、以及 gate（训练/守护）决定。"
+                       "summary 给出 benches/with_scores/empty/score_rows/catch_measured。"
+                       "用途：先看清单再决定跑哪卷、哪卷还空着。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "活项目名，缺省 default"),
+        }},
+        "args": lambda kw: ["--project", kw.get("project") or "default", "bench-list"],
+        "annotate": "read",
+    },
+    {
+        "name": "sf_canary_result",
+        "description": "金丝雀巡检结果（只读）：读 bench/CANARY-RESULT.json，不触发新巡检。"
+                       "返回 {ok,project,exists,generated_at,version,counts:{total,by_status},canaries}；"
+                       "exists=false 表示尚无结果（执行巡检本身是人专属 sf_canary，智能体不可调用）。",
+        "inputSchema": {"type": "object", "properties": {
+            "project": _p("project", "活项目名，缺省 default"),
+        }},
+        "args": lambda kw: ["--project", kw.get("project") or "default", "canary-result"],
+        "annotate": "read",
+    },
+    {
         "name": "sf_check",
         "description": "数据一致性巡检：孤儿引用/网格不一致/悬空场景集引用。只读。"
                        "返回 {project,ok,problems,checked}；发现问题 ok=false 但仍返回报告。",
@@ -1051,6 +1077,8 @@ TOOL_HTTP = {
     "sf_bench_run": ("POST", "/api/bench-run", _bench_run_body),
     "sf_bench_score": ("POST", "/api/bench-score", _bench_score_body),
     "sf_bench_catch": ("POST", "/api/bench-catch", _bench_catch_body),
+    "sf_bench_list": ("GET", "/api/benches", _g("/api/benches")),
+    "sf_canary_result": ("GET", "/api/canary-result", _g("/api/canary-result")),
 }
 
 

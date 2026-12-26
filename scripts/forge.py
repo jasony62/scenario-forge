@@ -4691,6 +4691,130 @@ def cmd_bench_trend(proj, args):
     return None
 
 
+def cmd_bench_list(proj, _args):
+    """标尺卷清单（只读）：卷面元数据 + 成绩行数 + 最近一行 + 抓住率 + 探针 + 闸门。
+
+    以本项目 bench/<BENCH>.json 清单为准枚举；不解包 _benches/ 快照内容，
+    快照完整性只在 bench-run / bench-score 时按 members_hash 校验。
+    """
+    bdir = paths.project_bench_dir(proj.name)
+    items = []
+    if bdir.is_dir():
+        for p in sorted(bdir.glob("BENCH-*.json")):
+            m = re.match(r"^(BENCH-\d{3,})\.json$", p.name)
+            if not m:
+                continue
+            bench_id = m.group(1)
+            if bench_id.endswith(".gate"):
+                continue
+            try:
+                manifest = load_json(p)
+            except (OSError, json.JSONDecodeError) as e:
+                items.append({"bench_id": bench_id, "broken": f"清单损坏：{e}"})
+                continue
+            if not isinstance(manifest, dict):
+                items.append({"bench_id": bench_id, "broken": "清单须为 JSON 对象"})
+                continue
+            rows = _load_bench_score_rows(bdir / f"{bench_id}.scores.jsonl")
+            catches = _load_catch_rows(proj, bench_id)
+            last = rows[-1] if rows else None
+            last_catch = catches[-1] if catches else None
+            gate_file = bdir / f"{bench_id}.gate.json"
+            gate = None
+            if gate_file.is_file():
+                try:
+                    gate = load_json(gate_file)
+                except (OSError, json.JSONDecodeError):
+                    gate = None
+            members = [str(x) for x in (manifest.get("members") or [])]
+            items.append({
+                "bench_id": bench_id,
+                "base_project": manifest.get("base_project"),
+                "frozen_at": manifest.get("frozen_at"),
+                "frozen_by": manifest.get("frozen_by"),
+                "note": manifest.get("note") or "",
+                "rubric_ref": manifest.get("rubric_ref") or BENCH_DEFAULT_RUBRIC,
+                "pass_line": manifest.get("pass_line", BENCH_DEFAULT_PASS_LINE),
+                "members": members,
+                "members_count": len(members),
+                "members_hash": manifest.get("members_hash"),
+                "scores": {
+                    "rows": len(rows),
+                    "strategy_versions": len({str(r.get("strategy_version") or "")
+                                              for r in rows if r.get("strategy_version")}),
+                    "last": None if last is None else {
+                        k: last.get(k) for k in ("run_at", "strategy_version", "candidate",
+                                                 "suite_id", "repeat", "mean_total",
+                                                 "pass_rate", "f1_count", "via")},
+                },
+                "catch": {
+                    "records": len(catches),
+                    "catch_rate": (last_catch or {}).get("catch_rate"),
+                    "ok": (last_catch or {}).get("ok"),
+                    "run_at": (last_catch or {}).get("run_at"),
+                    "total": (last_catch or {}).get("total"),
+                    "caught": (last_catch or {}).get("caught"),
+                    "control_violations": (last_catch or {}).get("control_violations"),
+                    "status": "unmeasured" if not catches else (
+                        "pass" if (last_catch or {}).get("ok") else "blocking"),
+                },
+                "probes": _bench_probes_file(proj, bench_id).is_file(),
+                "gate": None if not isinstance(gate, dict) else {
+                    k: gate.get(k) for k in ("mode", "strategy_version", "decided_at",
+                                             "decided_by", "pr_id")},
+            })
+    with_scores = [x for x in items if (x.get("scores") or {}).get("rows")]
+    print(json.dumps({
+        "ok": True,
+        "project": proj.name,
+        "benches": items,
+        "summary": {
+            "benches": len(items),
+            "with_scores": len(with_scores),
+            "empty": len(items) - len(with_scores),
+            "score_rows": sum((x.get("scores") or {}).get("rows") or 0 for x in items),
+            "catch_measured": sum(1 for x in items
+                                  if (x.get("catch") or {}).get("status") != "unmeasured"),
+        },
+        "note": "只读清单：成绩行数为 0 的卷等于没被任何版本跑过；"
+                "catch.status=unmeasured 表示未注入缺陷版本，抓住率不可判（不等于 100%）",
+    }, ensure_ascii=False, indent=2))
+    return None
+
+
+def cmd_canary_result(proj, _args):
+    """金丝雀巡检结果（只读）：读 bench/CANARY-RESULT.json，不触发新巡检。"""
+    target = paths.project_bench_dir(proj.name) / "CANARY-RESULT.json"
+    if not target.is_file():
+        print(json.dumps({"ok": True, "project": proj.name, "exists": False,
+                          "file": str(target),
+                          "note": "尚无巡检结果：由人在控制台或 CLI 执行 canary 生成"
+                                  "（一次性副本注入，不改活库）"}, ensure_ascii=False, indent=2))
+        return None
+    try:
+        data = load_json(target)
+    except (OSError, json.JSONDecodeError) as e:
+        die(f"金丝雀结果文件损坏：{e}", "VALIDATION", {"file": str(target)})
+    if not isinstance(data, dict):
+        die("金丝雀结果须为 JSON 对象", "VALIDATION", {"file": str(target)})
+    canaries = data.get("canaries") or []
+    statuses = {}
+    for c in canaries:
+        st = str((c or {}).get("status") or ("caught" if (c or {}).get("caught") else "unknown"))
+        statuses[st] = statuses.get(st, 0) + 1
+    print(json.dumps({
+        "ok": bool(data.get("ok")),
+        "project": proj.name,
+        "exists": True,
+        "file": str(target),
+        "generated_at": data.get("generated_at"),
+        "version": data.get("version"),
+        "counts": {"total": len(canaries), "by_status": statuses},
+        "canaries": canaries,
+    }, ensure_ascii=False, indent=2))
+    return None
+
+
 def cmd_check(proj, _args):
     """数据一致性巡检：孤儿引用/网格不一致/id 复用，发现问题不动手只报告。"""
     problems = []
@@ -5367,6 +5491,14 @@ def main():
     p.add_argument("--probes", default="",
                    help="探针清单路径（缺省 bench/<卷>.probes.json）")
     p.set_defaults(func=cmd_bench_catch)
+
+    p = sub.add_parser("bench-list",
+                       help="标尺卷清单（只读）：卷面元数据 + 成绩行数 + 最近一行 + 抓住率 + 闸门")
+    p.set_defaults(func=cmd_bench_list)
+
+    p = sub.add_parser("canary-result",
+                       help="金丝雀巡检结果（只读，不触发新巡检）")
+    p.set_defaults(func=cmd_canary_result)
 
     p = sub.add_parser("check", help="数据一致性巡检（孤儿引用/网格一致/id 复用 + 成绩覆盖/提示词指纹）")
     p.add_argument("--strict", action="store_true",

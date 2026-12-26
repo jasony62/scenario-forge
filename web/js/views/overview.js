@@ -96,6 +96,46 @@ export async function loadOverview() {
     $('#policy-card').innerHTML = '';
   }
 
+  // 考卷与运行诊断（v0.35）：check 的 problems/warnings + 摩擦指标 + 金丝雀入口
+  $('#diagnostics-card').innerHTML = '';
+  try {
+    const [ck, fr] = await Promise.all([
+      api('/api/check'),
+      api('/api/friction').catch(() => null),
+    ]);
+    const probs = ck.problems || [];
+    const warns = ck.warnings || [];
+    const cov = ck.bench_coverage || {};
+    const ids = Object.keys(cov);
+    const filled = ids.filter(k => (cov[k] || 0) > 0);
+    const empty = ids.filter(k => !(cov[k] || 0));
+    const ov = ck.prompt_overrides || [];
+    const noSig = ov.filter(x => !x.sig_recorded);
+    const coverRow = ids.length
+      ? `${ids.length} 卷 · 有成绩 <b>${filled.length}</b> · 空卷 <b style="color:${empty.length ? 'var(--warn)' : 'inherit'}">${empty.length}</b>${empty.length ? `（${empty.join('、')}）` : ''}`
+      : '尚无标尺卷（冻结后才有成绩覆盖可算）';
+    const ckBadge = probs.length
+      ? `<span class="badge deprecated">${probs.length} 个问题</span>`
+      : (warns.length ? `<span class="badge pending">${warns.length} 条提醒</span>` : '<span class="badge active">巡检通过</span>');
+    const f = fr && (fr.metrics || fr) || {};
+    const cnt = (fr && fr.counts) || {};
+    const frictionRow = fr ? `
+      <div class="row"><b>摩擦指标</b>错误率 ${esc(pct1(f.error_rate))} ｜ 调用密度 ${esc(num1(f.call_density))} ｜ 返工率 ${esc(pct1(f.rework_rate))} ｜ 自省返工率 ${esc(pct1(f.self_rework_rate))} ｜ 绕行率 ${esc(pct1(f.offbook_rate))}
+        <span style="color:var(--sub)">（近 ${esc(fr.days ?? fr.window_days ?? 30)} 天 ${esc(cnt.calls ?? 0)} 次调用，失败 ${esc(cnt.failed ?? 0)} / 被拒 ${esc(cnt.denied ?? 0)}）</span></div>`
+      : '<div class="row"><b>摩擦指标</b><span style="color:var(--sub)">不可用</span></div>';
+    $('#diagnostics-card').innerHTML = `<div class="detail">
+      <h3>🧪 考卷与运行诊断</h3>
+      <div class="row"><b>考卷健康</b>${ckBadge} ｜ ${coverRow}</div>
+      <div class="row"><b>提示词覆盖</b>${ov.length ? `${ov.length} 项自定义版本${noSig.length ? ` · <span style="color:var(--warn)">${noSig.length} 项无正文指纹</span>` : ' · 全部带正文指纹'}` : '<span style="color:var(--sub)">全部使用内置模板</span>'}</div>
+      ${frictionRow}
+      ${warns.length ? `<div class="row" style="color:var(--sub);font-size:12.5px">${esc(warns[0])}${warns.length > 1 ? `　等 ${warns.length} 条` : ''}</div>` : ''}
+      <div class="row" style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn" style="padding:1px 12px" data-action="diag:detail">查看巡检详情</button>
+        <button class="btn" style="padding:1px 12px" data-action="nav:go" data-panel="suites">去标尺卷</button>
+        <button class="btn" style="padding:1px 12px" data-action="canary:result">金丝雀结果</button>
+      </div></div>`;
+  } catch (_) { $('#diagnostics-card').innerHTML = ''; }
+
   // 初始化向导（空库/未就绪时显示步骤清单与完成态）
   const grid = await api('/api/grid');
   const axisReady = (grid.task_axis || []).length > 0;
@@ -149,4 +189,31 @@ registerAction('policy:disable', async () => {
   await apiPost('/api/set-approval-policy', { mode: 'human', note: '控制台关闭' });
   toast('已回到人审模式');
   await loadOverview();
+});
+
+// ---------------------------------------------------------------- 诊断（v0.35）
+const pct1 = v => (v == null ? '—' : (Number(v) * 100).toFixed(1) + '%');
+const num1 = v => (v == null ? '—' : Number(v).toFixed(3));
+
+registerAction('diag:detail', async () => {
+  let ck;
+  try { ck = await api('/api/check'); } catch (e) { toast('巡检读取失败：' + e.message); return; }
+  const li = arr => (arr || []).map(x => `<li>${esc(x)}</li>`).join('');
+  const cov = ck.bench_coverage || {};
+  const covRows = Object.entries(cov).map(([k, v]) =>
+    `<tr><td>${esc(k)}</td><td>${esc(v)} 行</td><td>${v > 0 ? '<span class="badge active">有成绩</span>' : '<span class="badge pending">空卷</span>'}</td></tr>`).join('');
+  const po = (ck.prompt_overrides || []).map(x =>
+    `<tr><td>${esc(x.role)}</td><td>v${esc(x.version)}</td>
+      <td>${x.sig_recorded ? `<code>${esc(x.prompt_sig)}</code>` : '<span style="color:var(--warn)">无指纹</span>'}</td></tr>`).join('');
+  await modal('巡检详情（check）',
+    `<div style="margin-bottom:6px"><b>问题</b>（${(ck.problems || []).length}）</div>
+     <ul style="margin:0 0 8px 18px;line-height:1.6">${li(ck.problems) || '<li style="color:var(--sub)">无</li>'}</ul>
+     <div style="margin-bottom:6px"><b>提醒</b>（${(ck.warnings || []).length}）</div>
+     <ul style="margin:0 0 8px 18px;line-height:1.6">${li(ck.warnings) || '<li style="color:var(--sub)">无</li>'}</ul>
+     <div style="margin-bottom:4px"><b>成绩覆盖</b></div>
+     <table style="margin-bottom:8px"><tr><th>标尺卷</th><th>成绩行</th><th>状态</th></tr>${covRows || '<tr><td colspan="3" style="color:var(--sub)">尚无标尺卷</td></tr>'}</table>
+     <div style="margin-bottom:4px"><b>提示词覆盖（正文指纹）</b></div>
+     <table><tr><th>角色</th><th>版本</th><th>prompt_sig</th></tr>${po || '<tr><td colspan="3" style="color:var(--sub)">无自定义覆盖</td></tr>'}</table>
+     <div style="margin-top:8px;color:var(--sub);font-size:12px">命令行 <code>check --strict</code> 可把提醒升格为问题并以非零退出，便于接流水线。</div>`,
+    { okText: '关闭', noCancel: true, wide: true });
 });

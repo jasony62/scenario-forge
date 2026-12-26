@@ -26,7 +26,7 @@
   <button data-p="grid">坐标网格</button>
   <button data-p="scenarios">场景库</button>
   <button data-p="pending">待审变更</button>
-  <button data-p="suites">场景集</button>
+  <button data-p="suites">考卷</button>
   <button data-p="demands">需求卡</button>
   <button data-p="ledger">台账</button>
   <button data-p="agents">智能体</button>
@@ -36,6 +36,7 @@
     <div class="cards" id="kpis"></div>
     <div id="setup-wizard"></div>
     <div id="agent-wizard"></div>
+    <div id="diagnostics-card"></div>
     <div id="policy-card"></div>
     <details class="hint" style="padding:8px 12px;border:1px dashed var(--line);border-radius:6px"><summary style="cursor:pointer">指标说明</summary>覆盖率 = 非空格子/总格子；最近一轮评估 = 最新报告中的 F1/F2 打回数（按场景计）。待审变更超过预期请及时处理。指标卡可点击跳转。</details>
     <div id="overview-detail"></div>
@@ -95,13 +96,31 @@
   </section>
 
   <section class="panel" id="p-suites">
-    <div class="hint">场景集 = 从活库按规则抽出的快照（组卷产物），是一次迭代的冻结输入；组卷由场景管理智能体或人在此触发。</div>
-    <div class="toolbar">
-      <button class="btn" id="suite-build" data-action="suite:build">按规则组卷（build-suite）</button>
-      <button class="btn" id="suite-custom" data-action="suite:custom">自选组卷（人工特卷）</button>
-      <span class="hint" style="margin:0">规则卷保证抽样公平（失败优先/画像保底/轴配比）；自选卷用于人工点名专项考查（如复测指定场景）。组卷后场景冻结，交派生生成需求卡。</span>
-    </div>
-    <div id="suite-list"></div>
+    <div class="hint" id="suites-hint">考卷页分两段：<b>场景集</b> = 从活库按规则抽出的快照（一次迭代的冻结输入）；<b>标尺卷</b> = 由场景集或指定成员冻结出的不可变评测基线（卷号只增不改，跨策略版本累积成绩，用来判收敛与是否转守护）。</div>
+    <details open id="suite-section" style="margin:0 0 10px;border:1px dashed var(--line);border-radius:8px;padding:0">
+      <summary style="padding:8px 12px;cursor:pointer;font-size:13px;color:var(--sub)">📦 场景集（组卷产物：一次迭代的冻结输入，派生即成需求卡）</summary>
+      <div style="padding:6px 10px 10px">
+        <div class="toolbar">
+          <button class="btn" id="suite-build" data-action="suite:build">按规则组卷（build-suite）</button>
+          <button class="btn" id="suite-custom" data-action="suite:custom">自选组卷（人工特卷）</button>
+          <span class="hint" style="margin:0">规则卷保证抽样公平（失败优先/画像保底/轴配比）；自选卷用于人工点名专项考查。组卷后场景冻结。</span>
+        </div>
+        <div id="suite-list"></div>
+      </div>
+    </details>
+    <details open id="bench-section" style="margin:0;border:1px dashed var(--line);border-radius:8px;padding:0">
+      <summary style="padding:8px 12px;cursor:pointer;font-size:13px;color:var(--sub)">⛳ 标尺卷（评测基线：成绩覆盖 / 抓住率 / 收敛与闸门）</summary>
+      <div style="padding:6px 10px 10px">
+        <div class="toolbar">
+          <button class="btn" data-action="bench:freeze">冻结新标尺卷</button>
+          <button class="btn" data-action="canary:result">金丝雀巡检结果</button>
+          <button class="btn" data-action="nav:go" data-panel="suites">刷新</button>
+          <span class="hint" id="bench-summary" style="margin:0"></span>
+        </div>
+        <div class="hint" style="margin:0 0 6px">冻结 / 运行 / 出分是本机人专属操作（智能体令牌 403 HUMAN_ONLY）；抓判与趋势只读。空卷 = 没被任何版本跑过；抓住率「未注入」= 无缺陷探针，不等于 100% 抓住。</div>
+        <div id="bench-list"></div>
+      </div>
+    </details>
   </section>
 
   <section class="panel" id="p-demands">

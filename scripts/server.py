@@ -1003,6 +1003,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*self._forge(pa + ["export-project", "--scope", scope]))
         if path == "/api/stats":
             return self._send(*self._forge(pa + ["stats"]))
+        if path == "/api/benches":
+            return self._send(*self._forge(pa + ["bench-list"]))
+        if path == "/api/canary-result":
+            return self._send(*self._forge(pa + ["canary-result"]))
         if path == "/api/check":
             # 巡检发现问题（rc!=0）时 forge 仍输出完整报告：run_forge 已透传为 (200, 报告)
             return self._send(*self._forge(pa + ["check"]))

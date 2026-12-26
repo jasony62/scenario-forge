@@ -40,7 +40,7 @@ python3 scripts/acceptance.py --project default
 | 端到端链路 | scripts/smoke.py | 业务全链 + 防护断言（67 项），验证「能跑通」 |
 | CLI 核心 | tests/test_forge.py | 项目生命周期、画像/网格初始化、提案七字段校验、全部 op、组卷规则、需求卡状态机、评估回写、stats/check、四项摩擦指标与绕行巡检、标尺卷冻结/运行/出分/抓住率与只读保护、结构化错误码、幂等/分页、错误分支 |
 | HTTP 转接 | tests/test_server.py | 全部 GET/POST 端点、契约/健康/自省端点、错误码与状态码对齐、审批/提案/组卷/派生/关轮经 API 全链、标尺卷冻结经 HTTP 转接、台账分页 |
-| MCP 协议 | tests/test_mcp.py | 握手/ping、47 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
+| MCP 协议 | tests/test_mcp.py | 握手/ping、49 工具 schema 与注解、structuredContent/isError、只读+写链路、必填/白名单/整型校验、协议错误码 |
 | 智能体接入 | tests/test_agents.py | 令牌签发/落盘无明文、HUMAN_ONLY 硬拦（含手改注册表）、scope 矩阵、过期/停用/轮换、--token 会话配对、/api/friction 管理员权限、/api/canary / /api/bench-freeze / /api/bench-run / /api/bench-score 人专属 403、事件日志与轮转、提示词版本、MCP 映射快照 |
 | MCP 远程接入 | tests/test_mcp_http.py | POST /mcp 握手与协议协商、Mcp-Session-Id 会话（缺/未知/结束/无状态）、scope 过滤与人专属剔除、越权与令牌错误、GET/DELETE 边界、审计 via=mcp-http |
 | 契约一致性 | tests/test_contract.py | 契约端点 ↔ server 路由、能力矩阵 ↔ MCP 工具（元工具单独对账）、落盘 api-schema.json 与代码同源（防漂移） |
@@ -73,7 +73,7 @@ curl localhost:8765/api/capabilities         # 三端能力矩阵（aligned=true
 | `sf_contract(section="endpoints")` | 端点索引：`id/method/path/summary/capability`，**不含** `params/returns` | 约 8.5 KB | 「找端点」 |
 | `sf_contract(endpoint="propose")` | 单个端点全量：入参、返回字段、错误码 | 0.2–1.1 KB（`propose` 0.7 KB） | 「用一个端点」 |
 | `sf_contract(section="enums")` 等 | 单分区：`enums` / `state_machines` / `proposal_ops` / `error_codes` / `capabilities` / `mcp_http` / `notes` | 0.7–4.6 KB | 只补某一类语义 |
-| `sf_contract(section="all")` | 旧全量（含 67 个端点明细） | 约 41–49 KB | 兼容与导出，不建议智能体默认读 |
+| `sf_contract(section="all")` | 旧全量（含 69 个端点明细） | 约 41–49 KB | 兼容与导出，不建议智能体默认读 |
 
 三端同一口径：MCP 工具参数 `section` / `endpoint`；HTTP `GET /api/contract?section=&endpoint=`；
 CLI `forge.py contract --section/--endpoint`。`--out` 仍写全量 `docs/api-schema.json`。
@@ -171,7 +171,7 @@ HTTP 网关、数据目录权限）。响应带 `X-Request-Id` 与 `X-SF-Version
 
 20 个智能体接入端点经 `/openapi.json` 暴露；MCP 两种传输的端点与协议版本见 `x-sf-mcp-http`。
 
-47 个工具（`sf_` 前缀，44 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写）
+49 个工具（`sf_` 前缀，46 业务 + 3 元工具），协议为 stdio JSON-RPC（零依赖手写）
 与 Streamable HTTP（同一工具表，`POST /mcp`），
 另实现 MCP 标准 `prompts/list` / `prompts/get`（拉取角色提示词）。返回结构：
 `result.content[0].text`（JSON 字符串，兼容旧客户端）+ `result.structuredContent`（解析后结构）
@@ -242,7 +242,7 @@ scenario-forge/
     prompts.py             # 角色提示词模板（内置默认 + 项目覆盖 + 版本历史）
     server.py              # 本地薄服务：托管控制台 + JSON API + 鉴权中间件/事件日志/运行监控
     bundle.py              # 项目包导出/导入与校验（.sfproj.json）
-    mcp-server.py          # MCP stdio 服务（47 工具；HTTP 网关或本机 CLI 双模式）
+    mcp-server.py          # MCP stdio 服务（49 工具；HTTP 网关或本机 CLI 双模式）
     mcp_http.py            # MCP Streamable HTTP 传输（POST /mcp，远程接入；工具表复用 mcp-server.py）
     smoke.py               # 一键端到端冒烟
     acceptance.py          # 智能体接入面验收（经 MCP 只读自检）
@@ -260,7 +260,7 @@ scenario-forge/
     js/
       main.js              # 入口：项目切换、面板路由（含二级子页 hash）、全局动作装配
       core/                # 基础设施：api（含 401 配对）/ dom / modal / toast / router / actions / meta / draft / pagination / labels
-      views/               # 8 个面板视图：overview / grid / scenarios / pending / suites / demands / ledger / agents（四子页）
+      views/               # 8 个面板视图：overview / grid / scenarios / pending / suites（考卷：场景集 + 标尺卷两段）/ demands / ledger / agents（四子页）
       features/            # 跨视图弹窗与动作：场景/场景集/需求卡详情、场景提案表单、评估报告表单
 ```
 
@@ -625,6 +625,8 @@ curl -X POST http://127.0.0.1:8765/api/bench-score -H 'Content-Type: application
 | `bench-freeze` | **人专属**：冻结标尺卷（只读快照 `_benches/BENCH-xxx-<base>/` + `<项目>/bench/BENCH-xxx.json/.scores.jsonl`；卷号只增不改，重复冻结 CONFLICT） | **人（经 Web / 本机）** |
 | `bench-run --bench BENCH-x --run-id R [--repeat N]` | **人专属**：按标尺卷生成一次性基准 suite（成员取自清单；不改活库业务与只读快照） | **人（经 Web / 本机）** |
 | `bench-trend --bench BENCH-x [--window 3] [--eps 0.10]` | **管理员/本机 CLI（只读）**：跨策略版本趋势——收敛判定（最近 window 版 mean_total 极差 ≤ eps 且窗口内无 F1）、四类唤醒事件（缺陷跨版本复发 / 分数回退 / 重跑不稳 / 报告缺失）+ 两类抓住率事件（catch_miss / catch_unmeasured，阻断型）、训练·守护建议 | 管理员 / 本机 CLI |
+| `bench-list` | 标尺卷清单（只读）：逐卷给出卷面元数据、成绩行数与策略版本数、最近一行（均分/通过率/F1 数）、抓住率状态（unmeasured/pass/blocking）、探针是否存在、闸门决定；`summary` 给 with_scores/empty/score_rows/catch_measured | 只读（控制台 / 智能体） |
+| `canary-result` | 金丝雀巡检**结果**（只读）：读 `bench/CANARY-RESULT.json`，`exists=false` 表示尚未巡检；执行本身仍为人专属 `canary` | 只读 |
 | `bench-catch --bench BENCH-x --suite SUITE-x [--probes P]` | 考卷抓住率判定：按 `bench/BENCH-x.probes.json` 探针清单看注入缺陷是否被对应卡判失败，追加 `BENCH-x.catch.jsonl`；无清单 `status=not_applicable`（未注入 ≠ 100%），未达标/未测在 `bench-trend` 里记为阻断型事件。手册见 `docs/bench-probes.md` | 管理员 / 评估类智能体 |
 | `bench-score --bench BENCH-x --suite SUITE-x [--repeat N] [--strategy-version S]` | **人专属**：校验 `members_hash` 后从对应报告出分并幂等追加 `scores.jsonl`；同策略两跑计算方差门（差 ≤ 0.10） | **人（经 Web / 本机）** |
 

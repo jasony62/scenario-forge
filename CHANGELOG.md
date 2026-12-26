@@ -3,6 +3,33 @@
 代码版本以 `scripts/contract.py` 的 `VERSION` 为准（`/health`、响应头 `X-SF-Version` 同源）。
 标「文档」的条目只改说明，代码版本不变。
 
+## v0.35.0
+
+- **控制台补齐标尺卷与诊断入口（人专属操作终于有界面）**：此前 `bench-freeze / bench-run /
+  bench-score / bench-catch / bench-trend`、`check`、`friction`、`canary` 只有 CLI/MCP，
+  Web 一个入口都没有。本版：
+  - 「场景集」页改名「考卷」，分**场景集**（组卷产物）与**标尺卷**两段；标尺卷逐卷显示
+    成绩行数/策略版本数、最近一次均分与通过率与 F1 数、抓住率状态（未注入显示「未注入」
+    而不是 0）、闸门模式与对齐情况，行内可冻结 / 运行 / 出分 / 抓判 / 看趋势详情。
+  - 总览新增「考卷与运行诊断」卡：`check` 的 problems/warnings、每卷成绩覆盖、提示词覆盖
+    与正文指纹缺失数、五项摩擦指标与调用计数，入口指向巡检详情、标尺卷、金丝雀结果。
+  - 需求卡详情加状态流转按钮（已派生 → 已领取 → 已交付 → 已评估，actor 缺省
+    `human(console)`），补上原先只能敲 `demand-status` 的流程断点。
+- **新增两条只读端点 / MCP 工具**（`bench-list`、`canary-result`）：`GET /api/benches` 汇总
+  每卷元数据与成绩/抓住率/闸门（`summary` 给 with_scores/empty/score_rows/catch_measured），
+  `GET /api/canary-result` 只读巡检结果（`exists=false` 表示尚未巡检，执行本身仍为人专属）。
+  端点 67 → **69**，MCP 工具 47 → **49**（`sf_bench_list` 入 eval 组、`sf_canary_result` 入
+  read 组），端点/能力/工具三处同源登记。
+- **红线未动**：不内置智能体；冻结/运行/出分/巡检仍为 HUMAN_ONLY（智能体令牌 403）；
+  活库写入仍只有「人 approve」与「项目授权 auto:policy」两个入口；控制台同源无令牌直呼
+  人专属端点属既有约定，未新增第三条写库通道。
+- **修一个让测试静默不跑的真缺陷**：`tests/test_forge.py` 的 `if __name__ == "__main__":
+  unittest.main()` 位于文件中部，其后定义的测试类在解释器到达该行时还不存在，因此
+  v0.34.0 新增的 8 个用例（抓住率/唤醒/覆盖/指纹别名）此前**从未真正执行**。本版把入口移到
+  文件末尾，forge 套件从「111 通过」变为「122 通过」（含这 8 个 + 本版 3 个）。
+- 测试 **290**（forge 122 + server 31 + agents 27 + http 21 + assertion 31 + mcp 15 +
+  contract 21 + policy 10 + bundle 6 + clock 6）。
+
 ## v0.32.0
 
 - **提示词正文指纹 `prompt_sig`**：`prompt_stamp` 与调用事件同时盖 `prompt_sig`

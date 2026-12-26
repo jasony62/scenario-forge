@@ -10,7 +10,7 @@
 导出：python3 scripts/forge.py contract [--out docs/api-schema.json]
 """
 
-VERSION = "0.34.0"
+VERSION = "0.35.0"
 CONTRACT_VERSION = "1.0"
 PROTOCOL = ("HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 "
             "+ MCP Streamable HTTP（POST /mcp，远程接入）")
@@ -416,6 +416,8 @@ CAPABILITIES = [
     ("bench-run", "bench-run", "POST /api/bench-run", "sf_bench_run"),
     ("bench-score", "bench-score", "POST /api/bench-score", "sf_bench_score"),
     ("bench-catch", "bench-catch", "POST /api/bench-catch", "sf_bench_catch"),
+    ("bench-list", "bench-list", "GET /api/benches", "sf_bench_list"),
+    ("canary-result", "canary-result", "GET /api/canary-result", "sf_canary_result"),
     ("list", "list", "GET /api/scenarios", "sf_list_scenarios"),
     ("scenario-detail", "scenario-detail", "GET /api/scenario-detail", "sf_scenario_detail"),
     ("personas", "personas", "GET /api/personas", "sf_personas"),
@@ -463,14 +465,14 @@ TOOL_GROUPS = {
         "sf_list_scenarios", "sf_scenario_detail", "sf_demand_detail",
         "sf_personas", "sf_grid", "sf_suite_detail", "sf_suites", "sf_ledger",
         "sf_pending", "sf_demands", "sf_reports", "sf_rubrics",
-        "sf_approval_policy",
+        "sf_approval_policy", "sf_canary_result",
     ],
     "scenario_edit": [
         "sf_propose", "sf_add_persona", "sf_set_grid", "sf_update_persona",
     ],
     "suite": ["sf_build_suite", "sf_custom_suite", "sf_close_suite"],
     "demand": ["sf_derive", "sf_demand_status"],
-    "eval": ["sf_report", "sf_bench_catch"],
+    "eval": ["sf_report", "sf_bench_catch", "sf_bench_list"],
     # admin 组永不对智能体开放（人专属；含 sf_delete_demand/sf_delete_persona 删库类）
     "admin": [
         "sf_new_project", "sf_rename_project", "sf_delete_project",
@@ -719,6 +721,21 @@ AGENT_ADMIN_ENDPOINTS = [
              "项目覆盖优先），无戳事件归 prompt_version=null 组；入口误用=每个 run 首条调用"
              "失败，一次成功率=首条即成功且该 run 内无失败；prompt_sigs 是该版本出现过的"
             "提示词正文指纹（sha256 前 12 位），同版本多指纹即正文在版本号不变时被改过"},
+    {"id": "bench-list", "method": "GET", "path": "/api/benches",
+     "capability": "bench-list",
+     "summary": "标尺卷清单（只读）：卷面元数据 + 成绩行数 + 最近一行 + 抓住率状态 + 探针 + 闸门",
+     "params": {"query": Q_PROJECT},
+     "returns": ["ok", "project", "benches", "summary"],
+     "errors": ["NOT_FOUND"],
+     "note": "以 bench/<BENCH>.json 清单枚举；scores.rows=0 表示该卷没被任何版本跑过；"
+             "catch.status=unmeasured 表示未注入缺陷版本、抓住率不可判（不等于 100%）"},
+    {"id": "canary-result", "method": "GET", "path": "/api/canary-result",
+     "capability": "canary-result",
+     "summary": "金丝雀巡检结果（只读）：读 bench/CANARY-RESULT.json，不触发新巡检",
+     "params": {"query": Q_PROJECT},
+     "returns": ["ok", "project", "exists", "generated_at", "version", "counts", "canaries"],
+     "errors": ["NOT_FOUND", "VALIDATION"],
+     "note": "exists=false 表示尚无巡检结果（需人执行 canary）；执行本身仍为人专属 sf_canary"},
     {"id": "bench-trend", "method": "GET", "path": "/api/bench-trend",
      "capability": "bench-trend",
      "summary": "标尺卷跨版本趋势（只读）：按 strategy_version 聚合 scores.jsonl，"

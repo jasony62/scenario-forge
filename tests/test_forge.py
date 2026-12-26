@@ -3422,13 +3422,6 @@ def cleanup_test_project():
     run("delete-project", "--name", TEST_PROJECT, "--confirm", TEST_PROJECT)
 
 
-if __name__ == "__main__":
-    try:
-        unittest.main(verbosity=2)
-    finally:
-        # 直接跑本文件时结束清理（unittest discover 模式由各 tearDownClass 兜底）
-        pass
-
 class TestBenchCatchAndWake(unittest.TestCase):
     """v0.34.0：抓住率判定（探针/not_applicable）+ 四类唤醒事件 + 覆盖巡检。"""
 
@@ -3625,6 +3618,148 @@ class TestBenchCatchAndWake(unittest.TestCase):
         self.assertTrue(any("BENCH-002" in p for p in out["problems"]))
 
 
+class TestBenchListAndCanaryResult(unittest.TestCase):
+    """v0.35.0：标尺卷清单（成绩行/抓住率/闸门聚合）与金丝雀结果只读读取。"""
+
+    PROJECT = "unittest-benchlist"
+    PDIR = DATA_ROOT / PROJECT
+    BENCH = "BENCH-001"
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        shutil.rmtree(cls.PDIR, ignore_errors=True)
+        benches = DATA_ROOT / "_benches"
+        if benches.is_dir():
+            for p in benches.glob(f"BENCH-*-{cls.PROJECT}"):
+                shutil.rmtree(p, ignore_errors=True)
+        rc, _, err = run("new-project", "--name", cls.PROJECT)
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "add-persona",
+                         "--name", "清单画像", "--anchor", "v0.35 测试")
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "set-grid", "--tasks", "T1:核心:5")
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "init-rubric", "--version", "rubric-v1")
+        assert rc == 0, err
+        for sid in ("SC-931", "SC-932"):
+            rc, out, err = run("--project", cls.PROJECT, "propose", "--json", json.dumps({
+                "op": "new_scenario", "proposed_by": "unittest-list",
+                "scenario": {"id": sid, "persona_anchor": "P-001",
+                             "task": f"清单场景 {sid}", "expected_outcome": "可判定",
+                             "failure_modes": ["保存后刷新丢失草稿"],
+                             "acceptance_ref": "rubric-v1#D1", "status": "active",
+                             "task_axis": "T1"}}, ensure_ascii=False))
+            assert rc == 0, err
+            rc, _, err = run("--project", cls.PROJECT, "approve", "--pr", out["pr_id"])
+            assert rc == 0, err
+        for bid, note in ((cls.BENCH, "有成绩"), ("BENCH-002", "空卷")):
+            rc, _, err = run("--project", cls.PROJECT, "bench-freeze",
+                             "--bench-id", bid, "--members", "SC-931,SC-932",
+                             "--rubric-ref", "rubric-v1", "--pass-line", "4.0",
+                             "--note", note)
+            assert rc == 0, err
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.PDIR, ignore_errors=True)
+        benches = DATA_ROOT / "_benches"
+        if benches.is_dir():
+            for p in benches.glob(f"BENCH-*-{cls.PROJECT}"):
+                shutil.rmtree(p, ignore_errors=True)
+
+    def _row(self, sv, mean):
+        row = {"run_at": "2026-12-26T12:00:00+08:00", "bench_ref": self.BENCH,
+               "strategy_version": sv, "agent_id": f"agt-{sv}", "suite_id": "SUITE-L1",
+               "repeat": 1, "candidate": "cand-a", "mean_total": mean,
+               "pass_rate": 0.5, "f1_count": 1, "by_dimension": {"D1": mean},
+               "via": "mcp"}
+        p = self.PDIR / "bench" / f"{self.BENCH}.scores.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def test_01_list_aggregates_scores_catch_and_gate(self):
+        self._row("v5", 3.4)
+        self._row("v6", 3.9)
+        rc, out, err = run("--project", self.PROJECT, "bench-list")
+        self.assertEqual(rc, 0, err)
+        by = {b["bench_id"]: b for b in out["benches"]}
+        self.assertEqual(set(by), {self.BENCH, "BENCH-002"})
+        b1 = by[self.BENCH]
+        self.assertEqual(b1["scores"]["rows"], 2)
+        self.assertEqual(b1["scores"]["strategy_versions"], 2)
+        self.assertEqual(b1["scores"]["last"]["strategy_version"], "v6")
+        self.assertEqual(b1["scores"]["last"]["mean_total"], 3.9)
+        self.assertEqual(b1["members_count"], 2)
+        self.assertEqual(b1["rubric_ref"], "rubric-v1")
+        # 未注入探针 → unmeasured，不得当成 100%
+        self.assertEqual(b1["catch"]["status"], "unmeasured")
+        self.assertIsNone(b1["catch"]["catch_rate"])
+        self.assertFalse(b1["probes"])
+        self.assertIsNone(b1["gate"])
+        # 空卷如实为 0 行
+        self.assertEqual(by["BENCH-002"]["scores"]["rows"], 0)
+        self.assertEqual(out["summary"]["benches"], 2)
+        self.assertEqual(out["summary"]["with_scores"], 1)
+        self.assertEqual(out["summary"]["empty"], 1)
+        self.assertEqual(out["summary"]["score_rows"], 2)
+
+    def test_02_list_reflects_probes_and_catch_state(self):
+        probes = self.PDIR / "bench" / f"{self.BENCH}.probes.json"
+        probes.parent.mkdir(parents=True, exist_ok=True)
+        probes.write_text(json.dumps({"bench_ref": self.BENCH, "probes": [
+            {"probe_id": "P-1", "scenario_id": "SC-931", "defect": "阈值放水",
+             "expect": "caught"}]}, ensure_ascii=False), encoding="utf-8")
+        rpt = self.PDIR / "reports" / "RPT-DM-SUITE-L1.json"
+        rpt.parent.mkdir(parents=True, exist_ok=True)
+        rpt.write_text(json.dumps({"report_id": "RPT-DM-SUITE-L1",
+                                   "demand": "DM-SUITE-L1", "suite_id": "SUITE-L1",
+                                   "bench_ref": self.BENCH, "strategy_version": "v6",
+                                   "scenario_evals": [
+                                       {"scenario_id": "SC-931", "total": 2.0,
+                                        "failure_levels": ["F1"]}]},
+                                  ensure_ascii=False), encoding="utf-8")
+        rc, _, err = run("--project", self.PROJECT, "bench-catch",
+                         "--bench", self.BENCH, "--suite", "SUITE-L1")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = run("--project", self.PROJECT, "bench-list")
+        self.assertEqual(rc, 0, err)
+        b1 = {b["bench_id"]: b for b in out["benches"]}[self.BENCH]
+        self.assertTrue(b1["probes"])
+        self.assertEqual(b1["catch"]["status"], "pass")
+        self.assertEqual(b1["catch"]["catch_rate"], 1.0)
+        self.assertEqual(out["summary"]["catch_measured"], 1)
+
+    def test_03_canary_result_absent_then_present(self):
+        target = self.PDIR / "bench" / "CANARY-RESULT.json"
+        # 先确保不存在 → exists=false，且不触发巡检
+        if target.is_file():
+            target.unlink()
+        rc, out, err = run("--project", self.PROJECT, "canary-result")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(out["exists"])
+        self.assertIn("note", out)
+        self.assertFalse(target.is_file(), "只读命令不得生成巡检结果")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({
+            "ok": True, "project": self.PROJECT,
+            "generated_at": "2026-12-26T12:00:00+08:00", "version": "0.35.0",
+            "canaries": [{"id": "CANARY-01", "name": "判据恒真", "caught": True,
+                          "status": "caught", "effective_path": "assertion.is_vacuous"},
+                         {"id": "CANARY-02", "name": "漏检项", "caught": False,
+                          "status": "missed"}],
+        }, ensure_ascii=False), encoding="utf-8")
+        rc, out, err = run("--project", self.PROJECT, "canary-result")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out["exists"])
+        self.assertEqual(out["counts"]["total"], 2)
+        rc, out, err = run("--project", self.PROJECT, "canary-result")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out["counts"]["by_status"], {"caught": 1, "missed": 1})
+
+
 class TestPromptSigAndAliases(unittest.TestCase):
     """v0.34.0：提示词覆盖带正文指纹；端点参数别名与 project 缺省回落。"""
 
@@ -3666,3 +3801,11 @@ class TestPromptSigAndAliases(unittest.TestCase):
         self.assertEqual(alias["demand_id"], "DM-1")
         keep = SV.Handler._alias_payload(h, {"suite": "SUITE-1", "suite_id": "SUITE-2"})
         self.assertEqual(keep["suite_id"], "SUITE-2")
+
+
+if __name__ == "__main__":
+    try:
+        unittest.main(verbosity=2)
+    finally:
+        # 直接跑本文件时结束清理（unittest discover 模式由各 tearDownClass 兜底）
+        pass

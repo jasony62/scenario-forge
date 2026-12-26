@@ -307,8 +307,8 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.TOOL_TO_GROUP["sf_canary"], "admin")
         mcp = load_mcp_module()
         tools = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(tools), 47, "工具总数 44 业务 + 3 元工具")
-        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 44)
+        self.assertEqual(len(tools), 49, "工具总数 46 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 46)
         self.assertEqual(len(C.AGENT_META_TOOLS), 3)
         canary_tool = next(t for t in mcp.TOOLS if t["name"] == "sf_canary")
         self.assertEqual(canary_tool["annotate"], "human")
@@ -350,7 +350,7 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.describe(endpoint="bench-freeze")["endpoint"]["id"],
                          "bench-freeze")
         # 版本纪律与预算约束
-        self.assertEqual(C.VERSION, "0.34.0")
+        self.assertEqual(C.VERSION, "0.35.0")
         default = C.describe()
         self.assertLess(len(json.dumps(default, ensure_ascii=False)), 16000)
 
@@ -358,8 +358,8 @@ class TestContractConsistency(unittest.TestCase):
         """4b：bench-run / bench-score 三端对齐，admin 组 + HUMAN_ONLY，工具总数 47。"""
         mcp = load_mcp_module()
         tools = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(tools), 47, "工具总数 44 业务 + 3 元工具")
-        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 44)
+        self.assertEqual(len(tools), 49, "工具总数 46 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 46)
         self.assertEqual(len(C.AGENT_META_TOOLS), 3)
         api = C.openapi()
         for eid, path in (("bench-run", "/api/bench-run"),
@@ -406,8 +406,8 @@ class TestContractConsistency(unittest.TestCase):
         self.assertEqual(C.TOOL_TO_GROUP["sf_init_rubric"], "admin")
         mcp = load_mcp_module()
         tools = [t["name"] for t in mcp.TOOLS]
-        self.assertEqual(len(tools), 47, "工具总数 44 业务 + 3 元工具")
-        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 44)
+        self.assertEqual(len(tools), 49, "工具总数 46 业务 + 3 元工具")
+        self.assertEqual(len([c for c in C.CAPABILITIES if c[3]]), 46)
         self.assertEqual(len(C.AGENT_META_TOOLS), 3)
         self.assertIn("sf_init_rubric", tools)
         tool = next(t for t in mcp.TOOLS if t["name"] == "sf_init_rubric")

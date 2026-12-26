@@ -7,8 +7,10 @@ import { registerAction } from '../core/actions.js';
 import { STATUS_CN, SUITE_CN } from '../core/labels.js';
 import { navigateTo } from '../core/router.js';
 import { PAGE_SIZE, paginate, fetchPage, fetchAllPaged } from '../core/pagination.js';
+import { loadBench } from './bench.js';
 
 export async function loadSuites() {
+  loadBench();   // 标尺卷段与本段并行加载，互不阻塞
   const [s, page] = await Promise.all([
     api('/api/stats'),
     fetchPage('suites', PAGE_SIZE, j => j.total, (pg, offset) =>
