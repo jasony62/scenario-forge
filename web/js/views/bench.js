@@ -31,8 +31,8 @@ export async function loadBench() {
   const list = j.benches || [];
   const sum = j.summary || {};
   $('#bench-summary').innerHTML = list.length
-    ? `共 <b>${esc(sum.benches ?? list.length)}</b> 卷 · 有成绩 <b>${esc(sum.with_scores ?? 0)}</b> 卷 · 空卷 <b style="color:${(sum.empty ?? 0) ? 'var(--warn)' : 'inherit'}">${esc(sum.empty ?? 0)}</b> · 成绩行 <b>${esc(sum.score_rows ?? 0)}</b> · 抓住率已判 <b>${esc(sum.catch_measured ?? 0)}</b> 卷
-      <span style="color:var(--sub)">（空卷=没被任何版本跑过；抓住率未注入 ≠ 100% 抓住）</span>`
+    ? `共 <b>${esc(sum.benches ?? list.length)}</b> 卷 · 主卷 <b>${esc(sum.primary ?? 0)}</b>（空 <b style="color:${(sum.primary_empty ?? 0) ? 'var(--warn)' : 'inherit'}">${esc(sum.primary_empty ?? 0)}</b>）· 存档 <b>${esc(sum.archive ?? 0)}</b> · 有成绩 <b>${esc(sum.with_scores ?? 0)}</b> 卷 · 成绩行 <b>${esc(sum.score_rows ?? 0)}</b> · 抓住率已判 <b>${esc(sum.catch_measured ?? 0)}</b> 卷
+      <span style="color:var(--sub)">（空卷只统计主卷；抓住率未注入 ≠ 100% 抓住）</span>`
     : '';
   if (!list.length) {
     wrap.innerHTML = `<div class="empty-note">尚无标尺卷。标尺卷 = 从活库冻结出的不可变评测基线；
@@ -53,6 +53,7 @@ export async function loadBench() {
       : `<span class="badge ${c.ok ? 'active' : 'deprecated'}" title="${esc(c.caught ?? '')}/${esc(c.total ?? '')} 抓住，误报 ${esc(c.control_violations ?? 0)}">${esc(CATCH_CN[c.status] || c.status)} ${pct(c.catch_rate)}</span>`;
     return `<tr>
       <td style="white-space:nowrap"><a href="javascript:void(0)" style="color:var(--accent)" data-action="bench:trend" data-bench="${esc(b.bench_id)}">${esc(b.bench_id)}</a>
+        ${b.role === 'archive' ? '<span class="badge deprecated" title="旧判据版本留档卷：0 行不算告警">存档</span>' : '<span class="badge active" title="当前判据版本的主卷：要求有成绩">主卷</span>'}
         <div style="color:var(--sub);font-size:11.5px">${esc(b.members_count)} 卡 · ${esc(b.rubric_ref)} · 线 ${esc(num(b.pass_line))}</div></td>
       <td style="white-space:nowrap">${sc.rows ? `${esc(sc.rows)} 行 / ${esc(sc.strategy_versions)} 版` : '<span style="color:var(--warn)">0 行（未跑）</span>'}
         ${last ? `<div style="color:var(--sub);font-size:11.5px">最近 ${esc(last.strategy_version)} · ${esc(last.candidate || '—')}</div>` : ''}</td>

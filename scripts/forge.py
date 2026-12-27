@@ -4691,6 +4691,35 @@ def cmd_bench_trend(proj, args):
     return None
 
 
+def _rubric_vnum(ref):
+    m = re.search(r"rubric-v(\d+)", str(ref or ""))
+    return int(m.group(1)) if m else 0
+
+
+def _latest_rubric_vnum(proj):
+    """本项目 rubrics/ 下最高的判据版本号（没有则 0）。"""
+    best = 0
+    rdir = proj.root / "rubrics"
+    if rdir.is_dir():
+        for p in rdir.glob("rubric-v*.json"):
+            best = max(best, _rubric_vnum(p.stem))
+    return best
+
+
+def _bench_roles(proj, manifests):
+    """卷角色：primary=其判据版本是本项目最新（要覆盖成绩）；archive=旧判据版本留档。
+
+    判据升版会留一堆同族旧卷，它们记录了历史版本的分数，不应再按「空卷」告警——
+    否则每升一版就永久多一条假告警，覆盖指标失去意义。
+    """
+    latest = _latest_rubric_vnum(proj)
+    roles = {}
+    for bid, manifest in manifests.items():
+        vnum = _rubric_vnum(manifest.get("rubric_ref"))
+        roles[bid] = "primary" if vnum >= latest else "archive"
+    return roles, latest
+
+
 def cmd_bench_list(proj, _args):
     """标尺卷清单（只读）：卷面元数据 + 成绩行数 + 最近一行 + 抓住率 + 探针 + 闸门。
 
@@ -4699,6 +4728,7 @@ def cmd_bench_list(proj, _args):
     """
     bdir = paths.project_bench_dir(proj.name)
     items = []
+    manifests = {}
     if bdir.is_dir():
         for p in sorted(bdir.glob("BENCH-*.json")):
             m = re.match(r"^(BENCH-\d{3,})\.json$", p.name)
@@ -4726,6 +4756,7 @@ def cmd_bench_list(proj, _args):
                     gate = load_json(gate_file)
                 except (OSError, json.JSONDecodeError):
                     gate = None
+            manifests[bench_id] = manifest
             members = [str(x) for x in (manifest.get("members") or [])]
             items.append({
                 "bench_id": bench_id,
@@ -4763,6 +4794,9 @@ def cmd_bench_list(proj, _args):
                     k: gate.get(k) for k in ("mode", "strategy_version", "decided_at",
                                              "decided_by", "pr_id")},
             })
+    roles, latest = _bench_roles(proj, manifests)
+    for it in items:
+        it["role"] = roles.get(it["bench_id"], "primary")
     with_scores = [x for x in items if (x.get("scores") or {}).get("rows")]
     print(json.dumps({
         "ok": True,
@@ -4775,8 +4809,16 @@ def cmd_bench_list(proj, _args):
             "score_rows": sum((x.get("scores") or {}).get("rows") or 0 for x in items),
             "catch_measured": sum(1 for x in items
                                   if (x.get("catch") or {}).get("status") != "unmeasured"),
+            "primary": sum(1 for x in items if x.get("role") == "primary"),
+            "archive": sum(1 for x in items if x.get("role") == "archive"),
+            "primary_empty": sum(1 for x in items
+                                 if x.get("role") == "primary"
+                                 and not (x.get("scores") or {}).get("rows")),
+            "latest_rubric_vnum": latest,
         },
-        "note": "只读清单：成绩行数为 0 的卷等于没被任何版本跑过；"
+        "note": "只读清单：role=primary 是本项目最新判据版本的卷（要求有成绩）；"
+                "role=archive 是旧判据版本留档（成绩为 0 不算告警）。"
+                "scores.rows=0 表示该卷没被任何版本跑过；"
                 "catch.status=unmeasured 表示未注入缺陷版本，抓住率不可判（不等于 100%）",
     }, ensure_ascii=False, indent=2))
     return None
@@ -4855,16 +4897,27 @@ def cmd_check(proj, _args):
         if card.get("suite_id") not in suite_ids:
             problems.append(f"需求卡 {card['demand_id']} 引用不存在的场景集 {card.get('suite_id')}")
     # ⑥ 标尺卷成绩覆盖：空卷等于没有计量（卷存在但从未跑分）
-    bench_coverage, warnings = {}, []
+    bench_coverage, bench_roles, bench_archive = {}, {}, []
+    manifests = {}
     for p in sorted(paths.project_bench_dir(proj.name).glob("BENCH-*.json")):
         if p.name.endswith((".scores.jsonl", ".gate.json", ".catch.jsonl", ".probes.json")):
             continue
         bid = p.stem
-        rows = _load_bench_score_rows(paths.bench_scores_file(proj.name, bid))
-        bench_coverage[bid] = len(rows)
-        if not rows:
-            warnings.append(f"标尺卷 {bid} 无成绩行（0 行）：考卷存在但未被任何版本跑过，"
-                            "bench-trend 无法据此判收敛")
+        try:
+            manifests[bid] = load_json(p)
+        except (OSError, json.JSONDecodeError):
+            manifests[bid] = {}
+        bench_coverage[bid] = len(_load_bench_score_rows(paths.bench_scores_file(proj.name, bid)))
+    role_map, latest_rubric = _bench_roles(proj, manifests)
+    for bid in bench_coverage:
+        bench_roles[bid] = role_map[bid]
+        if role_map[bid] == "archive":
+            bench_archive.append(bid)
+    # 只有主卷（最新判据版本）的空成绩才算告警；旧判据版本留档卷不再计
+    warnings = [f"标尺卷 {bid} 无成绩行（0 行）：主卷未被任何版本跑过，"
+                "bench-trend 无法据此判收敛"
+                for bid in bench_coverage
+                if bench_roles[bid] == "primary" and bench_coverage[bid] == 0]
     # ⑦ 提示词覆盖必须带正文指纹（否则改了什么、A/B 对应哪版都对不上）
     prompt_overrides = []
     try:
@@ -4889,6 +4942,9 @@ def cmd_check(proj, _args):
     print(json.dumps({"project": proj.name, "ok": ok, "problems": problems,
                       "warnings": warnings,
                       "bench_coverage": bench_coverage,
+                      "bench_roles": bench_roles,
+                      "bench_archive": bench_archive,
+                      "latest_rubric_vnum": latest_rubric,
                       "prompt_overrides": prompt_overrides,
                       "checked": {"scenarios": len(sids_on_disk),
                                   "grid_cells": len(grid.get("cells", {})),

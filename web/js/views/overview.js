@@ -108,11 +108,14 @@ export async function loadOverview() {
     const cov = ck.bench_coverage || {};
     const ids = Object.keys(cov);
     const filled = ids.filter(k => (cov[k] || 0) > 0);
-    const empty = ids.filter(k => !(cov[k] || 0));
+    const roles = ck.bench_roles || {};
+    const primaryIds = ids.filter(k => (roles[k] || 'primary') === 'primary');
+    const empty = primaryIds.filter(k => !(cov[k] || 0));
+    const archive = ids.filter(k => roles[k] === 'archive');
     const ov = ck.prompt_overrides || [];
     const noSig = ov.filter(x => !x.sig_recorded);
     const coverRow = ids.length
-      ? `${ids.length} 卷 · 有成绩 <b>${filled.length}</b> · 空卷 <b style="color:${empty.length ? 'var(--warn)' : 'inherit'}">${empty.length}</b>${empty.length ? `（${empty.join('、')}）` : ''}`
+      ? `${ids.length} 卷 · 主卷 ${primaryIds.length}（空 <b style="color:${empty.length ? 'var(--warn)' : 'inherit'}">${empty.length}</b>${empty.length ? `：${empty.join('、')}` : ''}）· 存档 ${archive.length} · 有成绩 <b>${filled.length}</b>`
       : '尚无标尺卷（冻结后才有成绩覆盖可算）';
     const ckBadge = probs.length
       ? `<span class="badge deprecated">${probs.length} 个问题</span>`

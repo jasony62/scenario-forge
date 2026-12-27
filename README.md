@@ -625,7 +625,7 @@ curl -X POST http://127.0.0.1:8765/api/bench-score -H 'Content-Type: application
 | `bench-freeze` | **人专属**：冻结标尺卷（只读快照 `_benches/BENCH-xxx-<base>/` + `<项目>/bench/BENCH-xxx.json/.scores.jsonl`；卷号只增不改，重复冻结 CONFLICT） | **人（经 Web / 本机）** |
 | `bench-run --bench BENCH-x --run-id R [--repeat N]` | **人专属**：按标尺卷生成一次性基准 suite（成员取自清单；不改活库业务与只读快照） | **人（经 Web / 本机）** |
 | `bench-trend --bench BENCH-x [--window 3] [--eps 0.10]` | **管理员/本机 CLI（只读）**：跨策略版本趋势——收敛判定（最近 window 版 mean_total 极差 ≤ eps 且窗口内无 F1）、四类唤醒事件（缺陷跨版本复发 / 分数回退 / 重跑不稳 / 报告缺失）+ 两类抓住率事件（catch_miss / catch_unmeasured，阻断型）、训练·守护建议 | 管理员 / 本机 CLI |
-| `bench-list` | 标尺卷清单（只读）：逐卷给出卷面元数据、成绩行数与策略版本数、最近一行（均分/通过率/F1 数）、抓住率状态（unmeasured/pass/blocking）、探针是否存在、闸门决定；`summary` 给 with_scores/empty/score_rows/catch_measured | 只读（控制台 / 智能体） |
+| `bench-list` | 标尺卷清单（只读）：逐卷给出卷面元数据、成绩行数与策略版本数、最近一行（均分/通过率/F1 数）、抓住率状态（unmeasured/pass/blocking）、探针是否存在、闸门决定；`role` 区分主卷（最新判据版本，要求有成绩）与存档卷（旧判据留档，0 行不算告警）；`summary` 给 with_scores/primary/archive/primary_empty/score_rows/catch_measured | 只读（控制台 / 智能体） |
 | `canary-result` | 金丝雀巡检**结果**（只读）：读 `bench/CANARY-RESULT.json`，`exists=false` 表示尚未巡检；执行本身仍为人专属 `canary` | 只读 |
 | `bench-catch --bench BENCH-x --suite SUITE-x [--probes P]` | 考卷抓住率判定：按 `bench/BENCH-x.probes.json` 探针清单看注入缺陷是否被对应卡判失败，追加 `BENCH-x.catch.jsonl`；无清单 `status=not_applicable`（未注入 ≠ 100%），未达标/未测在 `bench-trend` 里记为阻断型事件。手册见 `docs/bench-probes.md` | 管理员 / 评估类智能体 |
 | `bench-score --bench BENCH-x --suite SUITE-x [--repeat N] [--strategy-version S]` | **人专属**：校验 `members_hash` 后从对应报告出分并幂等追加 `scores.jsonl`；同策略两跑计算方差门（差 ≤ 0.10） | **人（经 Web / 本机）** |

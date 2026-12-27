@@ -1,5 +1,5 @@
 {
-  "version": "0.35.0",
+  "version": "0.36.0",
   "contract_version": "1.0",
   "protocol": "HTTP/JSON + CLI(JSON) + MCP stdio JSON-RPC 2.0 + MCP Streamable HTTP（POST /mcp，远程接入）",
   "error_envelope": "{\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}",
@@ -582,7 +582,7 @@
     }
   },
   "capabilities": {
-    "version": "0.35.0",
+    "version": "0.36.0",
     "contract_version": "1.0",
     "matrix": [
       {
@@ -3557,7 +3557,7 @@
     "openapi": "3.1.0",
     "info": {
       "title": "Scenario Forge API",
-      "version": "0.35.0",
+      "version": "0.36.0",
       "description": "场景库系统接入契约。业务逻辑单点实现于 forge.py，HTTP 与 MCP 均转接同一实现。错误统一 {\"error\": {\"code\": \"<ERROR_CODE>\", \"message\": \"<人类可读>\", \"details\": {...}}}。项目名优先级：POST 体 project > 查询串 project > default（HTTP）；--project（CLI/MCP）。"
     },
     "servers": [
@@ -8185,7 +8185,7 @@
         }
       }
     },
-    "x-sf-version": "0.35.0",
+    "x-sf-version": "0.36.0",
     "x-sf-contract-version": "1.0",
     "x-sf-error-codes": {
       "MISSING_FIELD": {
@@ -9155,7 +9155,7 @@
       ]
     },
     "x-sf-capabilities": {
-      "version": "0.35.0",
+      "version": "0.36.0",
       "contract_version": "1.0",
       "matrix": [
         {

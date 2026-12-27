@@ -3803,6 +3803,101 @@ class TestPromptSigAndAliases(unittest.TestCase):
         self.assertEqual(keep["suite_id"], "SUITE-2")
 
 
+class TestBenchRoleSemantics(unittest.TestCase):
+    """v0.36.0：主卷/存档卷口径——旧判据版本的卷留档，0 行不再当告警，只有主卷要求有成绩。"""
+
+    PROJECT = "unittest-benchrole"
+    PDIR = DATA_ROOT / PROJECT
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        shutil.rmtree(cls.PDIR, ignore_errors=True)
+        benches = DATA_ROOT / "_benches"
+        if benches.is_dir():
+            for p in benches.glob(f"BENCH-*-{cls.PROJECT}"):
+                shutil.rmtree(p, ignore_errors=True)
+        rc, _, err = run("new-project", "--name", cls.PROJECT)
+        assert rc == 0, err
+        run("--project", cls.PROJECT, "add-persona", "--name", "角色画像",
+            "--anchor", "v0.36 测试")
+        run("--project", cls.PROJECT, "set-grid", "--tasks", "T1:核心:5")
+        rc, _, err = run("--project", cls.PROJECT, "init-rubric", "--version", "rubric-v1")
+        assert rc == 0, err
+        rc, out, err = run("--project", cls.PROJECT, "propose", "--json", json.dumps({
+            "op": "new_scenario", "proposed_by": "unittest-role",
+            "scenario": {"id": "SC-941", "persona_anchor": "P-001",
+                         "task": "角色口径场景", "expected_outcome": "可判定",
+                         "failure_modes": ["保存后刷新丢失草稿"],
+                         "acceptance_ref": "rubric-v1#D1", "status": "active",
+                         "task_axis": "T1"}}, ensure_ascii=False))
+        assert rc == 0, err
+        rc, _, err = run("--project", cls.PROJECT, "approve", "--pr", out["pr_id"])
+        assert rc == 0, err
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.PDIR, ignore_errors=True)
+        benches = DATA_ROOT / "_benches"
+        if benches.is_dir():
+            for p in benches.glob(f"BENCH-*-{cls.PROJECT}"):
+                shutil.rmtree(p, ignore_errors=True)
+
+    def _freeze(self, bid, rubric):
+        rc, _, err = run("--project", self.PROJECT, "bench-freeze",
+                         "--bench-id", bid, "--members", "SC-941",
+                         "--rubric-ref", rubric, "--pass-line", "4.0")
+        self.assertEqual(rc, 0, err)
+
+    def _check(self):
+        rc, out, err = run("--project", self.PROJECT, "check")
+        self.assertEqual(rc, 0, err)
+        return out
+
+    def test_01_v1_volume_is_primary_then_archived(self):
+        self._freeze("BENCH-001", "rubric-v1")
+        out = self._check()
+        self.assertEqual(out["bench_roles"]["BENCH-001"], "primary")
+        self.assertEqual(out["latest_rubric_vnum"], 1)
+        self.assertEqual(len(out["warnings"]), 1)
+        self.assertIn("BENCH-001", out["warnings"][0])
+        # 判据升版：v1 卷降为存档，不再按空卷告警
+        rc, _, err = run("--project", self.PROJECT, "init-rubric", "--version", "rubric-v2")
+        self.assertEqual(rc, 0, err)
+        out = self._check()
+        self.assertEqual(out["bench_roles"]["BENCH-001"], "archive")
+        self.assertEqual(out["bench_archive"], ["BENCH-001"])
+        self.assertEqual(out["latest_rubric_vnum"], 2)
+        self.assertEqual(out["warnings"], [])
+
+    def test_02_primary_empty_warns_until_scored(self):
+        self._freeze("BENCH-002", "rubric-v2")
+        out = self._check()
+        self.assertEqual(out["bench_roles"]["BENCH-002"], "primary")
+        self.assertEqual(len(out["warnings"]), 1)
+        self.assertIn("BENCH-002", out["warnings"][0])
+        p = self.PDIR / "bench" / "BENCH-002.scores.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        row = {"run_at": "2026-12-27T10:00:00+08:00", "bench_ref": "BENCH-002",
+               "strategy_version": "v1", "agent_id": "agt-role", "suite_id": "SUITE-R1",
+               "repeat": 1, "candidate": "cand-a", "mean_total": 4.2,
+               "pass_rate": 1.0, "f1_count": 0, "by_dimension": {"D1": 4.2}, "via": "cli"}
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        out = self._check()
+        self.assertEqual(out["warnings"], [])
+        # bench-list 的角色与汇总口径与 check 一致
+        rc, lst, err = run("--project", self.PROJECT, "bench-list")
+        self.assertEqual(rc, 0, err)
+        roles = {b["bench_id"]: b["role"] for b in lst["benches"]}
+        self.assertEqual(roles, {"BENCH-001": "archive", "BENCH-002": "primary"})
+        self.assertEqual(lst["summary"]["primary"], 1)
+        self.assertEqual(lst["summary"]["archive"], 1)
+        self.assertEqual(lst["summary"]["primary_empty"], 0)
+        self.assertEqual(lst["summary"]["latest_rubric_vnum"], 2)
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)
